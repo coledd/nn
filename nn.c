@@ -196,6 +196,39 @@ static activation_function_t activation_function[] = {
     activation_function_silu,
     activation_function_softmax_unreachable};
 
+// Checks a layer's type and activation before anything uses them: an
+// activation indexes activation_function[] above, so an out-of-range one
+// (e.g. from a corrupt or crafted model file) would make forward
+// propagation call through a pointer read from past the end of that table.
+// Takes uint32_t so a loader can pass a file's raw 32-bit field before
+// narrowing it (a negative int converts to a huge value and is rejected).
+// Also enforces that SOFTMAX appears only on LAYER_TYPE_OUTPUT (see the
+// comment on ACTIVATION_FUNCTION_TYPE_SOFTMAX in nn.h), and rejects
+// LAYER_TYPE_NONE and the declared-but-unimplemented ATTENTION/TRANSFORMER
+// types, which forward propagation would silently skip.
+static nn_error_t nn_check_layer_types(uint32_t layer_type, uint32_t activation)
+{
+  switch (layer_type) {
+    case LAYER_TYPE_INPUT:
+    case LAYER_TYPE_FC:
+    case LAYER_TYPE_CNN:
+    case LAYER_TYPE_POOL:
+    case LAYER_TYPE_RNN:
+    case LAYER_TYPE_LSTM:
+    case LAYER_TYPE_GRU:
+    case LAYER_TYPE_DROPOUT:
+    case LAYER_TYPE_OUTPUT:
+      break;
+    default:
+      return NN_ERROR_UNSUPPORTED_LAYER;
+  }
+  if (activation >= sizeof(activation_function) / sizeof(activation_function[0]))
+    return NN_ERROR_UNSUPPORTED_ACTIVATION;
+  if (activation == ACTIVATION_FUNCTION_TYPE_SOFTMAX && layer_type != LAYER_TYPE_OUTPUT)
+    return NN_ERROR_UNSUPPORTED_ACTIVATION;
+  return NN_ERROR_NONE;
+}
+
 // Computes the error given a cost function
 // The loss function is a basic mean-square error (MSE)
 static float error(float a, float b)
@@ -1695,9 +1728,19 @@ nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activa
   pool_t *pool = NULL;
   int out_w = 0, out_h = 0; // CNN/POOL output spatial dims, computed once below
 
-  // Validate the CNN config before mutating `nn` at all, so a rejected call
+  // Validate everything before mutating `nn` at all, so a rejected call
   // leaves the network completely unchanged (in particular, still safe to
   // keep using or to nn_free()).
+  nn_error_t type_err = nn_check_layer_types((uint32_t)layer_type, (uint32_t)activation);
+  if (type_err != NN_ERROR_NONE) {
+    if (type_err == NN_ERROR_UNSUPPORTED_LAYER)
+      fprintf(stderr, "nn_add_layer: unsupported layer type %d\n", (int)layer_type);
+    else if (activation == ACTIVATION_FUNCTION_TYPE_SOFTMAX)
+      fprintf(stderr, "nn_add_layer: SOFTMAX activation is only valid on LAYER_TYPE_OUTPUT (got layer_type=%d)\n", (int)layer_type);
+    else
+      fprintf(stderr, "nn_add_layer: unsupported activation %d\n", activation);
+    return type_err;
+  }
   if (layer_type == LAYER_TYPE_CNN) {
     if (config == NULL) {
       return NN_ERROR_INVALID_CONFIG;
@@ -1739,15 +1782,6 @@ nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activa
       return NN_ERROR_INVALID_CONFIG;
     }
   }
-  // Softmax depends on every neuron's preact in the layer (see the comment
-  // on ACTIVATION_FUNCTION_TYPE_SOFTMAX in nn.h), which forward_propagation()
-  // and nn_train() only handle for LAYER_TYPE_OUTPUT -- reject it elsewhere
-  // rather than silently computing something else.
-  if (activation == ACTIVATION_FUNCTION_TYPE_SOFTMAX && layer_type != LAYER_TYPE_OUTPUT) {
-    fprintf(stderr, "nn_add_layer: SOFTMAX activation is only valid on LAYER_TYPE_OUTPUT (got layer_type=%d)\n", (int)layer_type);
-    return NN_ERROR_UNSUPPORTED_ACTIVATION;
-  }
-
   // The mini-batch sums are shaped to the old layer list (see batch_size's
   // comment in nn.h); drop them, and nn_train() reallocates to match. The
   // same goes for any backpropagation-through-time history.
@@ -3576,6 +3610,11 @@ static nn_t *nn_load_model_inplace_impl(const uint8_t *data, size_t size, bool c
     if (!nn_reader_read_padded(&r, &layer_type, sizeof(layer_type)) ||
         !nn_reader_read_padded(&r, &width, sizeof(width)) ||
         !nn_reader_read_padded(&r, &activation, sizeof(activation)))
+      goto fail;
+    // This loader builds layers directly rather than through nn_add_layer(),
+    // so check the types here -- on the full 32-bit fields, before they're
+    // narrowed to uint8_t (which would turn e.g. 258 into a valid 2).
+    if (nn_check_layer_types(layer_type, activation) != NN_ERROR_NONE)
       goto fail;
     nn->layer_type[i] = (uint8_t)layer_type;
     nn->width[i] = width;
