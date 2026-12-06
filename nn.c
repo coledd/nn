@@ -1846,6 +1846,18 @@ nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activa
   // Validate everything before mutating `nn` at all, so a rejected call
   // leaves the network completely unchanged (in particular, still safe to
   // keep using or to nn_free()).
+  if (nn->immutable) {
+    // nn_free() doesn't free the weights of a model loaded with
+    // nn_load_model_inplace() (they alias the caller's buffer), so a new
+    // layer's would leak.
+    return NN_ERROR_READ_ONLY_MODEL;
+  }
+  if (nn->quantized) {
+    // A new layer is built with float weights, which a quantized model has
+    // nowhere to keep (and nn_free() wouldn't free).
+    fprintf(stderr, "nn_add_layer: cannot add a layer to a quantized model; dequantize it first\n");
+    return NN_ERROR_INVALID_ARGUMENT;
+  }
   nn_error_t type_err = nn_check_layer_types((uint32_t)layer_type, (uint32_t)activation);
   if (type_err != NN_ERROR_NONE) {
     if (type_err == NN_ERROR_UNSUPPORTED_LAYER)
@@ -1862,40 +1874,70 @@ nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activa
                                               &layer_width, &out_w, &out_h);
   if (shape_err != NN_ERROR_NONE)
     return shape_err;
+  // Grow every per-layer array by one slot, zeroed (NULL, 0, or false),
+  // BEFORE touching nn->depth: if any realloc fails, nn->depth still
+  // matches every array's valid contents, so the model is unchanged (some
+  // arrays just have a spare slot) and still safe to use or nn_free().
+  // NN_GROW_LAYER_ARRAY returns NN_ERROR_OUT_OF_MEMORY itself on failure,
+  // and only reassigns the array on success, so nothing leaks.
+  const uint32_t new_depth = nn->depth + 1;
+#define NN_GROW_LAYER_ARRAY(array, count) \
+  do { \
+    void *grown_ = realloc((array), (size_t)(count) * sizeof(*(array))); \
+    if (grown_ == NULL) \
+      return NN_ERROR_OUT_OF_MEMORY; \
+    (array) = grown_; \
+    memset(&(array)[(count) - 1], 0, sizeof(*(array))); \
+  } while (0)
+  NN_GROW_LAYER_ARRAY(nn->layer_type, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->width, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->activation, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->config, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->neuron, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->loss, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->preact, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->weight, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->weight_adj, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->weight_scale, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->bias, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->bias_scale, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->pool_argmax, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->dropout_scale, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->dropout_mask_valid, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->rnn_hidden_prev, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->lstm_cell, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->lstm_cache, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->lstm_gate_grad, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->gru_cache, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->gru_gate_grad, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->weight_moment1, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->weight_moment2, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->bias_moment1, new_depth);
+  NN_GROW_LAYER_ARRAY(nn->bias_moment2, new_depth);
+#undef NN_GROW_LAYER_ARRAY
   // The mini-batch sums are shaped to the old layer list (see batch_size's
   // comment in nn.h); drop them, and nn_train() reallocates to match. The
   // same goes for any backpropagation-through-time history.
   nn_batch_free(nn);
   nn_bptt_free(nn);
-  // Increase depth by one
-  nn->depth++;
-  nn->layer_type = (uint8_t *)realloc(nn->layer_type, nn->depth * sizeof(*nn->layer_type));
-  if (nn->layer_type == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
+  // From here on the new layer counts. Every one of its slots starts zeroed,
+  // so if an allocation below fails, out_of_memory: frees whatever this
+  // layer got and drops it again, leaving the model as it was.
+  nn->depth = new_depth;
   // nn->depth - 1 is the index of the new layer that we are adding
   nn->layer_type[nn->depth - 1] = (uint8_t)layer_type;
-  nn->width = (uint32_t *)realloc(nn->width, nn->depth * sizeof(*nn->width));
-  if (nn->width == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
   // Given directly, or implied by a CNN/POOL/DROPOUT config -- see
   // nn_check_layer_shape(), which also computed out_w/out_h above.
   nn->width[nn->depth - 1] = layer_width;
+  nn->activation[nn->depth - 1] = (uint8_t)activation;
   if (layer_type == LAYER_TYPE_CNN)
     cnn = (cnn_t *)config;
   else if (layer_type == LAYER_TYPE_POOL)
     pool = (pool_t *)config;
-  nn->activation = (uint8_t *)realloc(nn->activation, nn->depth * sizeof(*nn->activation));
-  if (nn->activation == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->activation[nn->depth - 1] = (uint8_t)activation;
-  nn->config = (void **)realloc(nn->config, nn->depth * sizeof(*nn->config));
-  if (nn->config == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->config[nn->depth - 1] = NULL;
   if (layer_type == LAYER_TYPE_CNN) {
     nn->config[nn->depth - 1] = (void *)malloc(sizeof(cnn_t));
     if (nn->config[nn->depth - 1] == NULL)
-      return NN_ERROR_OUT_OF_MEMORY;
+      goto out_of_memory;
     // Copy the CNN configuration
     memcpy(nn->config[nn->depth - 1], config, sizeof(cnn_t));
     // Cache the output dims so nn_conv2d() and nn_train() never need to
@@ -1905,7 +1947,7 @@ nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activa
   } else if (layer_type == LAYER_TYPE_POOL) {
     nn->config[nn->depth - 1] = (void *)malloc(sizeof(pool_t));
     if (nn->config[nn->depth - 1] == NULL)
-      return NN_ERROR_OUT_OF_MEMORY;
+      goto out_of_memory;
     // Copy the pooling configuration
     memcpy(nn->config[nn->depth - 1], config, sizeof(pool_t));
     // Cache the output dims for the same reason as the CNN case above.
@@ -1914,98 +1956,22 @@ nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activa
   } else if (layer_type == LAYER_TYPE_DROPOUT) {
     nn->config[nn->depth - 1] = (void *)malloc(sizeof(dropout_t));
     if (nn->config[nn->depth - 1] == NULL)
-      return NN_ERROR_OUT_OF_MEMORY;
+      goto out_of_memory;
     // Copy the dropout configuration (no output dims to cache -- width was
     // already derived directly from the previous layer above).
     memcpy(nn->config[nn->depth - 1], config, sizeof(dropout_t));
   }
-  nn->neuron = (float **)realloc(nn->neuron, nn->depth * sizeof(float *));
-  if (nn->neuron == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->loss = (float **)realloc(nn->loss, nn->depth * sizeof(float *));
-  if (nn->loss == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->preact = (float **)realloc(nn->preact, nn->depth * sizeof(float *));
-  if (nn->preact == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->weight = (float **)realloc(nn->weight, (nn->depth) * sizeof(float *));
-  if (nn->weight == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->weight_adj = (float **)realloc(nn->weight_adj, (nn->depth) * sizeof(float *));
-  if (nn->weight_adj == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->weight_scale = (float **)realloc(nn->weight_scale, (nn->depth) * sizeof(float *));
-  if (nn->weight_scale == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->bias = (float **)realloc(nn->bias, (nn->depth) * sizeof(float *));
-  if (nn->bias == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->bias_scale = (float *)realloc(nn->bias_scale, (nn->depth) * sizeof(float));
-  if (nn->bias_scale == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->pool_argmax = (int **)realloc(nn->pool_argmax, (nn->depth) * sizeof(int *));
-  if (nn->pool_argmax == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->pool_argmax[nn->depth - 1] = NULL;
-  nn->dropout_scale = (float **)realloc(nn->dropout_scale, (nn->depth) * sizeof(float *));
-  if (nn->dropout_scale == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->dropout_scale[nn->depth - 1] = NULL;
-  nn->dropout_mask_valid = (bool *)realloc(nn->dropout_mask_valid, (nn->depth) * sizeof(bool));
-  if (nn->dropout_mask_valid == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->dropout_mask_valid[nn->depth - 1] = false;
-  nn->rnn_hidden_prev = (float **)realloc(nn->rnn_hidden_prev, (nn->depth) * sizeof(float *));
-  if (nn->rnn_hidden_prev == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->rnn_hidden_prev[nn->depth - 1] = NULL;
-  nn->lstm_cell = (float **)realloc(nn->lstm_cell, (nn->depth) * sizeof(float *));
-  if (nn->lstm_cell == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->lstm_cell[nn->depth - 1] = NULL;
-  nn->lstm_cache = (float **)realloc(nn->lstm_cache, (nn->depth) * sizeof(float *));
-  if (nn->lstm_cache == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->lstm_cache[nn->depth - 1] = NULL;
-  nn->lstm_gate_grad = (float **)realloc(nn->lstm_gate_grad, (nn->depth) * sizeof(float *));
-  if (nn->lstm_gate_grad == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->lstm_gate_grad[nn->depth - 1] = NULL;
-  nn->gru_cache = (float **)realloc(nn->gru_cache, (nn->depth) * sizeof(float *));
-  if (nn->gru_cache == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->gru_cache[nn->depth - 1] = NULL;
-  nn->gru_gate_grad = (float **)realloc(nn->gru_gate_grad, (nn->depth) * sizeof(float *));
-  if (nn->gru_gate_grad == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->gru_gate_grad[nn->depth - 1] = NULL;
-  nn->weight_moment1 = (float **)realloc(nn->weight_moment1, (nn->depth) * sizeof(float *));
-  if (nn->weight_moment1 == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->weight_moment1[nn->depth - 1] = NULL;
-  nn->weight_moment2 = (float **)realloc(nn->weight_moment2, (nn->depth) * sizeof(float *));
-  if (nn->weight_moment2 == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->weight_moment2[nn->depth - 1] = NULL;
-  nn->bias_moment1 = (float **)realloc(nn->bias_moment1, (nn->depth) * sizeof(float *));
-  if (nn->bias_moment1 == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->bias_moment1[nn->depth - 1] = NULL;
-  nn->bias_moment2 = (float **)realloc(nn->bias_moment2, (nn->depth) * sizeof(float *));
-  if (nn->bias_moment2 == NULL)
-    return NN_ERROR_OUT_OF_MEMORY;
-  nn->bias_moment2[nn->depth - 1] = NULL;
   // For layer 0, we do not allocate neuron/loss/preact (input is provided externally)
   if (nn->depth > 1) {
     nn->neuron[nn->depth - 1] = (float *)malloc(nn->width[nn->depth - 1] * sizeof(float));
     if (nn->neuron[nn->depth - 1] == NULL)
-      return NN_ERROR_OUT_OF_MEMORY;
+      goto out_of_memory;
     nn->loss[nn->depth - 1] = (float *)malloc(nn->width[nn->depth - 1] * sizeof(float));
     if (nn->loss[nn->depth - 1] == NULL)
-      return NN_ERROR_OUT_OF_MEMORY;
+      goto out_of_memory;
     nn->preact[nn->depth - 1] = (float *)malloc(nn->width[nn->depth - 1] * sizeof(float));
     if (nn->preact[nn->depth - 1] == NULL)
-      return NN_ERROR_OUT_OF_MEMORY;
+      goto out_of_memory;
     if (layer_type == LAYER_TYPE_POOL || layer_type == LAYER_TYPE_DROPOUT) {
       // Pooling and dropout both have no learnable parameters
       nn->weight[nn->depth - 1] = NULL;
@@ -2018,7 +1984,7 @@ nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activa
         if (pool->pooling_type == POOLING_TYPE_MAX || pool->pooling_type == POOLING_TYPE_MIN) {
           nn->pool_argmax[nn->depth - 1] = (int *)malloc(nn->width[nn->depth - 1] * sizeof(int));
           if (nn->pool_argmax[nn->depth - 1] == NULL)
-            return NN_ERROR_OUT_OF_MEMORY;
+            goto out_of_memory;
         }
       } else {
         // DROPOUT: nn_dropout_forward() fills this in on every training
@@ -2029,7 +1995,7 @@ nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activa
         // only ever run through nn_predict()/nn_error().
         nn->dropout_scale[nn->depth - 1] = (float *)malloc(nn->width[nn->depth - 1] * sizeof(float));
         if (nn->dropout_scale[nn->depth - 1] == NULL)
-          return NN_ERROR_OUT_OF_MEMORY;
+          goto out_of_memory;
       }
     } else {
       // CNN, FC, OUTPUT, and RNN layers all store weight/weight_adj as one
@@ -2056,7 +2022,7 @@ nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activa
       nn->weight_scale[nn->depth - 1] = (float *)malloc((size_t)rows * sizeof(float));
       nn->bias[nn->depth - 1] = (float *)malloc((size_t)bias_count * sizeof(float));
       if (!nn->weight[nn->depth - 1] || !nn->weight_adj[nn->depth - 1] || !nn->weight_scale[nn->depth - 1] || !nn->bias[nn->depth - 1])
-        return NN_ERROR_OUT_OF_MEMORY;
+        goto out_of_memory;
       for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < row_len; ++c) {
           nn->weight[nn->depth - 1][r * row_len + c] = range * 2.0f * ((rand() / (float)RAND_MAX) - 0.5f);
@@ -2080,7 +2046,7 @@ nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activa
         // computation.
         nn->rnn_hidden_prev[nn->depth - 1] = (float *)malloc((size_t)bias_count * sizeof(float));
         if (nn->rnn_hidden_prev[nn->depth - 1] == NULL)
-          return NN_ERROR_OUT_OF_MEMORY;
+          goto out_of_memory;
       } else if (layer_type == LAYER_TYPE_LSTM) {
         // bias_count == 4 * hidden here (see quantized_layer_shape()); the
         // actual per-gate hidden width is nn->width[nn->depth - 1].
@@ -2093,20 +2059,20 @@ nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activa
         // re-zeros both this and neuron[] to start a new sequence.
         nn->lstm_cell[nn->depth - 1] = (float *)malloc((size_t)hidden * sizeof(float));
         if (nn->lstm_cell[nn->depth - 1] == NULL)
-          return NN_ERROR_OUT_OF_MEMORY;
+          goto out_of_memory;
         memset(nn->lstm_cell[nn->depth - 1], 0, (size_t)hidden * sizeof(float));
         // Cache of this timestep's previous cell/hidden state and every
         // gate's activation, for nn_train()'s backward pass -- see its
         // layout comment where lstm_cache is declared in nn.h.
         nn->lstm_cache[nn->depth - 1] = (float *)malloc(7 * (size_t)hidden * sizeof(float));
         if (nn->lstm_cache[nn->depth - 1] == NULL)
-          return NN_ERROR_OUT_OF_MEMORY;
+          goto out_of_memory;
         // Backward-pass output: each of the four gates' preact-space
         // gradient, one width[nn->depth-1]-wide segment per gate (see
         // nn_lstm_backward()).
         nn->lstm_gate_grad[nn->depth - 1] = (float *)malloc(4 * (size_t)hidden * sizeof(float));
         if (nn->lstm_gate_grad[nn->depth - 1] == NULL)
-          return NN_ERROR_OUT_OF_MEMORY;
+          goto out_of_memory;
       } else if (layer_type == LAYER_TYPE_GRU) {
         // bias_count == 3 * hidden here (see quantized_layer_shape()); the
         // actual per-gate hidden width is nn->width[nn->depth - 1].
@@ -2120,13 +2086,13 @@ nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activa
         // comment where gru_cache is declared in nn.h.
         nn->gru_cache[nn->depth - 1] = (float *)malloc(5 * (size_t)hidden * sizeof(float));
         if (nn->gru_cache[nn->depth - 1] == NULL)
-          return NN_ERROR_OUT_OF_MEMORY;
+          goto out_of_memory;
         // Backward-pass output: each of the three gates' preact-space
         // gradient, one width[nn->depth-1]-wide segment per gate (see
         // nn_gru_backward()).
         nn->gru_gate_grad[nn->depth - 1] = (float *)malloc(3 * (size_t)hidden * sizeof(float));
         if (nn->gru_gate_grad[nn->depth - 1] == NULL)
-          return NN_ERROR_OUT_OF_MEMORY;
+          goto out_of_memory;
       }
     }
   }
@@ -2140,8 +2106,44 @@ nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activa
   // exists, so this is skipped for it the same way weight/weight_adj/bias
   // themselves are above.
   if (nn->depth > 1 && !nn_optimizer_alloc_layer(nn, (int)nn->depth - 1))
-    return NN_ERROR_OUT_OF_MEMORY;
+    goto out_of_memory;
   return NN_ERROR_NONE;
+out_of_memory:
+  // Undo this call: free everything the new layer got (every slot started
+  // zeroed, and free(NULL) is a no-op) and drop it from the model.
+  {
+    const int L = (int)nn->depth - 1;
+    free(nn->config[L]);
+    free(nn->neuron[L]);
+    free(nn->loss[L]);
+    free(nn->preact[L]);
+    free(nn->weight[L]);
+    free(nn->weight_adj[L]);
+    free(nn->weight_scale[L]);
+    free(nn->bias[L]);
+    free(nn->pool_argmax[L]);
+    free(nn->dropout_scale[L]);
+    free(nn->rnn_hidden_prev[L]);
+    free(nn->lstm_cell[L]);
+    free(nn->lstm_cache[L]);
+    free(nn->lstm_gate_grad[L]);
+    free(nn->gru_cache[L]);
+    free(nn->gru_gate_grad[L]);
+    free(nn->weight_moment1[L]);
+    free(nn->weight_moment2[L]);
+    free(nn->bias_moment1[L]);
+    free(nn->bias_moment2[L]);
+    nn->config[L] = NULL;
+    nn->neuron[L] = nn->loss[L] = nn->preact[L] = NULL;
+    nn->weight[L] = nn->weight_adj[L] = nn->weight_scale[L] = nn->bias[L] = NULL;
+    nn->pool_argmax[L] = NULL;
+    nn->dropout_scale[L] = nn->rnn_hidden_prev[L] = NULL;
+    nn->lstm_cell[L] = nn->lstm_cache[L] = nn->lstm_gate_grad[L] = NULL;
+    nn->gru_cache[L] = nn->gru_gate_grad[L] = NULL;
+    nn->weight_moment1[L] = nn->weight_moment2[L] = nn->bias_moment1[L] = nn->bias_moment2[L] = NULL;
+    nn->depth = (uint32_t)L;
+  }
+  return NN_ERROR_OUT_OF_MEMORY;
 }
 
 // Returns the total error of the network given a set of inputs and target outputs
