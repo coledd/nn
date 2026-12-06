@@ -426,6 +426,10 @@ void nn_free(nn_t *nn);
 nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activation, void *config);
 nn_error_t nn_save_model_ascii(nn_t *nn, const char *path);
 nn_error_t nn_save_model_binary(nn_t *nn, const char *path);
+// Every loader below returns NULL for a model whose file is malformed, and
+// for one holding a NaN or infinite weight, bias, or quantization scale
+// (as a training run that diverged would save), which would otherwise
+// load and make every prediction NaN.
 nn_t *nn_load_model_ascii(const char *path);
 nn_t *nn_load_model_binary(const char *path);
 // Loads a model from a binary-format buffer already resident in memory (e.g.

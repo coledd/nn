@@ -104,6 +104,15 @@ static bool nn_isnan(float f)
   return (u & 0x7fffffffu) > 0x7f800000u;
 }
 
+// Whether f is neither NaN nor infinite, tested on the bits for the same
+// reason as nn_isnan().
+static bool nn_isfinite(float f)
+{
+  uint32_t u;
+  memcpy(&u, &f, sizeof(u));
+  return (u & 0x7f800000u) != 0x7f800000u;
+}
+
 // Sigmoid activation function using a lookup table
 static float activation_function_sigmoid_fast(float a, bool derivative)
 {
@@ -329,7 +338,9 @@ static nn_error_t nn_check_layer_shape(uint32_t layer_type, int64_t width, const
       return NN_ERROR_INVALID_CONFIG;
     // rate == 1 would mean every unit is always dropped, making the
     // inverted-dropout scale 1/(1-rate) divide by zero.
-    if (!(d->rate >= 0.0f) || !(d->rate < 1.0f)) {
+    // nn_isnan() because -Ofast lets the compiler assume rate isn't NaN
+    // and fold the two tests below into ones a NaN passes.
+    if (nn_isnan(d->rate) || !(d->rate >= 0.0f) || !(d->rate < 1.0f)) {
       fprintf(stderr, "%s: DROPOUT rate must be in [0, 1) (got %g)\n", who, (double)d->rate);
       return NN_ERROR_INVALID_CONFIG;
     }
@@ -2893,6 +2904,40 @@ static uint64_t nn_file_bytes_left(FILE *file, long size)
   return (uint64_t)(size - pos);
 }
 
+static bool nn_floats_finite(const float *v, size_t n)
+{
+  for (size_t i = 0; i < n; i++)
+    if (!nn_isfinite(v[i]))
+      return false;
+  return true;
+}
+
+// Whether every weight and bias a just-loaded model holds is finite -- in a
+// quantized model, every scale (its int8 values always are). Every loader
+// checks this last and rejects the model otherwise: a single NaN or
+// infinity spreads through the forward pass and makes every prediction
+// NaN, with nothing to say why. Reads the weights where they are, so an
+// inplace model's aliased flash costs only the one pass.
+static bool nn_params_finite(nn_t *nn, const char *who)
+{
+  for (int L = 1; L < (int)nn->depth; L++) {
+    if (nn->layer_type[L] == LAYER_TYPE_POOL || nn->layer_type[L] == LAYER_TYPE_DROPOUT)
+      continue;
+    int rows, row_len, bias_count;
+    quantized_layer_shape(nn, L, &rows, &row_len, &bias_count);
+    bool ok;
+    if (nn->quantized)
+      ok = nn_floats_finite(nn->weight_scale[L], rows) && nn_isfinite(nn->bias_scale[L]);
+    else
+      ok = nn_floats_finite(nn->weight[L], (size_t)rows * row_len) && nn_floats_finite(nn->bias[L], bias_count);
+    if (!ok) {
+      fprintf(stderr, "%s: layer %d has a NaN or infinite %s\n", who, L, nn->quantized ? "scale" : "weight or bias");
+      return false;
+    }
+  }
+  return true;
+}
+
 // Loads a neural net model from a file.
 nn_t *nn_load_model_ascii(const char *path)
 {
@@ -3062,6 +3107,8 @@ nn_t *nn_load_model_ascii(const char *path)
         }
       }
     }
+    if (!nn_params_finite(nn, "nn_load_model_ascii"))
+      goto cleanup_float;
     fclose(file);
     return nn;
   cleanup_float:
@@ -3156,6 +3203,12 @@ nn_t *nn_load_model_ascii(const char *path)
       }
       nn->bias_quantized[layer][b] = (int8_t)int_b;
     }
+  }
+  if (!nn_params_finite(nn, "nn_load_model_ascii")) {
+    // Every layer's arrays are allocated; nn_free() takes them from here.
+    fclose(file);
+    nn_free(nn);
+    return NULL;
   }
   fclose(file);
   return nn;
@@ -3501,6 +3554,8 @@ static nn_t *nn_load_model_binary_impl(nn_reader_t *r)
         goto fail;
     }
   }
+  if (!nn_params_finite(nn, "nn_load_model_binary"))
+    goto fail;
   return nn;
 fail:
   nn_free(nn);
@@ -4079,6 +4134,8 @@ static nn_t *nn_load_model_inplace_impl(const uint8_t *data, size_t size, bool c
       }
     }
   }
+  if (!nn_params_finite(nn, "nn_load_model_inplace"))
+    goto fail;
   return nn;
 fail:
   nn_free(nn);
