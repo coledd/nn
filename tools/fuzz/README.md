@@ -1,0 +1,49 @@
+# Fuzzing the model loaders
+
+These fuzz targets feed corrupted model files to the library's loaders, to find inputs that make them read or write out of bounds, divide by zero, leak, or hang. A model file is the library's main untrusted input: a device that receives model updates loads whatever it's sent, often with `nn_load_model_inplace()` straight from flash. Each input that loads successfully is also run forward once with `nn_predict()`, because a model that loads but disagrees with itself (a layer's config against its width, for example) fails there rather than in the loader.
+
+| Target | Loader(s) | Seeds |
+|---|---|---|
+| `fuzz_ascii` | `nn_load_model_ascii()` | `seeds/ascii/*.txt` |
+| `fuzz_binary` | `nn_load_model_memory()` (the binary format) | `seeds/binary/*.bin` |
+| `fuzz_inplace` | `nn_load_model_inplace()` and `nn_load_model_inplace_copy()` | `seeds/inplace/*.inplace` |
+
+All three are built from `fuzz_load.c`. `make_seeds.c` writes the seeds: small valid models covering every layer type, float and quantized, in all three formats, so the fuzzer starts from realistic files.
+
+Requirements: clang, which includes libFuzzer. The targets are built with AddressSanitizer and UndefinedBehaviorSanitizer.
+
+## Running
+
+```
+cd tools/fuzz
+make fuzz                   # 10 minutes per target
+make fuzz FUZZ_TIME=3600    # an hour per target
+```
+
+`make fuzz` runs the targets one after another and stops at the first finding, printing the sanitizer's report. The input that caused it is saved in `artifacts/<format>/` as `crash-*`, `leak-*`, `oom-*`, `timeout-*` or `slow-*`. Inputs that reach new code are kept in `corpus/<format>/`, so each run continues from where the last one stopped.
+
+To run one target by hand:
+
+```
+ASAN_OPTIONS=allocator_may_return_null=1:max_allocation_size_mb=1024 \
+  ./fuzz_binary -max_total_time=600 corpus/binary seeds/binary
+```
+
+The `ASAN_OPTIONS` matter. A fuzzed file can declare enormous layers, and the loaders are written to handle `malloc()` returning NULL. These options make allocations over 1 GB return NULL, as they would on a real device, so the out-of-memory paths are exercised instead of the process stopping or slowing to a crawl.
+
+To use more cores, add `-jobs=N -workers=N`. Each job then writes its output to `fuzz-<n>.log`. Avoid `-fork=N`: with clang 23, libFuzzer's fork mode crashes in its own code when a worker finds a bug.
+
+## Reproducing a finding
+
+Run the target on the saved input. Set `NN_FUZZ_VERBOSE=1` to see the messages the loaders print to stderr, which the targets otherwise discard to keep fuzzing fast:
+
+```
+NN_FUZZ_VERBOSE=1 ASAN_OPTIONS=allocator_may_return_null=1:max_allocation_size_mb=1024 \
+  ./fuzz_binary artifacts/binary/crash-<hash>
+```
+
+The report names the line in `nn.c`. `summary` in the repository root describes a model file, which often shows what's wrong with it.
+
+## Cleaning up
+
+`make clean` removes the binaries. `make distclean` also removes the seeds, the grown corpora, and saved findings.

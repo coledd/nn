@@ -1,0 +1,14 @@
+fuzz_ascii
+fuzz_binary
+fuzz_inplace
+make_seeds
+seeds/
+corpus/
+artifacts/
+fuzz-*.log
+# Written to the current directory when replaying an input by hand
+crash-*
+leak-*
+oom-*
+timeout-*
+slow-*
