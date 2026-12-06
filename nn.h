@@ -488,7 +488,6 @@ float *nn_predict(nn_t *nn, float *inputs);
 nn_error_t nn_remove_neuron(nn_t *nn, int layer, int neuron_index);
 float nn_get_total_neuron_weight(nn_t *nn, int layer, int neuron_index);
 bool nn_prune_lightest_neuron(nn_t *nn);
-void nn_pool2d(char *src, char *dest, int filter_size, int stride, pooling_type_t pooling_type, int x_in, int y_in);
 void nn_conv2d(nn_t *nn, int layer);
 void nn_pool_forward(nn_t *nn, int layer);
 nn_error_t nn_quantize(nn_t *nn);

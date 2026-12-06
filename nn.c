@@ -4090,6 +4090,16 @@ nn_error_t nn_save_model(nn_t *nn, const char *path)
   return is_binary ? nn_save_model_binary(nn, path) : nn_save_model_ascii(nn, path);
 }
 
+// True for the layer types nn_remove_neuron() can't remove a neuron from,
+// or remove a neuron through when they come next -- see the comment in
+// nn_remove_neuron() for why each one is excluded.
+static bool nn_layer_blocks_neuron_removal(uint8_t layer_type)
+{
+  return layer_type == LAYER_TYPE_CNN || layer_type == LAYER_TYPE_POOL ||
+         layer_type == LAYER_TYPE_DROPOUT || layer_type == LAYER_TYPE_RNN ||
+         layer_type == LAYER_TYPE_LSTM || layer_type == LAYER_TYPE_GRU;
+}
+
 nn_error_t nn_remove_neuron(nn_t *nn, int layer, int neuron_index)
 {
   if (nn == NULL || layer <= 0 || layer >= (int)nn->depth || neuron_index < 0 || neuron_index >= (int)nn->width[layer]) {
@@ -4100,6 +4110,11 @@ nn_error_t nn_remove_neuron(nn_t *nn, int layer, int neuron_index)
     // bias in place, which is not possible on buffers aliased into the
     // caller's (read-only) buffer for a model loaded with nn_load_model_inplace().
     return NN_ERROR_READ_ONLY_MODEL;
+  }
+  if (nn->width[layer] <= 1) {
+    // Removing a layer's last neuron would leave a zero-width layer that
+    // nothing can flow through.
+    return NN_ERROR_INVALID_ARGUMENT;
   }
   // Any partial mini-batch or BPTT history is shaped to the layers being
   // resized; drop it.
@@ -4132,15 +4147,8 @@ nn_error_t nn_remove_neuron(nn_t *nn, int layer, int neuron_index)
   // per hidden unit instead of one (see quantized_layer_shape()) -- the
   // self-referential shrink problem and the wider-than-width[layer]
   // next-layer row both still apply.
-  if (nn->layer_type[layer] == LAYER_TYPE_CNN || nn->layer_type[layer] == LAYER_TYPE_POOL ||
-      nn->layer_type[layer] == LAYER_TYPE_DROPOUT || nn->layer_type[layer] == LAYER_TYPE_RNN ||
-      nn->layer_type[layer] == LAYER_TYPE_LSTM || nn->layer_type[layer] == LAYER_TYPE_GRU) {
-    return NN_ERROR_UNSUPPORTED_LAYER;
-  }
-  if (layer + 1 < (int)nn->depth &&
-      (nn->layer_type[layer + 1] == LAYER_TYPE_CNN || nn->layer_type[layer + 1] == LAYER_TYPE_POOL ||
-       nn->layer_type[layer + 1] == LAYER_TYPE_DROPOUT || nn->layer_type[layer + 1] == LAYER_TYPE_RNN ||
-       nn->layer_type[layer + 1] == LAYER_TYPE_LSTM || nn->layer_type[layer + 1] == LAYER_TYPE_GRU)) {
+  if (nn_layer_blocks_neuron_removal(nn->layer_type[layer]) ||
+      (layer + 1 < (int)nn->depth && nn_layer_blocks_neuron_removal(nn->layer_type[layer + 1]))) {
     return NN_ERROR_UNSUPPORTED_LAYER;
   }
   int old_width = nn->width[layer];
@@ -4298,26 +4306,24 @@ bool nn_prune_lightest_neuron(nn_t *nn)
     return false;
   }
   if (nn->immutable) {
-    // nn_remove_neuron() below would refuse anyway, but its return value is
-    // ignored here -- check explicitly so this doesn't silently report
-    // success on a read-only, flash-resident model.
+    // nn_remove_neuron() below would refuse anyway; checking first just
+    // skips the search.
     return false;
   }
   int lightest_layer = -1;
   int lightest_index = -1;
   float min_weight = FLT_MAX;
-  // Search all hidden layers (1..depth-2), skipping
-  // CNN/POOL/DROPOUT/RNN/LSTM/GRU layers -- none of them can be pruned this
-  // way (see nn_remove_neuron()). This isn't just an optimization:
-  // nn_get_total_neuron_weight() returns 0.0f for all six, which would
-  // otherwise look like the "lightest" possible neuron and win the search
-  // below, silently turning every prune attempt into a no-op
-  // (nn_remove_neuron() would then reject it, but its return value here is
-  // intentionally ignored the same way it is elsewhere in this function).
+  // Search all hidden layers (1..depth-2), skipping every layer
+  // nn_remove_neuron() would refuse: a CNN/POOL/DROPOUT/RNN/LSTM/GRU layer,
+  // a layer followed by one, or a layer already down to its last neuron.
+  // This isn't just an optimization: a refused layer's neuron could
+  // otherwise win the search below (nn_get_total_neuron_weight() returns
+  // 0.0f for all six layer types), and every prune attempt would then fail
+  // even though other layers still had neurons to remove.
   for (int layer = 1; layer < (int)nn->depth - 1; layer++) {
-    if (nn->layer_type[layer] == LAYER_TYPE_CNN || nn->layer_type[layer] == LAYER_TYPE_POOL ||
-        nn->layer_type[layer] == LAYER_TYPE_DROPOUT || nn->layer_type[layer] == LAYER_TYPE_RNN ||
-        nn->layer_type[layer] == LAYER_TYPE_LSTM || nn->layer_type[layer] == LAYER_TYPE_GRU) {
+    if (nn_layer_blocks_neuron_removal(nn->layer_type[layer]) ||
+        nn_layer_blocks_neuron_removal(nn->layer_type[layer + 1]) ||
+        nn->width[layer] <= 1) {
       continue;
     }
     for (int neuron = 0; neuron < (int)nn->width[layer]; neuron++) {
@@ -4332,62 +4338,7 @@ bool nn_prune_lightest_neuron(nn_t *nn)
   if (lightest_layer < 0) {
     return false;
   }
-  nn_remove_neuron(nn, lightest_layer, lightest_index);
-  return true;
-}
-
-void nn_pool2d(char *src, char *dest, int filter_size, int stride, pooling_type_t pooling_type, int x_in, int y_in)
-{
-  uint32_t pool_value;
-  uint32_t pool_value_temp;
-
-  int x_out = ((x_in - filter_size) / stride) + 1;
-  int y_out = ((y_in - filter_size) / stride) + 1;
-  // Assume src and dest are RGBA (4 channels)
-  for (int z = 0; z < 4; z++) {
-    for (int y = 0; y < y_out; y++) {
-      for (int x = 0; x < x_out; x++) {
-        switch (pooling_type) {
-        case POOLING_TYPE_MIN:
-          pool_value = 255;
-          for (int fy = 0; fy < filter_size; fy++) {
-            for (int fx = 0; fx < filter_size; fx++) {
-              pool_value_temp = (uint8_t)*(src + z + ((x + fx) * stride) * 4 + ((y + fy) * stride) * 4 * x_in);
-              if (pool_value_temp < pool_value) {
-                pool_value = pool_value_temp;
-              }
-            }
-          }
-          break;
-        case POOLING_TYPE_MAX:
-          pool_value = 0;
-          for (int fy = 0; fy < filter_size; fy++) {
-            for (int fx = 0; fx < filter_size; fx++) {
-              pool_value_temp = (uint8_t)*(src + z + ((x + fx) * stride) * 4 + ((y + fy) * stride) * 4 * x_in);
-              if (pool_value_temp > pool_value) {
-                pool_value = pool_value_temp;
-              }
-            }
-          }
-          break;
-        case POOLING_TYPE_AVG:
-          pool_value = 0;
-          for (int fy = 0; fy < filter_size; fy++) {
-            for (int fx = 0; fx < filter_size; fx++) {
-              pool_value += (uint8_t)*(src + z + ((x + fx) * stride) * 4 + ((y + fy) * stride) * 4 * x_in);
-            }
-          }
-          pool_value /= (filter_size * filter_size);
-          break;
-        case POOLING_TYPE_NONE:
-        default:
-          pool_value = 0;
-          break;
-        }
-        *(dest + z + (x * 4) + (y * x_out * 4)) = (char)pool_value;
-      }
-    }
-  }
+  return nn_remove_neuron(nn, lightest_layer, lightest_index) == NN_ERROR_NONE;
 }
 
 // 2D convolution

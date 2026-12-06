@@ -91,7 +91,12 @@ int main(int argc, char *argv[]) {
     if (act_code < (sizeof(activation_names) / sizeof(activation_names[0]))) {
       act_name = activation_names[act_code];
     }
-    printf("%d\t%s\t%u\t%s\n", i, layer_types[network->layer_type[i]], network->width[i], act_name);
+    const char *type_name = "UNKNOWN";
+    uint8_t type_code = network->layer_type[i];
+    if (type_code < (sizeof(layer_types) / sizeof(layer_types[0]))) {
+      type_name = layer_types[type_code];
+    }
+    printf("%d\t%s\t%u\t%s\n", i, type_name, network->width[i], act_name);
   }
   nn_free(network);
   free(inplace_buf);

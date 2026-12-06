@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,9 +45,19 @@ wav_t *wav_load(const char *path)
   uint8_t chunk_header[8];
   while (fread(chunk_header, 1, 8, file) == 8) {
     uint32_t chunk_size = read_le32(chunk_header + 4);
-    if (memcmp(chunk_header, "fmt ", 4) == 0 && chunk_size >= 16) {
+#if LONG_MAX < UINT32_MAX
+    // fseek() takes a long, so where long is 32 bits a chunk bigger than
+    // LONG_MAX can't be skipped; no real WAV has one.
+    if (chunk_size > (uint32_t)LONG_MAX) {
+      free(data);
+      fclose(file);
+      return NULL;
+    }
+#endif
+    if (memcmp(chunk_header, "fmt ", 4) == 0) {
       uint8_t fmt[16];
-      if (fread(fmt, 1, 16, file) != 16) {
+      // A PCM fmt chunk is at least 16 bytes; anything shorter is malformed.
+      if (chunk_size < 16 || fread(fmt, 1, 16, file) != 16) {
         free(data);
         fclose(file);
         return NULL;
@@ -56,8 +67,11 @@ wav_t *wav_load(const char *path)
       sample_rate = (int)read_le32(fmt + 4);
       bits_per_sample = read_le16(fmt + 14);
       have_fmt = 1;
-      if (chunk_size > 16)
-        fseek(file, (long)(chunk_size - 16), SEEK_CUR);
+      if (chunk_size > 16 && fseek(file, (long)(chunk_size - 16), SEEK_CUR) != 0) {
+        free(data);
+        fclose(file);
+        return NULL;
+      }
     } else if (memcmp(chunk_header, "data", 4) == 0) {
       free(data); // in case an earlier, malformed "data" chunk preceded this one
       data = (uint8_t *)malloc(chunk_size);
@@ -67,10 +81,15 @@ wav_t *wav_load(const char *path)
         return NULL;
       }
       data_size = chunk_size;
-    } else {
-      fseek(file, (long)chunk_size, SEEK_CUR);
+    } else if (fseek(file, (long)chunk_size, SEEK_CUR) != 0) {
+      free(data);
+      fclose(file);
+      return NULL;
     }
-    if (chunk_size & 1) // subchunks are word-aligned; skip the pad byte if the size was odd
+    // Subchunks are word-aligned; skip the pad byte if the size was odd. A
+    // missing pad byte at the very end of the file is harmless: the next
+    // fread() just finds no further chunk.
+    if (chunk_size & 1)
       fseek(file, 1, SEEK_CUR);
   }
   fclose(file);
