@@ -10,6 +10,7 @@
 #include <inttypes.h>
 #include <math.h>
 #include <stdbool.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -226,6 +227,113 @@ static nn_error_t nn_check_layer_types(uint32_t layer_type, uint32_t activation)
     return NN_ERROR_UNSUPPORTED_ACTIVATION;
   if (activation == ACTIVATION_FUNCTION_TYPE_SOFTMAX && layer_type != LAYER_TYPE_OUTPUT)
     return NN_ERROR_UNSUPPORTED_ACTIVATION;
+  return NN_ERROR_NONE;
+}
+
+// Largest width any layer may have: an LSTM layer has 4 * width weight rows
+// of width[layer - 1] + width columns each, and that arithmetic is done in
+// int (see quantized_layer_shape()).
+#define NN_MAX_LAYER_WIDTH (INT_MAX / 4)
+
+// Checks a layer's shape against the previous layer's width (prev_width,
+// meaningful only if has_prev) and sets *width_out to the width the layer
+// must have: `width` itself for layer types given one directly, or the
+// width a CNN/POOL/DROPOUT layer's config implies. For CNN/POOL, also sets
+// *out_w/*out_h to the output dims that config implies. This keeps every
+// buffer the forward pass indexes the size it expects -- a CNN or POOL
+// layer reads in_h * in_w * channels values from the previous layer's
+// output, so a config that doesn't match that layer's width would read
+// past the end of it. Prints the reason to stderr, prefixed with `who`, on
+// failure. Shared by nn_add_layer() and nn_load_model_inplace_impl(),
+// which builds layers without it.
+static nn_error_t nn_check_layer_shape(uint32_t layer_type, int64_t width, const void *config, bool has_prev, uint32_t prev_width, const char *who, uint32_t *width_out, int *out_w, int *out_h)
+{
+  *out_w = *out_h = 0;
+  if (layer_type == LAYER_TYPE_CNN) {
+    const cnn_t *c = (const cnn_t *)config;
+    if (c == NULL)
+      return NN_ERROR_INVALID_CONFIG;
+    // dilation is accepted and round-tripped through save/load, but neither
+    // the output-size formula below nor nn_conv2d()'s actual convolution
+    // loop implements it -- silently accepting a non-default value would
+    // produce a different (and wrong, from the caller's expectation) result
+    // instead of what was asked for. Reject rather than silently ignore,
+    // until it's genuinely implemented.
+    if (c->dilation != 1) {
+      fprintf(stderr, "%s: CNN dilation is not implemented (got dilation=%u; only dilation=1 is supported)\n", who, c->dilation);
+      return NN_ERROR_INVALID_CONFIG;
+    }
+    if (c->in_h == 0 || c->in_w == 0 || c->in_channels == 0 || c->out_channels == 0 || c->kernel_size == 0 || c->stride == 0) {
+      fprintf(stderr, "%s: CNN in_h, in_w, in_channels, out_channels, kernel_size, and stride must all be at least 1\n", who);
+      return NN_ERROR_INVALID_CONFIG;
+    }
+    // Padding must leave at least one valid output position in each spatial
+    // dimension, or the output-size formula below underflows.
+    if ((int)c->in_h + 2 * (int)c->padding < (int)c->kernel_size ||
+        (int)c->in_w + 2 * (int)c->padding < (int)c->kernel_size) {
+      fprintf(stderr, "%s: CNN padding too large for kernel_size/input dims (in_h=%u, in_w=%u, kernel_size=%u, padding=%u)\n",
+              who, c->in_h, c->in_w, c->kernel_size, c->padding);
+      return NN_ERROR_INVALID_CONFIG;
+    }
+    if (!has_prev || (uint64_t)c->in_h * c->in_w * c->in_channels != prev_width) {
+      fprintf(stderr, "%s: CNN input (in_h=%u x in_w=%u x in_channels=%u) doesn't match the previous layer's width (%u)\n",
+              who, c->in_h, c->in_w, c->in_channels, has_prev ? prev_width : 0);
+      return NN_ERROR_INVALID_CONFIG;
+    }
+    *out_w = ((c->in_w + 2 * c->padding - c->kernel_size) / c->stride) + 1;
+    *out_h = ((c->in_h + 2 * c->padding - c->kernel_size) / c->stride) + 1;
+    uint64_t w = (uint64_t)c->out_channels * (uint64_t)*out_w * (uint64_t)*out_h;
+    // out_w/out_h are cached in uint16_t fields
+    if (*out_w > UINT16_MAX || *out_h > UINT16_MAX || w > NN_MAX_LAYER_WIDTH) {
+      fprintf(stderr, "%s: CNN output too large\n", who);
+      return NN_ERROR_INVALID_CONFIG;
+    }
+    *width_out = (uint32_t)w;
+  } else if (layer_type == LAYER_TYPE_POOL) {
+    const pool_t *p = (const pool_t *)config;
+    if (p == NULL)
+      return NN_ERROR_INVALID_CONFIG;
+    if (p->channels == 0 || p->pool_size == 0 || p->stride == 0 || p->in_h < p->pool_size || p->in_w < p->pool_size) {
+      fprintf(stderr, "%s: POOL channels, pool_size, and stride must be at least 1, and pool_size at most in_h and in_w\n", who);
+      return NN_ERROR_INVALID_CONFIG;
+    }
+    if (p->pooling_type != POOLING_TYPE_MIN && p->pooling_type != POOLING_TYPE_MAX && p->pooling_type != POOLING_TYPE_AVG) {
+      fprintf(stderr, "%s: POOL pooling_type must be MIN, MAX, or AVG (got %d)\n", who, (int)p->pooling_type);
+      return NN_ERROR_INVALID_CONFIG;
+    }
+    if (!has_prev || (uint64_t)p->in_h * p->in_w * p->channels != prev_width) {
+      fprintf(stderr, "%s: POOL input (in_h=%u x in_w=%u x channels=%u) doesn't match the previous layer's width (%u)\n",
+              who, p->in_h, p->in_w, p->channels, has_prev ? prev_width : 0);
+      return NN_ERROR_INVALID_CONFIG;
+    }
+    *out_w = ((p->in_w - p->pool_size) / p->stride) + 1;
+    *out_h = ((p->in_h - p->pool_size) / p->stride) + 1;
+    // Never larger than the input, which already matched prev_width.
+    *width_out = (uint32_t)p->channels * (uint32_t)*out_w * (uint32_t)*out_h;
+  } else if (layer_type == LAYER_TYPE_DROPOUT) {
+    const dropout_t *d = (const dropout_t *)config;
+    if (d == NULL)
+      return NN_ERROR_INVALID_CONFIG;
+    // rate == 1 would mean every unit is always dropped, making the
+    // inverted-dropout scale 1/(1-rate) divide by zero.
+    if (!(d->rate >= 0.0f) || !(d->rate < 1.0f)) {
+      fprintf(stderr, "%s: DROPOUT rate must be in [0, 1) (got %g)\n", who, (double)d->rate);
+      return NN_ERROR_INVALID_CONFIG;
+    }
+    // A DROPOUT layer is a same-width pass-through, so it needs a previous
+    // layer to take its width from.
+    if (!has_prev) {
+      fprintf(stderr, "%s: DROPOUT cannot be the first layer (no previous layer to derive its width from)\n", who);
+      return NN_ERROR_INVALID_CONFIG;
+    }
+    *width_out = prev_width;
+  } else {
+    if (width < 1 || width > NN_MAX_LAYER_WIDTH) {
+      fprintf(stderr, "%s: layer width must be from 1 to %d (got %lld)\n", who, NN_MAX_LAYER_WIDTH, (long long)width);
+      return NN_ERROR_INVALID_ARGUMENT;
+    }
+    *width_out = (uint32_t)width;
+  }
   return NN_ERROR_NONE;
 }
 
@@ -1741,47 +1849,12 @@ nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activa
       fprintf(stderr, "nn_add_layer: unsupported activation %d\n", activation);
     return type_err;
   }
-  if (layer_type == LAYER_TYPE_CNN) {
-    if (config == NULL) {
-      return NN_ERROR_INVALID_CONFIG;
-    }
-    cnn_t *cnn_check = (cnn_t *)config;
-    // dilation is accepted and round-tripped through save/load, but neither
-    // the output-size formula below nor nn_conv2d()'s actual convolution
-    // loop implements it -- silently accepting a non-default value would
-    // produce a different (and wrong, from the caller's expectation) result
-    // instead of what was asked for. Reject rather than silently ignore,
-    // until it's genuinely implemented.
-    if (cnn_check->dilation != 1) {
-      fprintf(stderr, "nn_add_layer: CNN dilation is not implemented (got dilation=%u; only dilation=1 is supported)\n", cnn_check->dilation);
-      return NN_ERROR_INVALID_CONFIG;
-    }
-    // Padding must leave at least one valid output position in each spatial
-    // dimension, or the output-size formula below underflows.
-    if ((int)cnn_check->in_h + 2 * (int)cnn_check->padding < (int)cnn_check->kernel_size ||
-        (int)cnn_check->in_w + 2 * (int)cnn_check->padding < (int)cnn_check->kernel_size) {
-      fprintf(stderr, "nn_add_layer: CNN padding too large for kernel_size/input dims (in_h=%u, in_w=%u, kernel_size=%u, padding=%u)\n",
-              cnn_check->in_h, cnn_check->in_w, cnn_check->kernel_size, cnn_check->padding);
-      return NN_ERROR_INVALID_CONFIG;
-    }
-  } else if (layer_type == LAYER_TYPE_DROPOUT) {
-    if (config == NULL) {
-      return NN_ERROR_INVALID_CONFIG;
-    }
-    dropout_t *dropout_check = (dropout_t *)config;
-    // rate == 1 would mean every unit is always dropped, making the
-    // inverted-dropout scale 1/(1-rate) divide by zero.
-    if (!(dropout_check->rate >= 0.0f) || !(dropout_check->rate < 1.0f)) {
-      fprintf(stderr, "nn_add_layer: DROPOUT rate must be in [0, 1) (got %g)\n", (double)dropout_check->rate);
-      return NN_ERROR_INVALID_CONFIG;
-    }
-    // A DROPOUT layer's width is derived from the previous layer (it's a
-    // same-width pass-through), so it cannot be the very first layer added.
-    if (nn->depth == 0) {
-      fprintf(stderr, "nn_add_layer: DROPOUT cannot be the first layer (no previous layer to derive its width from)\n");
-      return NN_ERROR_INVALID_CONFIG;
-    }
-  }
+  uint32_t layer_width;
+  nn_error_t shape_err = nn_check_layer_shape((uint32_t)layer_type, width, config, nn->depth > 0,
+                                              nn->depth > 0 ? nn->width[nn->depth - 1] : 0, "nn_add_layer",
+                                              &layer_width, &out_w, &out_h);
+  if (shape_err != NN_ERROR_NONE)
+    return shape_err;
   // The mini-batch sums are shaped to the old layer list (see batch_size's
   // comment in nn.h); drop them, and nn_train() reallocates to match. The
   // same goes for any backpropagation-through-time history.
@@ -1797,27 +1870,13 @@ nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activa
   nn->width = (uint32_t *)realloc(nn->width, nn->depth * sizeof(*nn->width));
   if (nn->width == NULL)
     return NN_ERROR_OUT_OF_MEMORY;
-  nn->width[nn->depth - 1] = (uint32_t)width;
-  if (layer_type == LAYER_TYPE_CNN) {
-    // config's validity (non-NULL, padding=0, dilation=1) was already
-    // checked above before any of the mutation up to this point.
+  // Given directly, or implied by a CNN/POOL/DROPOUT config -- see
+  // nn_check_layer_shape(), which also computed out_w/out_h above.
+  nn->width[nn->depth - 1] = layer_width;
+  if (layer_type == LAYER_TYPE_CNN)
     cnn = (cnn_t *)config;
-    out_w = ((cnn->in_w + 2 * cnn->padding - cnn->kernel_size) / cnn->stride) + 1;
-    out_h = ((cnn->in_h + 2 * cnn->padding - cnn->kernel_size) / cnn->stride) + 1;
-    nn->width[nn->depth - 1] = cnn->out_channels * out_w * out_h;
-  } else if (layer_type == LAYER_TYPE_POOL) {
-    if (config == NULL) {
-      return NN_ERROR_INVALID_CONFIG;
-    }
+  else if (layer_type == LAYER_TYPE_POOL)
     pool = (pool_t *)config;
-    out_w = ((pool->in_w - pool->pool_size) / pool->stride) + 1;
-    out_h = ((pool->in_h - pool->pool_size) / pool->stride) + 1;
-    nn->width[nn->depth - 1] = pool->channels * out_w * out_h;
-  } else if (layer_type == LAYER_TYPE_DROPOUT) {
-    // Pass-through: same width as the previous layer. nn->depth was already
-    // validated to be >= 1 (pre-increment) above, so nn->depth - 2 >= 0 here.
-    nn->width[nn->depth - 1] = nn->width[nn->depth - 2];
-  }
   nn->activation = (uint8_t *)realloc(nn->activation, nn->depth * sizeof(*nn->activation));
   if (nn->activation == NULL)
     return NN_ERROR_OUT_OF_MEMORY;
@@ -3640,6 +3699,26 @@ static nn_t *nn_load_model_inplace_impl(const uint8_t *data, size_t size, bool c
         goto fail;
       }
       nn->config[i] = d;
+    }
+    // Check the layer's shape against the previous layer, the same way
+    // nn_add_layer() does, and that the stored width and cached CNN/POOL
+    // output dims are the ones its config implies: the forward pass sizes
+    // and indexes its buffers from all of them.
+    uint32_t expected_width;
+    int out_w, out_h;
+    if (nn_check_layer_shape(layer_type, width, nn->config[i], i > 0, i > 0 ? nn->width[i - 1] : 0,
+                             "nn_load_model_inplace", &expected_width, &out_w, &out_h) != NN_ERROR_NONE)
+      goto fail;
+    if (width != expected_width) {
+      fprintf(stderr, "nn_load_model_inplace: layer %u width %u doesn't match its config (expected %u)\n", i, width, expected_width);
+      goto fail;
+    }
+    if ((layer_type == LAYER_TYPE_CNN &&
+         (((cnn_t *)nn->config[i])->out_w != out_w || ((cnn_t *)nn->config[i])->out_h != out_h)) ||
+        (layer_type == LAYER_TYPE_POOL &&
+         (((pool_t *)nn->config[i])->out_w != out_w || ((pool_t *)nn->config[i])->out_h != out_h))) {
+      fprintf(stderr, "nn_load_model_inplace: layer %u cached output dims don't match its config\n", i);
+      goto fail;
     }
   }
 
