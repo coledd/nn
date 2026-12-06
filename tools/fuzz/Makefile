@@ -16,7 +16,9 @@ FUZZ_TIME ?= 600
 FUZZ_ENV = ASAN_OPTIONS=allocator_may_return_null=1:max_allocation_size_mb=1024
 FUZZ_FLAGS = -max_total_time=$(FUZZ_TIME) -rss_limit_mb=4096 -malloc_limit_mb=8192 -timeout=10
 
-TARGETS = fuzz_ascii fuzz_binary fuzz_inplace
+TARGETS = fuzz_ascii fuzz_binary fuzz_inplace fuzz_ops fuzz_wav fuzz_csv
+# Each target's corpus/, seeds/, and artifacts/ subdirectory is named after it.
+FORMATS = ascii binary inplace ops wav csv
 
 .PHONY: all seeds fuzz clean distclean
 
@@ -31,20 +33,29 @@ fuzz_binary: fuzz_load.c ../../nn.c ../../nn.h
 fuzz_inplace: fuzz_load.c ../../nn.c ../../nn.h
 	$(CC) $(CFLAGS) -DFUZZ_FORMAT_INPLACE fuzz_load.c ../../nn.c -lm -o $@
 
+fuzz_ops: fuzz_ops.c ../../nn.c ../../nn.h
+	$(CC) $(CFLAGS) fuzz_ops.c ../../nn.c -lm -o $@
+
+fuzz_wav: fuzz_files.c ../../wav_reader.c ../../wav_reader.h
+	$(CC) $(CFLAGS) -DFUZZ_FILE_WAV fuzz_files.c ../../wav_reader.c -lm -o $@
+
+fuzz_csv: fuzz_files.c ../../data_prep.c ../../data_prep.h
+	$(CC) $(CFLAGS) -DFUZZ_FILE_CSV fuzz_files.c ../../data_prep.c -lm -o $@
+
 make_seeds: make_seeds.c ../../nn.c ../../nn.h
 	$(CC) $(SEED_CFLAGS) make_seeds.c ../../nn.c -lm -o $@
 
 # Seeds go in seeds/<format>/ and stay fixed; each target's corpus/<format>/
 # grows as the fuzzer finds inputs that reach new code.
 seeds: make_seeds
-	mkdir -p seeds/ascii seeds/binary seeds/inplace corpus/ascii corpus/binary corpus/inplace
-	./make_seeds seeds/ascii seeds/binary seeds/inplace
+	for f in $(FORMATS); do mkdir -p seeds/$$f corpus/$$f; done
+	./make_seeds $(addprefix seeds/,$(FORMATS))
 
 # Runs each target for FUZZ_TIME seconds, one after another. Crashing inputs
-# are saved as artifacts/<format>/crash-*, leak-*, oom-*, timeout-*, or slow-*.
+# are saved as artifacts/<name>/crash-*, leak-*, oom-*, timeout-*, or slow-*.
 # It stops at the first one; see README.md for reproducing it.
 fuzz: all
-	for f in ascii binary inplace; do \
+	for f in $(FORMATS); do \
 	  mkdir -p artifacts/$$f; \
 	  $(FUZZ_ENV) ./fuzz_$$f $(FUZZ_FLAGS) -artifact_prefix=artifacts/$$f/ corpus/$$f seeds/$$f || exit 1; \
 	done

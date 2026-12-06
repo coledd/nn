@@ -1,6 +1,9 @@
 fuzz_ascii
 fuzz_binary
 fuzz_inplace
+fuzz_ops
+fuzz_wav
+fuzz_csv
 make_seeds
 seeds/
 corpus/
