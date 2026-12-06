@@ -93,6 +93,17 @@ static float activation_function_sigmoid(float a, bool derivative)
   return 1.0f / (1.0f + expf(-a));
 }
 
+// Whether f is NaN. Tests the bits rather than using isnan() or f != f,
+// which the library's -Ofast build (-ffinite-math-only) lets the compiler
+// assume are always false. For the few places where a NaN must not reach a
+// float-to-int conversion.
+static bool nn_isnan(float f)
+{
+  uint32_t u;
+  memcpy(&u, &f, sizeof(u));
+  return (u & 0x7fffffffu) > 0x7f800000u;
+}
+
 // Sigmoid activation function using a lookup table
 static float activation_function_sigmoid_fast(float a, bool derivative)
 {
@@ -111,7 +122,9 @@ static float activation_function_sigmoid_fast(float a, bool derivative)
   int index;
   float fraction = 0;
 
-  if (a < -11.0f)
+  // NaN clamps to -11 too: converting NaN to int below would be undefined
+  // behavior. (A NaN here means a NaN weight, bias, or input upstream.)
+  if (nn_isnan(a) || a < -11.0f)
     a = -11.0f;
   else if (a > 11.0f)
     a = 11.0f;
@@ -4709,6 +4722,20 @@ void nn_conv2d(nn_t *nn, int layer)
     }
 }
 
+// Rounds v to the nearest int8_t, saturating at -128 and 127. NaN gives 0.
+// Clamps before converting, since lroundf() of NaN, infinity, or anything
+// outside long's range returns an unspecified value.
+static int8_t quantize_to_int8(float v)
+{
+  if (nn_isnan(v))
+    return 0;
+  if (v >= 127.0f)
+    return 127;
+  if (v <= -128.0f)
+    return -128;
+  return (int8_t)lroundf(v);
+}
+
 // In-place quantization of nn_t. The quantized arrays are built on the side
 // and swapped in only once every allocation has succeeded, so on
 // NN_ERROR_OUT_OF_MEMORY the network is left exactly as it was: still a
@@ -4782,15 +4809,13 @@ nn_error_t nn_quantize(nn_t *nn)
       weight_scale[L][n] = row_scale;
       // Quantize each weight
       for (int k = 0; k < row_len; k++) {
-        long q = lroundf(wrow[k] / row_scale);
-        qrow[k] = (int8_t)(q > 127 ? 127 : (q < -128 ? -128 : q));
+        qrow[k] = quantize_to_int8(wrow[k] / row_scale);
       }
     }
     // Quantize the biases (bias_count of them, using the shared layer scale)
     for (int n = 0; n < bias_count; n++) {
       float borig = nn->bias[L][n];
-      long bq = lroundf(borig / layer_bias_scale);
-      bias_quantized[L][n] = (int8_t)(bq > 127 ? 127 : (bq < -128 ? -128 : bq));
+      bias_quantized[L][n] = quantize_to_int8(borig / layer_bias_scale);
     }
   }
   // Everything is allocated; nothing below can fail. A quantized model
