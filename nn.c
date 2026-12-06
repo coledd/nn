@@ -470,10 +470,10 @@ static void quantized_layer_shape(nn_t *nn, int L, int *rows, int *row_len, int 
 // NN_OPTIMIZER_SGD, or for a layer type with no weights of its own (POOL/
 // DROPOUT). Used by nn_add_layer() (a new layer, if an optimizer needing
 // this state is already selected), nn_set_optimizer() (every existing
-// layer, when switching optimizers), nn_dequantize() (every layer, since
-// nn_quantize() always frees this state first), and nn_remove_neuron()
-// (the two reshaped layers -- which resets rather than migrates this state,
-// see its own comment). Returns false only on a real allocation failure.
+// layer, when switching optimizers), and nn_dequantize() (every layer,
+// since nn_quantize() always frees this state first). nn_remove_neuron()
+// resets this state the same way, but allocates it itself, before changing
+// the model. Returns false only on a real allocation failure.
 // nn_optimizer_alloc_layer_into() does the same into caller-supplied arrays
 // instead of nn's own, for nn_dequantize(), which builds them on the side.
 static bool nn_optimizer_alloc_layer_into(nn_t *nn, int layer, float **weight_moment1, float **weight_moment2, float **bias_moment1, float **bias_moment2)
@@ -4380,6 +4380,16 @@ static bool nn_layer_blocks_neuron_removal(uint8_t layer_type)
          layer_type == LAYER_TYPE_LSTM || layer_type == LAYER_TYPE_GRU;
 }
 
+// Shrinks a block to `size` (> 0) bytes. If realloc() fails, the old block
+// is still valid -- just larger than needed -- so it's kept rather than
+// lost. That makes shrinking an array infallible, which lets
+// nn_remove_neuron() reshape a model without being able to fail halfway.
+static void *nn_shrink(void *p, size_t size)
+{
+  void *q = size ? realloc(p, size) : NULL;
+  return q ? q : p;
+}
+
 nn_error_t nn_remove_neuron(nn_t *nn, int layer, int neuron_index)
 {
   if (nn == NULL || layer <= 0 || layer >= (int)nn->depth || neuron_index < 0 || neuron_index >= (int)nn->width[layer]) {
@@ -4396,10 +4406,6 @@ nn_error_t nn_remove_neuron(nn_t *nn, int layer, int neuron_index)
     // nothing can flow through.
     return NN_ERROR_INVALID_ARGUMENT;
   }
-  // Any partial mini-batch or BPTT history is shaped to the layers being
-  // resized; drop it.
-  nn_batch_free(nn);
-  nn_bptt_free(nn);
   // A CNN/POOL layer's width is derived entirely from its cnn_t/pool_t
   // config (spatial dims x channels), not a flat list of independent
   // neurons, and its weight array (if any) isn't neuron-indexed -- there is
@@ -4432,6 +4438,44 @@ nn_error_t nn_remove_neuron(nn_t *nn, int layer, int neuron_index)
     return NN_ERROR_UNSUPPORTED_LAYER;
   }
   int old_width = nn->width[layer];
+  const bool has_next = layer + 1 < (int)nn->depth;
+  // Everything that can fail happens here, before the model changes, so
+  // an error return always means the model is untouched. That's the new,
+  // zeroed optimizer moment buffers for the two reshaped layers: they're
+  // reset rather than migrated (see below), so they can be built at their
+  // new sizes up front. Only a mutable float model with MOMENTUM/ADAM has
+  // any -- a quantized one has none (nn_quantize() already freed them).
+  // The shrinks below can't fail: see nn_shrink().
+  float *moments[2][4] = {{NULL}}; // [layer, layer + 1][weight_moment1, weight_moment2, bias_moment1, bias_moment2]
+  if (!nn->quantized && nn->optimizer != NN_OPTIMIZER_SGD) {
+    // Both layers are FC/OUTPUT (checked above): rows x previous width
+    // weights, one bias per row.
+    const size_t weights[2] = {(size_t)(old_width - 1) * nn->width[layer - 1],
+                               has_next ? (size_t)nn->width[layer + 1] * (old_width - 1) : 0};
+    const size_t biases[2] = {(size_t)old_width - 1, has_next ? nn->width[layer + 1] : 0};
+    const bool adam = nn->optimizer == NN_OPTIMIZER_ADAM;
+    bool ok = true;
+    for (int l = 0; l < (has_next ? 2 : 1); l++) {
+      moments[l][0] = (float *)calloc(weights[l], sizeof(float));
+      moments[l][2] = (float *)calloc(biases[l], sizeof(float));
+      ok = ok && moments[l][0] && moments[l][2];
+      if (adam) {
+        moments[l][1] = (float *)calloc(weights[l], sizeof(float));
+        moments[l][3] = (float *)calloc(biases[l], sizeof(float));
+        ok = ok && moments[l][1] && moments[l][3];
+      }
+    }
+    if (!ok) {
+      for (int l = 0; l < 2; l++)
+        for (int m = 0; m < 4; m++)
+          free(moments[l][m]);
+      return NN_ERROR_OUT_OF_MEMORY;
+    }
+  }
+  // Any partial mini-batch or BPTT history is shaped to the layers being
+  // resized; drop it.
+  nn_batch_free(nn);
+  nn_bptt_free(nn);
   // Both `layer` and (if present) `layer + 1` are guaranteed FC/OUTPUT by
   // the guards above, so their weight buffers are always the generic flat,
   // row-major [width[L] x width[L-1]] layout -- no CNN/POOL shape to worry
@@ -4447,25 +4491,25 @@ nn_error_t nn_remove_neuron(nn_t *nn, int layer, int neuron_index)
     int8_t *wq = nn->weight_quantized[layer];
     memmove(wq + neuron_index * in_row_len, wq + (neuron_index + 1) * in_row_len,
             sizeof(int8_t) * (size_t)(old_width - neuron_index - 1) * in_row_len);
-    nn->weight_quantized[layer] = (int8_t *)realloc(wq, sizeof(int8_t) * (size_t)(old_width - 1) * in_row_len);
+    nn->weight_quantized[layer] = (int8_t *)nn_shrink(wq, sizeof(int8_t) * (size_t)(old_width - 1) * in_row_len);
     // Shift the single byte biases in bias_quantized[layer]
     memmove(&nn->bias_quantized[layer][neuron_index], &nn->bias_quantized[layer][neuron_index + 1], sizeof(int8_t) * (old_width - neuron_index - 1));
-    nn->bias_quantized[layer] = (int8_t *)realloc(nn->bias_quantized[layer], sizeof(int8_t) * (old_width - 1));
+    nn->bias_quantized[layer] = (int8_t *)nn_shrink(nn->bias_quantized[layer], sizeof(int8_t) * (old_width - 1));
     // Leave bias_scale[layer] alone (it's a single float per layer).
     // The float side arrays (weight[layer], weight_adj[layer], bias[layer]) are NULL here, so we must NOT touch them in quantized mode.
   } else {
     float *w = nn->weight[layer];
     memmove(w + neuron_index * in_row_len, w + (neuron_index + 1) * in_row_len,
             sizeof(float) * (size_t)(old_width - neuron_index - 1) * in_row_len);
-    nn->weight[layer] = (float *)realloc(w, sizeof(float) * (size_t)(old_width - 1) * in_row_len);
+    nn->weight[layer] = (float *)nn_shrink(w, sizeof(float) * (size_t)(old_width - 1) * in_row_len);
     // weight_adj's contents are always fully overwritten before being read
     // again (see nn_train()'s weight-adjustment computation, which covers
     // every element every call), so it only needs to end up the right
     // *size* -- no need to shift its (disposable) contents first.
-    nn->weight_adj[layer] = (float *)realloc(nn->weight_adj[layer], sizeof(float) * (size_t)(old_width - 1) * in_row_len);
+    nn->weight_adj[layer] = (float *)nn_shrink(nn->weight_adj[layer], sizeof(float) * (size_t)(old_width - 1) * in_row_len);
     // Shift the float biases in bias[layer]
     memmove(&nn->bias[layer][neuron_index], &nn->bias[layer][neuron_index + 1], sizeof(float) * (old_width - neuron_index - 1));
-    nn->bias[layer] = (float *)realloc(nn->bias[layer], sizeof(float) * (old_width - 1));
+    nn->bias[layer] = (float *)nn_shrink(nn->bias[layer], sizeof(float) * (old_width - 1));
   }
   // Update next layer's weights to remove the input connection from this
   // neuron: every row of layer+1's weight matrix must have column
@@ -4478,7 +4522,7 @@ nn_error_t nn_remove_neuron(nn_t *nn, int layer, int neuron_index)
   // reaches into a later row's not-yet-read data (row r's old data starts
   // at r*old_width, while all earlier rows' slides finish by r*(old_width-1),
   // which is always <= r*old_width).
-  if (layer + 1 < (int)nn->depth) {
+  if (has_next) {
     int old_prev_width = old_width;
     int new_prev_width = old_width - 1;
     int next_width = nn->width[layer + 1];
@@ -4489,7 +4533,7 @@ nn_error_t nn_remove_neuron(nn_t *nn, int layer, int neuron_index)
         memmove(old_row + neuron_index, old_row + neuron_index + 1, sizeof(int8_t) * (old_prev_width - neuron_index - 1));
         memmove(wq_next + (size_t)r * new_prev_width, old_row, sizeof(int8_t) * new_prev_width);
       }
-      nn->weight_quantized[layer + 1] = (int8_t *)realloc(wq_next, sizeof(int8_t) * (size_t)next_width * new_prev_width);
+      nn->weight_quantized[layer + 1] = (int8_t *)nn_shrink(wq_next, sizeof(int8_t) * (size_t)next_width * new_prev_width);
       // Do NOT touch any biases in layer+1.
     } else {
       float *w_next = nn->weight[layer + 1];
@@ -4498,27 +4542,28 @@ nn_error_t nn_remove_neuron(nn_t *nn, int layer, int neuron_index)
         memmove(old_row + neuron_index, old_row + neuron_index + 1, sizeof(float) * (old_prev_width - neuron_index - 1));
         memmove(w_next + (size_t)r * new_prev_width, old_row, sizeof(float) * new_prev_width);
       }
-      nn->weight[layer + 1] = (float *)realloc(w_next, sizeof(float) * (size_t)next_width * new_prev_width);
+      nn->weight[layer + 1] = (float *)nn_shrink(w_next, sizeof(float) * (size_t)next_width * new_prev_width);
       // weight_adj's contents are disposable (see above) -- just resize it.
-      nn->weight_adj[layer + 1] = (float *)realloc(nn->weight_adj[layer + 1], sizeof(float) * (size_t)next_width * new_prev_width);
+      nn->weight_adj[layer + 1] = (float *)nn_shrink(nn->weight_adj[layer + 1], sizeof(float) * (size_t)next_width * new_prev_width);
       // Do NOT touch any biases in layer+1.
     }
   }
   // Decrement the width of this layer
   nn->width[layer] = old_width - 1;
   // Reset (not migrate) this layer's and layer+1's optimizer moment
-  // buffers to match their new shape: unlike weight/bias themselves, this
-  // state has no well-defined per-weight correspondence to preserve across
-  // a reshape (see nn_optimizer_alloc_layer()'s comment) -- restarting a
-  // few steps of momentum/Adam warmup right after a prune is a negligible,
-  // one-time cost next to the alternative of migrating it element-by-
-  // element. Only relevant for a mutable float model -- a quantized one has
-  // no moment buffers to begin with (nn_quantize() already freed them).
+  // buffers to match their new shape, swapping in the zeroed ones
+  // allocated above: unlike weight/bias themselves, this state has no
+  // well-defined per-weight correspondence to preserve across a reshape
+  // (see nn_optimizer_alloc_layer()'s comment) -- restarting a few steps of
+  // momentum/Adam warmup right after a prune is a negligible, one-time cost
+  // next to the alternative of migrating it element-by-element.
   if (!nn->quantized) {
-    if (!nn_optimizer_alloc_layer(nn, layer))
-      return NN_ERROR_OUT_OF_MEMORY;
-    if (layer + 1 < (int)nn->depth && !nn_optimizer_alloc_layer(nn, layer + 1))
-      return NN_ERROR_OUT_OF_MEMORY;
+    for (int l = 0; l < (has_next ? 2 : 1); l++) {
+      free(nn->weight_moment1[layer + l]); nn->weight_moment1[layer + l] = moments[l][0];
+      free(nn->weight_moment2[layer + l]); nn->weight_moment2[layer + l] = moments[l][1];
+      free(nn->bias_moment1[layer + l]); nn->bias_moment1[layer + l] = moments[l][2];
+      free(nn->bias_moment2[layer + l]); nn->bias_moment2[layer + l] = moments[l][3];
+    }
   }
   return NN_ERROR_NONE;
 }

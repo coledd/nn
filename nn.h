@@ -485,6 +485,10 @@ nn_error_t nn_save_model(nn_t *nn, const char *path);
 float nn_error(nn_t *nn, float *inputs, float *targets);
 float nn_train(nn_t *nn, float *inputs, float *targets, float rate);
 float *nn_predict(nn_t *nn, float *inputs);
+// Removes neuron `neuron_index` from layer `layer` (FC or OUTPUT, and
+// followed by FC or OUTPUT, if anything), along with its column of the next
+// layer's weights. Resets those two layers' optimizer state and drops any
+// partial mini-batch. On any error, the model is unchanged.
 nn_error_t nn_remove_neuron(nn_t *nn, int layer, int neuron_index);
 float nn_get_total_neuron_weight(nn_t *nn, int layer, int neuron_index);
 bool nn_prune_lightest_neuron(nn_t *nn);
