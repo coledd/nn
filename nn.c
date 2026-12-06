@@ -1763,6 +1763,13 @@ void nn_free(nn_t *nn)
     free(nn->weight_scale);
     free(nn->bias_quantized);
     free(nn->bias_scale);
+    // A quantized model has no optimizer moment buffers (nn_quantize()
+    // frees them), but one loaded from a file still has the per-layer
+    // arrays nn_add_layer() allocated for them, every entry NULL.
+    free_float_arrays(nn->weight_moment1, (int)nn->depth);
+    free_float_arrays(nn->weight_moment2, (int)nn->depth);
+    free_float_arrays(nn->bias_moment1, (int)nn->depth);
+    free_float_arrays(nn->bias_moment2, (int)nn->depth);
     free(nn->neuron);
     free(nn->loss);
     free(nn->preact);
@@ -2819,16 +2826,21 @@ nn_t *nn_load_model_ascii(const char *path)
     nn_free(nn);
     return NULL;
   }
-  nn->quantized = (quant_flag != 0);
+  // Not stored in nn->quantized yet: nn_add_layer() below builds every
+  // layer with float-side arrays, and nn_free() picks which arrays to free
+  // from nn->quantized, so it must stay false until those are swapped for
+  // the quantized ones -- or a failure in between leaks the float side.
+  const bool quantized = (quant_flag != 0);
   // Read model version, use %hhu since version_* are uint8_t.
   if (fscanf(file, "%hhu %hhu %hhu %hhu\n", &nn->version_major, &nn->version_minor, &nn->version_patch, &nn->version_build) != 4) {
     fclose(file);
     nn_free(nn);
     return NULL;
   }
-  // Read depth
+  // Read depth. Every model has at least its input layer, and everything
+  // below (and nn_predict(), which writes neuron[0]) assumes it does.
   int depth = 0;
-  if (fscanf(file, "%d\n", &depth) != 1) {
+  if (fscanf(file, "%d\n", &depth) != 1 || depth < 1) {
     fclose(file);
     nn_free(nn);
     return NULL;
@@ -2893,7 +2905,7 @@ nn_t *nn_load_model_ascii(const char *path)
   // nn_add_layer() inside the layer-construction loop above; re-allocating
   // them here would just leak those allocations.
   // If float mode, read floats into nn->weight / nn->bias
-  if (!nn->quantized) {
+  if (!quantized) {
     for (int layer = 1; layer < (int)nn->depth; layer++) {
       float dummy_scale;
       // Skip bias_scale (0)
@@ -2982,6 +2994,9 @@ nn_t *nn_load_model_ascii(const char *path)
   free(nn->bias_scale);
   nn->weight_scale = NULL;
   nn->bias_scale = NULL;
+  // The float side is gone; from here on nn_free() must take its quantized
+  // branch (which copes with arrays not allocated yet).
+  nn->quantized = true;
   // Allocate top-level arrays for quantized model
   nn->weight_quantized = (int8_t **)malloc(sizeof(int8_t *) * nn->depth);
   nn->weight_scale = (float **)malloc(sizeof(float *) * nn->depth);
@@ -3195,7 +3210,10 @@ static nn_t *nn_load_model_binary_impl(nn_reader_t *r)
   uint8_t qflag;
   if (!nn_reader_read(r, &qflag, sizeof(qflag)))
     goto fail;
-  nn->quantized = (qflag != 0);
+  // Not stored in nn->quantized yet, for the same reason as in
+  // nn_load_model_ascii(): nn_add_layer() builds float-side arrays, and
+  // nn_free() must free those if a layer below is rejected.
+  const bool quantized = (qflag != 0);
   // Model version
   if (!nn_reader_read(r, &nn->version_major, sizeof(nn->version_major)))
     goto fail;
@@ -3205,9 +3223,9 @@ static nn_t *nn_load_model_binary_impl(nn_reader_t *r)
     goto fail;
   if (!nn_reader_read(r, &nn->version_build, sizeof(nn->version_build)))
     goto fail;
-  // Depth
+  // Depth: at least the input layer, as in nn_load_model_ascii()
   uint32_t depth;
-  if (!nn_reader_read(r, &depth, sizeof(depth)))
+  if (!nn_reader_read(r, &depth, sizeof(depth)) || depth < 1)
     goto fail;
   // Read each layer's width, layer type, and activation and call nn_add_layer()
   for (uint32_t i = 0; i < depth; i++) {
@@ -3244,7 +3262,7 @@ static nn_t *nn_load_model_binary_impl(nn_reader_t *r)
   // nn_add_layer() inside the layer-construction loop above; re-allocating
   // them here would just leak those allocations.
   // Read weights & biases
-  if (!nn->quantized) {
+  if (!quantized) {
     // Float-mode: read dummy scales + real floats
     for (int L = 1; L < (int)depth; L++) {
       float dummy;
@@ -3311,6 +3329,9 @@ static nn_t *nn_load_model_binary_impl(nn_reader_t *r)
     nn->weight_scale = NULL;
     free(nn->bias_scale);
     nn->bias_scale = NULL;
+    // The float side is gone; from here on nn_free() must take its
+    // quantized branch (which copes with arrays not allocated yet).
+    nn->quantized = true;
     // Top-level quant arrays
     nn->weight_quantized = malloc(depth * sizeof(int8_t *));
     nn->weight_scale = malloc(depth * sizeof(float *));
@@ -3538,6 +3559,9 @@ static nn_t *nn_load_model_inplace_impl(const uint8_t *data, size_t size, bool c
   if (!nn_reader_read_padded(&r, &qflag, sizeof(qflag)) ||
       !nn_reader_read_padded(&r, &version, sizeof(version)) ||
       !nn_reader_read_padded(&r, &depth, sizeof(depth)))
+    return NULL;
+  // At least the input layer, as in nn_load_model_ascii()
+  if (depth < 1)
     return NULL;
 
   nn_t *nn = (nn_t *)malloc(sizeof(nn_t));
