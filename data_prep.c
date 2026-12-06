@@ -5,6 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <ctype.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,44 +62,55 @@ data_t *data_init(int num_rows, int num_inputs, int num_outputs)
   return data;
 }
 
-// Splits inputs and outputs into two separate data tables within the data
-// structure
-void data_parse(data_t *data, char *line, int row)
+// Splits one CSV line into row `row` of the inputs and targets tables.
+// Returns false, leaving the row partly filled, unless the line holds
+// exactly num_inputs + num_outputs comma-separated numbers.
+bool data_parse(data_t *data, char *line, int row)
 {
-  for (int column = 0; column < (data->num_inputs + data->num_outputs);
-       column++) {
-    float val = atof(strtok(column == 0 ? line : NULL, ","));
+  const int num_columns = data->num_inputs + data->num_outputs;
+  char *field = line;
+  for (int column = 0; column < num_columns; column++) {
+    char *end;
+    float val = strtof(field, &end);
+    if (end == field)
+      return false; // empty or non-numeric field
+    while (*end == ' ' || *end == '\t')
+      end++;
+    if (column + 1 < num_columns) {
+      if (*end != ',')
+        return false; // too few fields
+      end++;
+    }
+    field = end;
     if (column < data->num_inputs)
       data->input[row][column] = val;
     else
       data->target[row][column - data->num_inputs] = val;
   }
+  // Only the line ending (\n or \r\n) and other whitespace may follow the
+  // last field; anything else means too many fields.
+  while (isspace((unsigned char)*field))
+    field++;
+  return *field == '\0';
 }
 
-// Returns the number of lines in a file
-int data_num_lines(FILE *file)
+// Returns true if a line holds nothing but whitespace
+static bool data_blank_line(const char *line)
 {
-  int lines = 0;
-  int c = EOF;
-  int previous_c = '\n';
-
-  while ((c = getc(file)) != EOF) {
-    if (c == '\n')
-      lines++;
-    previous_c = c;
-  }
-  if (previous_c != '\n')
-    lines++;
-  rewind(file);
-  return lines;
+  while (isspace((unsigned char)*line))
+    line++;
+  return *line == '\0';
 }
 
 // Parses file from path getting all inputs and outputs for the neural network.
 // Returns the data in a data structure. Reads the file in a single pass,
 // growing the row arrays (capacity doubling, like a typical dynamic array)
 // as needed, rather than first scanning the whole file just to count lines
-// (data_num_lines) and then rewinding to re-read it from the start -- for a
-// large CSV that halves the I/O and parsing work done at load time.
+// and then rewinding to re-read it from the start -- for a large CSV that
+// halves the I/O and parsing work done at load time. Blank lines are
+// skipped. Returns NULL, after printing the file name and line number to
+// stderr, if any other line doesn't hold exactly num_inputs + num_outputs
+// comma-separated numbers.
 data_t *data_load(char *path, int num_inputs, int num_outputs)
 {
   FILE *file;
@@ -106,7 +119,11 @@ data_t *data_load(char *path, int num_inputs, int num_outputs)
   data_t *data;
   int capacity;
   int row;
+  int line_number;
 
+  if (num_inputs < 1 || num_outputs < 0) {
+    return NULL;
+  }
   file = fopen(path, "r");
   if (file == NULL) {
     return NULL;
@@ -130,7 +147,11 @@ data_t *data_load(char *path, int num_inputs, int num_outputs)
     return NULL;
   }
   row = 0;
+  line_number = 0;
   while (getline(&line, &len, file) != -1) {
+    line_number++;
+    if (data_blank_line(line))
+      continue;
     if (row == capacity) {
       int new_capacity = capacity * 2;
       // Reassign only on success -- on failure, data->input/data->target
@@ -162,7 +183,14 @@ data_t *data_load(char *path, int num_inputs, int num_outputs)
       data_free(data);
       return NULL;
     }
-    data_parse(data, line, row);
+    if (!data_parse(data, line, row)) {
+      fprintf(stderr, "%s:%d: expected %d comma-separated numbers\n", path, line_number, num_inputs + num_outputs);
+      data->num_rows = row + 1; // row itself is fully allocated, so data_free() frees it too
+      free(line);
+      fclose(file);
+      data_free(data);
+      return NULL;
+    }
     row++;
   }
   free(line);
