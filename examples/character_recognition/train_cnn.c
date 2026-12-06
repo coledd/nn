@@ -84,35 +84,14 @@ int main(int argc, char *argv[]) {
     data_free(train_data);
     return 1;
   }
-  // Attempt to load an existing model. nn_load_model() already auto-detects
-  // ascii vs. binary, but the inplace format needs a mutable model to keep
-  // training (nn_train() refuses to run on the read-only model
-  // nn_load_model_inplace() itself would produce -- its weight arrays are
-  // aliased into the input buffer, not owned), so use
-  // nn_load_model_inplace_copy() instead when nn_model_format() reports
-  // that's what the file is; that copies the weights into normal owned
-  // allocations, so the buffer can be freed right after loading. As with
-  // the ascii/binary case below, any load failure here (missing file,
-  // corrupt file, whatever) just falls through to creating a new model,
-  // rather than being treated as a distinct hard error.
+  // Resume from an existing model if there is one. nn_load_model() takes
+  // any of the three formats and always returns a trainable model, even
+  // for an inplace file. Any load failure (missing file, corrupt file,
+  // whatever) just falls through to creating a new model, rather than
+  // being treated as a distinct hard error. existing_format is kept to
+  // save the result back in the same format.
   nn_model_format_t existing_format = nn_model_format(model_path);
-  if (existing_format == NN_MODEL_FORMAT_INPLACE) {
-    nn = NULL;
-    FILE *file = fopen(model_path, "rb");
-    if (file) {
-      fseek(file, 0, SEEK_END);
-      long size = ftell(file);
-      fseek(file, 0, SEEK_SET);
-      uint8_t *buf = size > 0 ? (uint8_t *)malloc((size_t)size) : NULL;
-      if (buf && fread(buf, 1, (size_t)size, file) == (size_t)size) {
-        nn = nn_load_model_inplace_copy(buf, (size_t)size);
-      }
-      fclose(file);
-      free(buf);
-    }
-  } else {
-    nn = nn_load_model((char *)model_path);
-  }
+  nn = nn_load_model(model_path);
   bool resuming = (nn != NULL);
   if (nn == NULL) {
     printf("Creating new model.\n");

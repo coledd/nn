@@ -66,37 +66,10 @@ int main(int argc, char *argv[]) {
   audio_features_extract_sequence(af, clip, CLIP_SAMPLES, HOP_LEN, sequence);
   audio_features_free(af);
 
-  // Recall a previously trained neural network model (ascii, binary, or
-  // inplace, auto-detected). See examples/character_recognition/predict.c's
-  // identical block for why the inplace format needs to be read into a
-  // buffer first.
-  nn_model_format_t format = nn_model_format(model_path);
-  nn_t *model;
-  uint8_t *inplace_buf = NULL;
-  if (format == NN_MODEL_FORMAT_INPLACE) {
-    FILE *file = fopen(model_path, "rb");
-    if (!file) {
-      printf("Error: Missing or invalid model file.\n");
-      return 1;
-    }
-    fseek(file, 0, SEEK_END);
-    long size = ftell(file);
-    fseek(file, 0, SEEK_SET);
-    inplace_buf = size > 0 ? (uint8_t *)malloc((size_t)size) : NULL;
-    if (!inplace_buf || fread(inplace_buf, 1, (size_t)size, file) != (size_t)size) {
-      printf("Error: Could not read model file.\n");
-      fclose(file);
-      free(inplace_buf);
-      return 1;
-    }
-    fclose(file);
-    model = nn_load_model_inplace(inplace_buf, (size_t)size);
-  } else {
-    model = nn_load_model(model_path);
-  }
+  // Load a previously saved model, in any of the three formats.
+  nn_t *model = nn_load_model(model_path);
   if (NULL == model) {
     printf("Error: Missing or invalid model file.\n");
-    free(inplace_buf);
     return 1;
   }
   // The GRU model reads the sequence one frame per call, the CNN model the
@@ -107,12 +80,10 @@ int main(int argc, char *argv[]) {
     fprintf(stderr, "Error: model's shape (%u inputs, %u outputs) matches neither wake-word model.\n",
             model->width[0], model->width[model->depth - 1]);
     nn_free(model);
-    free(inplace_buf);
     return 1;
   }
   printf("Wake-word probability: %.5f\n", probability);
 
   nn_free(model);
-  free(inplace_buf);
   return 0;
 }

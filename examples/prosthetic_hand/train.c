@@ -173,28 +173,14 @@ int main(int argc, char *argv[])
          TRAIN_LAST - TRAIN_FIRST + 1, validation_data.rows, VALIDATION_LAST - VALIDATION_FIRST + 1);
   print_activation_patterns(&train_data);
 
-  // Attempt to load an existing model; see ../gesture_recognition/train.c's
-  // identical block for why the inplace format needs
-  // nn_load_model_inplace_copy() instead of plain nn_load_model() to keep
-  // training.
+  // Resume from an existing model if there is one. nn_load_model() takes
+  // any of the three formats and always returns a trainable model, even
+  // for an inplace file. Any load failure (missing file, corrupt file,
+  // whatever) just falls through to creating a new model, rather than
+  // being treated as a distinct hard error. existing_format is kept to
+  // save the result back in the same format.
   nn_model_format_t existing_format = nn_model_format(model_path);
-  if (existing_format == NN_MODEL_FORMAT_INPLACE) {
-    nn = NULL;
-    FILE *file = fopen(model_path, "rb");
-    if (file) {
-      fseek(file, 0, SEEK_END);
-      long size = ftell(file);
-      fseek(file, 0, SEEK_SET);
-      uint8_t *buf = size > 0 ? (uint8_t *)malloc((size_t)size) : NULL;
-      if (buf && fread(buf, 1, (size_t)size, file) == (size_t)size) {
-        nn = nn_load_model_inplace_copy(buf, (size_t)size);
-      }
-      fclose(file);
-      free(buf);
-    }
-  } else {
-    nn = nn_load_model((char *)model_path);
-  }
+  nn = nn_load_model(model_path);
   bool resuming = (nn != NULL);
   if (nn == NULL) {
     printf("Creating new model.\n");

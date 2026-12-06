@@ -65,13 +65,13 @@ int main(int argc, char *argv[]) {
   memcpy(inputs, sample, sizeof(inputs));
 
   // Recall a previously trained neural network model, inclusive of its
-  // weights (ascii, binary, or inplace, auto-detected). The inplace format
-  // has to be read from a memory buffer rather than a path (see
-  // nn_load_model_inplace() in nn.h), so read the whole file ourselves
-  // first when nn_model_format() reports that's what it is; the buffer
-  // must then outlive `model`. This tool is read-only (just nn_predict()),
-  // so the plain zero-copy loader is enough -- no need for the mutable
-  // nn_load_model_inplace_copy() that quantize/dequantize/prune use.
+  // weights (ascii, binary, or inplace, auto-detected). nn_load_model()
+  // alone would load all three, but this example shows the zero-copy path a
+  // microcontroller would use for an inplace model: nn_load_model_inplace()
+  // runs the model directly out of a memory buffer (here, the file read
+  // into RAM; on a device, the model in flash) instead of copying its
+  // weights, so the buffer must outlive `model`. This tool only predicts,
+  // so the model being read-only doesn't matter.
   nn_model_format_t format = nn_model_format(model_path);
   uint8_t *inplace_buf = NULL;
   if (format == NN_MODEL_FORMAT_INPLACE) {

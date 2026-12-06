@@ -60,35 +60,10 @@ int main(int argc, char *argv[]) {
   image_prep_crop(pixels, width, height, components, box_x, box_y, box_w, box_h, 0, inputs);
   stbi_image_free(pixels);
 
-  // See examples/character_recognition/predict.c's identical block for why
-  // the inplace format needs to be read into a buffer first.
-  nn_model_format_t format = nn_model_format(model_path);
-  nn_t *model;
-  uint8_t *inplace_buf = NULL;
-  if (format == NN_MODEL_FORMAT_INPLACE) {
-    FILE *file = fopen(model_path, "rb");
-    if (!file) {
-      fprintf(stderr, "Error: Missing or invalid model file: %s\n", model_path);
-      return 1;
-    }
-    fseek(file, 0, SEEK_END);
-    long size = ftell(file);
-    fseek(file, 0, SEEK_SET);
-    inplace_buf = size > 0 ? (uint8_t *)malloc((size_t)size) : NULL;
-    if (!inplace_buf || fread(inplace_buf, 1, (size_t)size, file) != (size_t)size) {
-      fprintf(stderr, "Error: Could not read model file: %s\n", model_path);
-      fclose(file);
-      free(inplace_buf);
-      return 1;
-    }
-    fclose(file);
-    model = nn_load_model_inplace(inplace_buf, (size_t)size);
-  } else {
-    model = nn_load_model(model_path);
-  }
+  // Load a previously saved model, in any of the three formats.
+  nn_t *model = nn_load_model(model_path);
   if (model == NULL) {
     fprintf(stderr, "Error: Missing or invalid model file: %s\n", model_path);
-    free(inplace_buf);
     return 1;
   }
   // nn_predict() has no way to know `inputs` is shorter than
@@ -97,7 +72,6 @@ int main(int argc, char *argv[]) {
     fprintf(stderr, "Error: Model dimensions (%u inputs, %u outputs) don't match this task (%d inputs, %d outputs) -- is this a train.c model?\n",
             model->width[0], model->width[model->depth - 1], IMG_INPUTS, CLASS_COUNT);
     nn_free(model);
-    free(inplace_buf);
     return 1;
   }
 
@@ -110,6 +84,5 @@ int main(int argc, char *argv[]) {
   }
   printf("Prediction: %s\n", class_names[best]);
   nn_free(model);
-  free(inplace_buf);
   return 0;
 }

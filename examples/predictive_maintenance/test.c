@@ -52,28 +52,6 @@ static const float severity_edges[] = {0.05f, 0.1f, 0.2f, 0.4f, 0.7f, 1.0f};
 
 static health_monitor_t hm; // ~70KB: static rather than on the stack
 
-static nn_t *load_model(const char *model_path, uint8_t **inplace_buf)
-{
-  // See ../character_recognition/test.c's identical block for why the
-  // inplace format needs to be read into a buffer first.
-  *inplace_buf = NULL;
-  if (nn_model_format(model_path) != NN_MODEL_FORMAT_INPLACE)
-    return nn_load_model((char *)model_path);
-  FILE *file = fopen(model_path, "rb");
-  if (!file)
-    return NULL;
-  fseek(file, 0, SEEK_END);
-  long size = ftell(file);
-  fseek(file, 0, SEEK_SET);
-  *inplace_buf = size > 0 ? (uint8_t *)malloc((size_t)size) : NULL;
-  if (!*inplace_buf || fread(*inplace_buf, 1, (size_t)size, file) != (size_t)size) {
-    fclose(file);
-    return NULL;
-  }
-  fclose(file);
-  return nn_load_model_inplace(*inplace_buf, (size_t)size);
-}
-
 static void snapshot_accuracy(nn_t *model, int num_inputs)
 {
   int confusion[CONDITION_COUNT][CONDITION_COUNT] = {{0}}; // [actual][predicted]
@@ -228,11 +206,9 @@ int main(int argc, char *argv[]) {
     return 1;
   }
   const char *model_path = argv[1];
-  uint8_t *inplace_buf;
-  nn_t *model = load_model(model_path, &inplace_buf);
+  nn_t *model = nn_load_model(model_path); // ascii, binary, or inplace
   if (model == NULL) {
     fprintf(stderr, "Error: Missing or invalid model file: %s\n", model_path);
-    free(inplace_buf);
     return 1;
   }
   int num_inputs = (int)model->width[0];
@@ -240,7 +216,6 @@ int main(int argc, char *argv[]) {
     fprintf(stderr, "Error: Model dimensions (%u inputs, %u outputs) don't match this task (%d or %d inputs, %d outputs) -- is this a train.c model?\n",
             model->width[0], model->width[model->depth - 1], HM_INPUTS_WITH_BASELINE, HM_INPUTS_PRESENT_ONLY, CONDITION_COUNT);
     nn_free(model);
-    free(inplace_buf);
     return 1;
   }
   printf("Model inputs: %s\n\n", num_inputs == HM_INPUTS_WITH_BASELINE ? "present fingerprint + change from baseline" : "present fingerprint only (--present-only)");
@@ -248,6 +223,5 @@ int main(int argc, char *argv[]) {
   snapshot_accuracy(model, num_inputs);
   run_to_failure(model, num_inputs);
   nn_free(model);
-  free(inplace_buf);
   return 0;
 }
