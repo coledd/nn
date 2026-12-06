@@ -364,6 +364,66 @@ static float cross_entropy_term(float target, float pred)
   return -target * logf(fmaxf(pred, eps));
 }
 
+// The shape computation behind quantized_layer_shape(), from a layer's type,
+// width, previous layer's width, and config rather than from a layer that
+// already exists -- so a loader can size a layer before building it (see
+// nn_layer_param_count()). 64-bit so it can't overflow on unchecked widths.
+static void nn_layer_shape(uint32_t layer_type, uint64_t width, uint64_t prev_width, const void *config,
+                           uint64_t *rows, uint64_t *row_len, uint64_t *bias_count)
+{
+  if (layer_type == LAYER_TYPE_CNN) {
+    const cnn_t *c = (const cnn_t *)config;
+    *rows = (uint64_t)c->out_channels * c->in_channels;
+    *row_len = (uint64_t)c->kernel_size * c->kernel_size;
+    *bias_count = c->out_channels;
+  } else if (layer_type == LAYER_TYPE_RNN) {
+    *rows = width;
+    *row_len = prev_width + width;
+    *bias_count = width;
+  } else if (layer_type == LAYER_TYPE_LSTM) {
+    // Four gates (input, forget, cell-candidate, output), each with its own
+    // row per hidden unit -- see LAYER_TYPE_LSTM's comment in nn.h and
+    // forward_propagation()'s LAYER_TYPE_LSTM case for the row layout and
+    // gate order. Each row is still row_len_in + hidden wide, exactly like
+    // LAYER_TYPE_RNN's single gate.
+    *rows = 4 * width;
+    *row_len = prev_width + width;
+    *bias_count = 4 * width;
+  } else if (layer_type == LAYER_TYPE_GRU) {
+    // Three gates (reset, update, candidate), each with its own row per
+    // hidden unit -- see LAYER_TYPE_GRU's comment in nn.h and
+    // forward_propagation()'s LAYER_TYPE_GRU case for the row layout and
+    // gate order. Each row is still row_len_in + hidden wide, exactly like
+    // LAYER_TYPE_RNN's single gate and LAYER_TYPE_LSTM's four.
+    *rows = 3 * width;
+    *row_len = prev_width + width;
+    *bias_count = 3 * width;
+  } else {
+    *rows = width;
+    *row_len = prev_width;
+    *bias_count = width;
+  }
+}
+
+// Number of weights plus biases the layer nn_add_layer(nn, layer_type,
+// width, ..., config) would add to `nn`, so a loader can check a file holds
+// that many values before nn_add_layer() allocates and initializes them.
+// Returns 0 for a layer with none, and for one nn_add_layer() will reject
+// anyway (bad width, missing config).
+static uint64_t nn_layer_param_count(const nn_t *nn, uint32_t layer_type, int64_t width, const void *config)
+{
+  if (nn->depth == 0 || layer_type == LAYER_TYPE_POOL || layer_type == LAYER_TYPE_DROPOUT)
+    return 0; // the input layer, and these two, have no weights
+  if (layer_type == LAYER_TYPE_CNN ? config == NULL : (width < 1 || width > NN_MAX_LAYER_WIDTH))
+    return 0;
+  uint64_t rows, row_len, bias_count;
+  // width and the previous layer's width are both at most NN_MAX_LAYER_WIDTH
+  // (2^29), and a CNN config's channel and kernel counts are 8-bit, so this
+  // can't overflow 64 bits.
+  nn_layer_shape(layer_type, (uint64_t)width, nn->width[nn->depth - 1], config, &rows, &row_len, &bias_count);
+  return rows * row_len + bias_count;
+}
+
 // Quantization/dequantization treat each layer as a set of "rows" that share
 // a single layer-wide bias scale: for a CNN layer a row is a kernel
 // (out_channels * in_channels of them, row_len = kernel_size^2 wide), with
@@ -383,38 +443,11 @@ static float cross_entropy_term(float target, float pred)
 // LAYER_TYPE_POOL/LAYER_TYPE_DROPOUT themselves before using this.
 static void quantized_layer_shape(nn_t *nn, int L, int *rows, int *row_len, int *bias_count)
 {
-  if (nn->layer_type[L] == LAYER_TYPE_CNN) {
-    cnn_t *c = nn->config[L];
-    *rows = c->out_channels * c->in_channels;
-    *row_len = c->kernel_size * c->kernel_size;
-    *bias_count = c->out_channels;
-  } else if (nn->layer_type[L] == LAYER_TYPE_RNN) {
-    *rows = (int)nn->width[L];
-    *row_len = (int)nn->width[L - 1] + (int)nn->width[L];
-    *bias_count = (int)nn->width[L];
-  } else if (nn->layer_type[L] == LAYER_TYPE_LSTM) {
-    // Four gates (input, forget, cell-candidate, output), each with its own
-    // row per hidden unit -- see LAYER_TYPE_LSTM's comment in nn.h and
-    // forward_propagation()'s LAYER_TYPE_LSTM case for the row layout and
-    // gate order. Each row is still row_len_in + hidden wide, exactly like
-    // LAYER_TYPE_RNN's single gate.
-    *rows = 4 * (int)nn->width[L];
-    *row_len = (int)nn->width[L - 1] + (int)nn->width[L];
-    *bias_count = 4 * (int)nn->width[L];
-  } else if (nn->layer_type[L] == LAYER_TYPE_GRU) {
-    // Three gates (reset, update, candidate), each with its own row per
-    // hidden unit -- see LAYER_TYPE_GRU's comment in nn.h and
-    // forward_propagation()'s LAYER_TYPE_GRU case for the row layout and
-    // gate order. Each row is still row_len_in + hidden wide, exactly like
-    // LAYER_TYPE_RNN's single gate and LAYER_TYPE_LSTM's four.
-    *rows = 3 * (int)nn->width[L];
-    *row_len = (int)nn->width[L - 1] + (int)nn->width[L];
-    *bias_count = 3 * (int)nn->width[L];
-  } else {
-    *rows = (int)nn->width[L];
-    *row_len = (int)nn->width[L - 1];
-    *bias_count = (int)nn->width[L];
-  }
+  uint64_t r, len, b;
+  nn_layer_shape(nn->layer_type[L], nn->width[L], nn->width[L - 1], nn->config[L], &r, &len, &b);
+  *rows = (int)r;
+  *row_len = (int)len;
+  *bias_count = (int)b;
 }
 
 // (Re)allocates layer `layer`'s four optimizer moment buffers
@@ -1733,6 +1766,10 @@ void nn_free(nn_t *nn)
     free(nn->layer_type);
     free(nn->width);
     free(nn->activation);
+    // The loop above starts at layer 1. Layer 0 never keeps a config, but
+    // the inplace loader reads one before rejecting it there.
+    if (nn->config && nn->depth > 0)
+      free(nn->config[0]);
     free(nn->config);
   }
   // Free quantized side arrays if allocated
@@ -1776,6 +1813,10 @@ void nn_free(nn_t *nn)
     free(nn->layer_type);
     free(nn->width);
     free(nn->activation);
+    // The loop above starts at layer 1. Layer 0 never keeps a config, but
+    // the inplace loader reads one before rejecting it there.
+    if (nn->config && nn->depth > 0)
+      free(nn->config[0]);
     free(nn->config);
   }
   // Free the pooling argmax cache (independent of quantized state)
@@ -2810,12 +2851,35 @@ nn_error_t nn_set_bptt_depth(nn_t *nn, int depth)
   return NN_ERROR_NONE;
 }
 
+// Returns a file's size, leaving its position at the start, or -1 if it
+// can't be determined (e.g. a pipe).
+static long nn_file_size(FILE *file)
+{
+  if (fseek(file, 0, SEEK_END) != 0)
+    return -1;
+  long size = ftell(file);
+  if (fseek(file, 0, SEEK_SET) != 0)
+    return -1;
+  return size;
+}
+
+// Bytes left to read in a file of `size` bytes (from nn_file_size()), or
+// UINT64_MAX if unknown.
+static uint64_t nn_file_bytes_left(FILE *file, long size)
+{
+  long pos = ftell(file);
+  if (size < 0 || pos < 0 || pos > size)
+    return UINT64_MAX;
+  return (uint64_t)(size - pos);
+}
+
 // Loads a neural net model from a file.
 nn_t *nn_load_model_ascii(const char *path)
 {
   FILE *file = fopen(path, "r");
   if (!file)
     return NULL;
+  const long file_size = nn_file_size(file);
   nn_t *nn = nn_init();
   if (!nn) {
     fclose(file);
@@ -2847,6 +2911,8 @@ nn_t *nn_load_model_ascii(const char *path)
     nn_free(nn);
     return NULL;
   }
+  // Weights and biases the layers so far need (see below)
+  uint64_t params_needed = 0;
   // Call nn_add_layer for each (layer_type, width, activation)
   for (int i = 0; i < depth; i++) {
     int layer_type, w, act;
@@ -2897,6 +2963,17 @@ nn_t *nn_load_model_ascii(const char *path)
     }
     // Consume '\n'
     fgetc(file);
+    // Every weight and bias is a number of at least one digit plus a
+    // separator, so the rest of the file must hold at least 2 bytes per
+    // one the layers so far need (less 1, for a missing final newline) --
+    // checked before nn_add_layer() allocates and initializes them.
+    params_needed += nn_layer_param_count(nn, (uint32_t)layer_type, w, cptr);
+    uint64_t bytes_left = nn_file_bytes_left(file, file_size);
+    if (bytes_left != UINT64_MAX && params_needed > (bytes_left + 1) / 2) {
+      fclose(file);
+      nn_free(nn);
+      return NULL;
+    }
     if (nn_add_layer(nn, layer_type, w, act, cptr) != 0) {
       fclose(file);
       nn_free(nn);
@@ -3098,10 +3175,23 @@ cleanup_quant_per_layer:
 // with no filesystem).
 typedef struct {
   FILE *file;           // Non-NULL when reading from a file
+  long file_size;       // The file's size, or -1 if unknown
   const uint8_t *buf;   // Non-NULL when reading from a memory buffer
   size_t buf_len;
   size_t buf_pos;
 } nn_reader_t;
+
+// Bytes left to read from `r`, or UINT64_MAX if unknown. A model file
+// declares its layers' sizes before their weights, so the loaders use this
+// to reject a file too short to hold the weights it declares before
+// allocating them -- otherwise a few corrupt bytes could make a loader
+// allocate and initialize gigabytes.
+static uint64_t nn_reader_remaining(const nn_reader_t *r)
+{
+  if (r->file)
+    return nn_file_bytes_left(r->file, r->file_size);
+  return r->buf_len - r->buf_pos;
+}
 
 static bool nn_reader_read(nn_reader_t *r, void *dst, size_t n)
 {
@@ -3185,6 +3275,8 @@ static bool nn_reader_obtain(nn_reader_t *r, void **out, size_t n, bool copy)
                            // through this despite the field's mutable type
     return true;
   }
+  if (n > nn_reader_remaining(r))
+    return false; // don't allocate for bytes that aren't there
   void *buf = n ? malloc(n) : NULL;
   if (n && !buf)
     return false;
@@ -3229,6 +3321,11 @@ static nn_t *nn_load_model_binary_impl(nn_reader_t *r)
   uint32_t depth;
   if (!nn_reader_read(r, &depth, sizeof(depth)) || depth < 1)
     goto fail;
+  // Weights and biases the layers so far need: at least 4 bytes each in a
+  // float model, 1 in a quantized one. Checked against what's left of the
+  // file before each layer is built (see nn_reader_remaining()).
+  uint64_t params_needed = 0;
+  const uint64_t bytes_per_param = quantized ? 1 : 4;
   // Read each layer's width, layer type, and activation and call nn_add_layer()
   for (uint32_t i = 0; i < depth; i++) {
     uint8_t layer_type;
@@ -3257,6 +3354,9 @@ static nn_t *nn_load_model_binary_impl(nn_reader_t *r)
         goto fail;
       cptr = &dtmp; w = 0;
     }
+    params_needed += nn_layer_param_count(nn, layer_type, (int64_t)w, cptr);
+    if (params_needed > nn_reader_remaining(r) / bytes_per_param)
+      goto fail;
     if (nn_add_layer(nn, layer_type, (int)w, (int)a, cptr) != 0)
      goto fail;
   }
@@ -3393,7 +3493,7 @@ nn_t *nn_load_model_binary(const char *path)
   FILE *file = fopen(path, "rb");
   if (!file)
     return NULL;
-  nn_reader_t r = {.file = file};
+  nn_reader_t r = {.file = file, .file_size = nn_file_size(file)};
   nn_t *nn = nn_load_model_binary_impl(&r);
   fclose(file);
   return nn;
@@ -3562,8 +3662,11 @@ static nn_t *nn_load_model_inplace_impl(const uint8_t *data, size_t size, bool c
       !nn_reader_read_padded(&r, &version, sizeof(version)) ||
       !nn_reader_read_padded(&r, &depth, sizeof(depth)))
     return NULL;
-  // At least the input layer, as in nn_load_model_ascii()
-  if (depth < 1)
+  // At least the input layer, as in nn_load_model_ascii(). And no more than
+  // the buffer has room to describe -- each layer's descriptor takes at
+  // least 12 bytes -- so a few corrupt bytes can't make this allocate (and
+  // nn_free() walk) arrays for billions of layers.
+  if (depth < 1 || depth > nn_reader_remaining(&r) / (3 * sizeof(uint32_t)))
     return NULL;
 
   nn_t *nn = (nn_t *)malloc(sizeof(nn_t));
@@ -3745,6 +3848,26 @@ static nn_t *nn_load_model_inplace_impl(const uint8_t *data, size_t size, bool c
          (((pool_t *)nn->config[i])->out_w != out_w || ((pool_t *)nn->config[i])->out_h != out_h))) {
       fprintf(stderr, "nn_load_model_inplace: layer %u cached output dims don't match its config\n", i);
       goto fail;
+    }
+  }
+
+  // The weights and biases these layers need -- 4 bytes each in a float
+  // model, at least 1 in a quantized one -- must fit in what's left of the
+  // buffer, checked before allocating activation buffers sized from the
+  // same (possibly corrupt) widths.
+  {
+    const uint64_t params_room = nn_reader_remaining(&r) / (nn->quantized ? 1 : sizeof(float));
+    uint64_t params_needed = 0;
+    for (uint32_t i = 1; i < depth; i++) {
+      if (nn->layer_type[i] == LAYER_TYPE_POOL || nn->layer_type[i] == LAYER_TYPE_DROPOUT)
+        continue;
+      uint64_t rows, row_len, bias_count;
+      nn_layer_shape(nn->layer_type[i], nn->width[i], nn->width[i - 1], nn->config[i], &rows, &row_len, &bias_count);
+      // Each layer is under 2^62 values (widths are checked), and the total
+      // is checked as it grows, so this can't overflow.
+      params_needed += rows * row_len + bias_count;
+      if (params_needed > params_room)
+        goto fail;
     }
   }
 
