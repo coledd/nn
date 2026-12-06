@@ -16,9 +16,9 @@
 
 int main(int argc, char *argv[]) {
   if (argc != 2 && argc != 3) {
-    printf("Usage: %s <model-file> [count]\n", argv[0]);
-    printf("  <model-file> : Path to the neural-net model to prune (e.g., model.txt)\n");
-    printf("  [count] : How many neurons to remove (default 1).\n");
+    fprintf(stderr, "Usage: %s <model-file> [count]\n", argv[0]);
+    fprintf(stderr, "  <model-file> : Path to the neural-net model to prune (e.g., model.txt)\n");
+    fprintf(stderr, "  [count] : How many neurons to remove (default 1).\n");
     return 1;
   }
   const char *model_path = argv[1];
@@ -34,38 +34,11 @@ int main(int argc, char *argv[]) {
     count = (int)value;
   }
 
-  // Load the model. nn_load_model() already auto-detects ascii vs. binary,
-  // but the inplace format needs a mutable model to prune in place
-  // (nn_prune_lightest_neuron()/nn_remove_neuron() refuse to run on the
-  // read-only model nn_load_model_inplace() itself would produce -- its
-  // weight arrays are aliased into the input buffer, not owned), so use
-  // nn_load_model_inplace_copy() instead when nn_model_format() reports
-  // that's what the input is; that copies the weights into normal owned
-  // allocations, so the buffer can be freed right after loading.
+  // Load the model, in whichever format it's in (nn_load_model() gives a
+  // mutable model even for an inplace file), noting the format to save it
+  // back in.
   nn_model_format_t format = nn_model_format(model_path);
-  nn_t *nn;
-  if (format == NN_MODEL_FORMAT_INPLACE) {
-    FILE *file = fopen(model_path, "rb");
-    if (!file) {
-      fprintf(stderr, "Error: Missing or invalid model file: %s\n", model_path);
-      return 1;
-    }
-    fseek(file, 0, SEEK_END);
-    long size = ftell(file);
-    fseek(file, 0, SEEK_SET);
-    uint8_t *buf = size > 0 ? (uint8_t *)malloc((size_t)size) : NULL;
-    if (!buf || fread(buf, 1, (size_t)size, file) != (size_t)size) {
-      fprintf(stderr, "Error: Could not read model file: %s\n", model_path);
-      fclose(file);
-      free(buf);
-      return 1;
-    }
-    fclose(file);
-    nn = nn_load_model_inplace_copy(buf, (size_t)size);
-    free(buf); // copied, not aliased -- safe to free immediately
-  } else {
-    nn = nn_load_model((char *)model_path);
-  }
+  nn_t *nn = nn_load_model(model_path);
   if (nn == NULL) {
     fprintf(stderr, "Error: Missing or invalid model file: %s\n", model_path);
     return 1;

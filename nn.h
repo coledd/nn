@@ -472,12 +472,13 @@ typedef enum {
 // itself uses, so this never disagrees with what nn_load_model() would
 // actually load the file as.
 nn_model_format_t nn_model_format(const char *path);
-// Loads a model file, auto-detecting ascii vs. binary from the binary
-// format's magic number -- use this instead of nn_load_model_{ascii,binary}
-// when the caller doesn't know (or care) which format a model file is in.
-// Note this does not handle the "inplace" format (see nn_model_format()
-// above and nn_load_model_inplace()): that format is meant to be read
-// directly from a memory buffer (e.g. flash), not opened as a path here.
+// Loads a model file in any of the three formats (ascii, binary, or
+// inplace), as nn_model_format() above identifies it -- use this instead of
+// the format-specific loaders when the caller doesn't know (or care) which
+// format a model file is in. An inplace file is read into memory and
+// loaded with nn_load_model_inplace_copy(), so the result is always a
+// normal, mutable model that owns its weights. (To run an inplace model
+// directly from flash without copying it, use nn_load_model_inplace().)
 nn_t *nn_load_model(const char *path);
 // Saves a model file, writing binary format if `path` ends in ".bin"
 // (case-insensitive) and ascii format otherwise.

@@ -4343,18 +4343,33 @@ nn_model_format_t nn_model_format(const char *path)
   return NN_MODEL_FORMAT_ASCII;
 }
 
-// Loads a model file, auto-detecting ascii vs. binary by peeking for the
-// binary format's magic number.
-nn_t *nn_load_model(const char *path)
+// Loads an inplace-format model file through nn_load_model_inplace_copy():
+// reads the whole file into a temporary buffer, which the copy no longer
+// needs once loaded.
+static nn_t *nn_load_model_inplace_file(const char *path)
 {
   FILE *file = fopen(path, "rb");
   if (!file)
     return NULL;
-  uint8_t magic[NN_BINARY_MAGIC_LEN];
-  bool is_binary = fread(magic, 1, NN_BINARY_MAGIC_LEN, file) == NN_BINARY_MAGIC_LEN &&
-                    memcmp(magic, NN_BINARY_MAGIC, NN_BINARY_MAGIC_LEN) == 0;
+  long size = nn_file_size(file);
+  uint8_t *buf = size > 0 ? (uint8_t *)malloc((size_t)size) : NULL; // a positive long fits in size_t
+  bool ok = buf && fread(buf, 1, (size_t)size, file) == (size_t)size;
   fclose(file);
-  return is_binary ? nn_load_model_binary(path) : nn_load_model_ascii(path);
+  nn_t *nn = ok ? nn_load_model_inplace_copy(buf, (size_t)size) : NULL;
+  free(buf);
+  return nn;
+}
+
+// Loads a model file in any of the three formats, as nn_model_format()
+// identifies it.
+nn_t *nn_load_model(const char *path)
+{
+  switch (nn_model_format(path)) {
+    case NN_MODEL_FORMAT_ASCII:   return nn_load_model_ascii(path);
+    case NN_MODEL_FORMAT_BINARY:  return nn_load_model_binary(path);
+    case NN_MODEL_FORMAT_INPLACE: return nn_load_model_inplace_file(path);
+    default:                      return NULL;
+  }
 }
 
 // Saves a model file, writing binary format if `path` ends in ".bin"

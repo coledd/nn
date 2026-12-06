@@ -19,46 +19,19 @@
 int main(int argc, char *argv[])
 {
   if (argc != 3) {
-    printf("Usage: %s <input_model> <output_model>\n", argv[0]);
-    printf("  input_model:  path to the quantized neural network model (ascii, binary, or inplace)\n");
-    printf("  output_model: path where to save the dequantized model, in the same format as input_model\n");
+    fprintf(stderr, "Usage: %s <input_model> <output_model>\n", argv[0]);
+    fprintf(stderr, "  input_model:  path to the quantized neural network model (ascii, binary, or inplace)\n");
+    fprintf(stderr, "  output_model: path where to save the dequantized model, in the same format as input_model\n");
     return 1;
   }
   const char *input_model = argv[1];
   const char *output_model = argv[2];
 
-  // Load the quantized network. nn_load_model() already auto-detects ascii
-  // vs. binary, but the inplace format needs a mutable model to dequantize
-  // in place (nn_dequantize() refuses to run on the read-only model
-  // nn_load_model_inplace() itself would produce -- its weight arrays are
-  // aliased into the input buffer, not owned), so use
-  // nn_load_model_inplace_copy() instead when nn_model_format() reports
-  // that's what the input is; that copies the weights into normal owned
-  // allocations, so the buffer can be freed right after loading.
+  // Load the quantized network in whichever format it's in, noting the
+  // format to save the result in. nn_load_model() gives a mutable model even
+  // for an inplace file.
   nn_model_format_t format = nn_model_format(input_model);
-  nn_t *network;
-  if (format == NN_MODEL_FORMAT_INPLACE) {
-    FILE *file = fopen(input_model, "rb");
-    if (!file) {
-      fprintf(stderr, "Failed to open input model: %s\n", input_model);
-      return 1;
-    }
-    fseek(file, 0, SEEK_END);
-    long size = ftell(file);
-    fseek(file, 0, SEEK_SET);
-    uint8_t *buf = size > 0 ? (uint8_t *)malloc((size_t)size) : NULL;
-    if (!buf || fread(buf, 1, (size_t)size, file) != (size_t)size) {
-      fprintf(stderr, "Failed to read input model: %s\n", input_model);
-      fclose(file);
-      free(buf);
-      return 1;
-    }
-    fclose(file);
-    network = nn_load_model_inplace_copy(buf, (size_t)size);
-    free(buf); // copied, not aliased -- safe to free immediately
-  } else {
-    network = nn_load_model((char *)input_model);
-  }
+  nn_t *network = nn_load_model(input_model);
   if (!network) {
     fprintf(stderr, "Failed to load input model: %s\n", input_model);
     return 1;
