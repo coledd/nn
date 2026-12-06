@@ -54,7 +54,12 @@ int main(int argc, char *argv[])
     free(inplace_buf);
     return 1;
   }
-  nn_save_model_ascii(network, argv[2]);
+  if (nn_save_model_ascii(network, argv[2]) != NN_ERROR_NONE) {
+    fprintf(stderr, "Failed to save model: %s\n", argv[2]);
+    nn_free(network);
+    free(inplace_buf);
+    return 1;
+  }
   nn_free(network);
   free(inplace_buf);
   return 0;

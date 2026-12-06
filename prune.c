@@ -5,23 +5,33 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <errno.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "nn.h"
 
 int main(int argc, char *argv[]) {
-  if (argc < 2) {
-    printf("Usage: %s <model-file> <count>\n", argv[0]);
+  if (argc != 2 && argc != 3) {
+    printf("Usage: %s <model-file> [count]\n", argv[0]);
     printf("  <model-file> : Path to the neural-net model to prune (e.g., model.txt)\n");
-    printf("  <count> : How many neurons to remove.\n");
+    printf("  [count] : How many neurons to remove (default 1).\n");
     return 1;
   }
   const char *model_path = argv[1];
   int count = 1;
-  if (argc > 2) {
-    count = atoi(argv[2]);
+  if (argc == 3) {
+    char *end;
+    errno = 0;
+    long value = strtol(argv[2], &end, 10);
+    if (end == argv[2] || *end != '\0' || errno != 0 || value < 1 || value > INT_MAX) {
+      fprintf(stderr, "Error: count must be a positive whole number: %s\n", argv[2]);
+      return 1;
+    }
+    count = (int)value;
   }
 
   // Load the model. nn_load_model() already auto-detects ascii vs. binary,
@@ -60,9 +70,31 @@ int main(int argc, char *argv[]) {
     fprintf(stderr, "Error: Missing or invalid model file: %s\n", model_path);
     return 1;
   }
-  while (count-- > 0) {
-    nn_prune_lightest_neuron(nn);
+  int removed = 0;
+  while (removed < count && nn_prune_lightest_neuron(nn)) {
+    removed++;
   }
+  if (removed < count) {
+    fprintf(stderr, "Warning: only %d of %d neurons could be removed\n", removed, count);
+  }
+  if (removed == 0) {
+    // Nothing changed, so leave the file alone.
+    nn_free(nn);
+    return 1;
+  }
+  // Save to a temporary file next to the model, then rename it over the
+  // original: if the save fails partway (e.g. the disk fills up), the
+  // original model is left untouched instead of truncated. rename() within
+  // one directory replaces the original in a single step on POSIX systems.
+  size_t path_len = strlen(model_path);
+  char *temp_path = malloc(path_len + sizeof(".tmp"));
+  if (!temp_path) {
+    fprintf(stderr, "Error: Out of memory\n");
+    nn_free(nn);
+    return 1;
+  }
+  memcpy(temp_path, model_path, path_len);
+  memcpy(temp_path + path_len, ".tmp", sizeof(".tmp"));
   // Save back in the same format the model was actually loaded as -- not
   // by file extension (nn_save_model() picks ascii vs. binary by whether
   // the path ends in ".bin", which silently changes the format on a
@@ -70,16 +102,19 @@ int main(int argc, char *argv[]) {
   // instead reports what the file actually is).
   nn_error_t save_err;
   switch (format) {
-    case NN_MODEL_FORMAT_ASCII:   save_err = nn_save_model_ascii(nn, (char *)model_path); break;
-    case NN_MODEL_FORMAT_BINARY:  save_err = nn_save_model_binary(nn, (char *)model_path); break;
-    case NN_MODEL_FORMAT_INPLACE: save_err = nn_save_model_inplace(nn, (char *)model_path); break;
+    case NN_MODEL_FORMAT_ASCII:   save_err = nn_save_model_ascii(nn, temp_path); break;
+    case NN_MODEL_FORMAT_BINARY:  save_err = nn_save_model_binary(nn, temp_path); break;
+    case NN_MODEL_FORMAT_INPLACE: save_err = nn_save_model_inplace(nn, temp_path); break;
     default:                      save_err = NN_ERROR_INVALID_ARGUMENT; break;
   }
-  if (save_err != NN_ERROR_NONE) {
+  nn_free(nn);
+  if (save_err != NN_ERROR_NONE || rename(temp_path, model_path) != 0) {
     fprintf(stderr, "Error: Failed to save model: %s\n", model_path);
-    nn_free(nn);
+    remove(temp_path);
+    free(temp_path);
     return 1;
   }
-  nn_free(nn);
+  free(temp_path);
+  printf("Removed %d neuron%s from %s\n", removed, removed == 1 ? "" : "s", model_path);
   return 0;
 }

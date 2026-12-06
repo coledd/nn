@@ -35,6 +35,8 @@ typedef float (*activation_function_t)(float a, bool derivative);
 // Null activation function
 static float activation_function_none(float a, bool derivative)
 {
+  (void)a;
+  (void)derivative;
   return 0;
 }
 
@@ -2799,7 +2801,7 @@ nn_t *nn_load_model_ascii(const char *path)
   // them here would just leak those allocations.
   // If float mode, read floats into nn->weight / nn->bias
   if (!nn->quantized) {
-    for (int layer = 1; layer < nn->depth; layer++) {
+    for (int layer = 1; layer < (int)nn->depth; layer++) {
       float dummy_scale;
       // Skip bias_scale (0)
       if (fscanf(file, "%f\n", &dummy_scale) != 1) {
@@ -2865,7 +2867,7 @@ nn_t *nn_load_model_ascii(const char *path)
   }
   // Otherwise: quantized == true
   // Free all float-side allocations made by nn_add_layer (weight, weight_adj, bias)
-  for (int layer = 1; layer < nn->depth; layer++) {
+  for (int layer = 1; layer < (int)nn->depth; layer++) {
     // weight/weight_adj are each one flat buffer per layer (or NULL for
     // POOL); free(NULL) is a no-op.
     free(nn->weight[layer]);
@@ -2881,7 +2883,7 @@ nn_t *nn_load_model_ascii(const char *path)
   nn->weight_adj = NULL;
   nn->bias = NULL;
   // weight_scale and bias_scale will be replaced by quantized arrays
-  for (int layer = 1; layer < nn->depth; layer++)
+  for (int layer = 1; layer < (int)nn->depth; layer++)
     free(nn->weight_scale[layer]);
   free(nn->weight_scale);
   free(nn->bias_scale);
@@ -2905,7 +2907,7 @@ nn_t *nn_load_model_ascii(const char *path)
   // there is no per-row allocation bookkeeping to unwind on failure --
   // every layer's fields are either NULL or one single valid allocation.
   int layer = 0;
-  for (layer = 1; layer < nn->depth; layer++) {
+  for (layer = 1; layer < (int)nn->depth; layer++) {
     if (nn->layer_type[layer] == LAYER_TYPE_POOL || nn->layer_type[layer] == LAYER_TYPE_DROPOUT) {
       // Pooling and dropout both have no weights/bias to read
       nn->weight_quantized[layer] = NULL;
@@ -2971,7 +2973,7 @@ cleanup_quant_top:
   // either NULL or a single valid flat allocation, so a plain free() over
   // each (safe as a no-op on NULL) is enough -- no per-row unwinding needed.
 cleanup_quant_per_layer:
-  for (int L = 1; L <= layer && L < nn->depth; L++) {
+  for (int L = 1; L <= layer && L < (int)nn->depth; L++) {
     free(nn->weight_quantized[L]);
     free(nn->weight_scale[L]);
     free(nn->bias_quantized[L]);
@@ -3316,6 +3318,18 @@ static bool nn_write_padded(FILE *file, const void *data, size_t n)
   return true;
 }
 
+// Closes a file a save function wrote, and reports whether every write to
+// it succeeded. fprintf()/fwrite() errors are sticky (ferror()), and
+// fclose() fails if the final buffered data can't be flushed -- e.g. on a
+// full disk -- so a save that returns NN_ERROR_NONE really wrote the file.
+static nn_error_t nn_close_written_file(FILE *file)
+{
+  bool ok = !ferror(file);
+  if (fclose(file) != 0)
+    ok = false;
+  return ok ? NN_ERROR_NONE : NN_ERROR_FILE_WRITE;
+}
+
 // Writes a neural-net model in the "inplace" format (magic "NNP1"): a
 // variant of the binary format tailored for nn_load_model_inplace()'s
 // zero-copy loading. Every field is written at an offset that is a multiple
@@ -3406,8 +3420,7 @@ nn_error_t nn_save_model_inplace(nn_t *nn, const char *path)
         goto fail;
     }
   }
-  fclose(file);
-  return NN_ERROR_NONE;
+  return nn_close_written_file(file);
 fail:
   fclose(file);
   return NN_ERROR_FILE_WRITE;
@@ -3932,8 +3945,7 @@ nn_error_t nn_save_model_ascii(nn_t *nn, const char *path)
       }
     }
   }
-  fclose(file);
-  return NN_ERROR_NONE;
+  return nn_close_written_file(file);
 }
 
 // Exports a neural net model as raw binary
@@ -4031,8 +4043,7 @@ nn_error_t nn_save_model_binary(nn_t *nn, const char *path)
       fwrite(nn->bias_quantized[L], sizeof(int8_t), bias_count, file);
     }
   }
-  fclose(file);
-  return NN_ERROR_NONE;
+  return nn_close_written_file(file);
 }
 
 // Peeks a model file's first few bytes to report which format it's in
@@ -4553,15 +4564,15 @@ nn_error_t nn_quantize(nn_t *nn)
       weight_scale[L][n] = row_scale;
       // Quantize each weight
       for (int k = 0; k < row_len; k++) {
-        int8_t q = (int8_t)lroundf(wrow[k] / row_scale);
-        qrow[k] = (q > 127 ? 127 : (q < -128 ? -128 : q));
+        long q = lroundf(wrow[k] / row_scale);
+        qrow[k] = (int8_t)(q > 127 ? 127 : (q < -128 ? -128 : q));
       }
     }
     // Quantize the biases (bias_count of them, using the shared layer scale)
     for (int n = 0; n < bias_count; n++) {
       float borig = nn->bias[L][n];
-      int8_t bq = (int8_t)lroundf(borig / layer_bias_scale);
-      bias_quantized[L][n] = (bq > 127 ? 127 : (bq < -128 ? -128 : bq));
+      long bq = lroundf(borig / layer_bias_scale);
+      bias_quantized[L][n] = (int8_t)(bq > 127 ? 127 : (bq < -128 ? -128 : bq));
     }
   }
   // Everything is allocated; nothing below can fail. A quantized model

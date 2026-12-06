@@ -85,7 +85,7 @@ int main(int argc, char *argv[]) {
     printf("Model Type:\tFloating-point\n");
   }
   printf("Layer\tType\tWidth\tActivation\n");
-  for (int i = 0; i < network->depth; i++) {
+  for (int i = 0; i < (int)network->depth; i++) {
     const char *act_name = "UNKNOWN";
     uint8_t act_code = network->activation[i];
     if (act_code < (sizeof(activation_names) / sizeof(activation_names[0]))) {
