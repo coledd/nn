@@ -271,6 +271,14 @@ static nn_error_t nn_check_layer_types(uint32_t layer_type, uint32_t activation)
 static nn_error_t nn_check_layer_shape(uint32_t layer_type, int64_t width, const void *config, bool has_prev, uint32_t prev_width, const char *who, uint32_t *width_out, int *out_w, int *out_h)
 {
   *out_w = *out_h = 0;
+  // The input layer comes first and only there. nn_predict() points layer
+  // 0 at the caller's inputs whatever its type, and forward propagation skips
+  // an INPUT layer anywhere else without writing its outputs, so the next
+  // layer would read whatever its buffer held.
+  if ((layer_type == LAYER_TYPE_INPUT) == has_prev) {
+    fprintf(stderr, "%s: LAYER_TYPE_INPUT must be the first layer, and only the first\n", who);
+    return NN_ERROR_INVALID_CONFIG;
+  }
   if (layer_type == LAYER_TYPE_CNN) {
     const cnn_t *c = (const cnn_t *)config;
     if (c == NULL)
