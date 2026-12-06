@@ -745,6 +745,13 @@ void nn_pool_forward(nn_t *nn, int layer)
         }
         out[oidx] = result;
         pre[oidx] = result;
+        // A MIN/MAX window whose every input fails the comparison above (all
+        // NaN, or all -inf/-FLT_MAX for MAX, +inf/FLT_MAX for MIN) has no
+        // winner. Credit its first input then, so nn_pool_backward() routes
+        // the gradient into the window instead of to index -1, before the
+        // start of the previous layer's buffer.
+        if (winner < 0)
+          winner = c * plane_in + in_y * pool->in_w + in_x;
         if (argmax)
           argmax[oidx] = winner;
       }
