@@ -102,9 +102,10 @@ static int write_set(const char *path, const char *dir, const char *images_name,
         fprintf(out, "%.4g,", pixels[p] / 255.0f);
     }
     int label = labels[labels_header + i];
-    for (int c = 0; c < NUM_CLASSES; c++)
-      fputs(c == label ? "1," : "0,", out);
-    fputc('\n', out);
+    for (int c = 0; c < NUM_CLASSES; c++) {
+      fputc(c == label ? '1' : '0', out);
+      fputc(c + 1 < NUM_CLASSES ? ',' : '\n', out);
+    }
   }
   fclose(out);
   printf("%s: %u images\n", path, last - first);
