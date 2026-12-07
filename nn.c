@@ -2272,6 +2272,16 @@ float nn_train(nn_t *nn, float *inputs, float *targets, float rate)
     fprintf(stderr, "nn_train: cannot train a read-only, flash-resident model loaded with nn_load_model_inplace()\n");
     return NAN;
   }
+  // The backward pass below runs an LSTM or GRU layer's gates
+  // (nn_lstm_backward()/nn_gru_backward()) only for the layers before the
+  // output layer, so as the output layer one would have its weights
+  // updated from a gate gradient that was never computed. nn_predict()
+  // runs such a model correctly; only training is refused.
+  const uint8_t last_type = nn->layer_type[nn->depth - 1];
+  if (last_type == LAYER_TYPE_LSTM || last_type == LAYER_TYPE_GRU) {
+    fprintf(stderr, "nn_train: cannot train a model whose output layer is an LSTM or GRU; follow it with an FC or OUTPUT layer\n");
+    return NAN;
+  }
   if (nn->quantized) {
     // Cannot train a quantized network, so convert to a floating point model first.
     if (nn_dequantize(nn) != NN_ERROR_NONE) {

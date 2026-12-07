@@ -92,8 +92,9 @@ typedef enum {
   // way every other layer type's is, though, so its backward pass
   // (nn_lstm_backward() in nn.c) replaces the generic per-neuron
   // activation-derivative multiply every other layer type's backprop uses.
-  // Because of that, LAYER_TYPE_LSTM should not be used as the network's
-  // final layer -- follow it with a normal FC/OUTPUT layer, the same way
+  // Because of that, LAYER_TYPE_LSTM can't be the network's final layer
+  // when training (nn_train() refuses such a model; nn_predict() runs it)
+  // -- follow it with a normal FC/OUTPUT layer, the same way
   // the RNN gesture-classification example
   // (examples/gesture_recognition/train.c) follows its RNN layer with an
   // OUTPUT layer. See the comment above forward_propagation()'s
@@ -113,7 +114,7 @@ typedef enum {
   // benefit over a plain RNN. Like LSTM, its backward pass
   // (nn_gru_backward() in nn.c) replaces the generic per-neuron
   // activation-derivative multiply every other layer type's backprop uses,
-  // so LAYER_TYPE_GRU should not be used as the network's final layer
+  // so LAYER_TYPE_GRU can't be the network's final layer when training
   // either. See the comment above forward_propagation()'s LAYER_TYPE_GRU
   // case in nn.c for the weight layout, gate equations, and full rationale.
   LAYER_TYPE_GRU,
