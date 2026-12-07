@@ -95,8 +95,11 @@ static float activation_function_sigmoid(float a, bool derivative)
 
 // Whether f is NaN. Tests the bits rather than using isnan() or f != f,
 // which the library's -Ofast build (-ffinite-math-only) lets the compiler
-// assume are always false. For the few places where a NaN must not reach a
-// float-to-int conversion.
+// assume are always false. gcc keeps this test, but clang may still
+// delete it: it assumes no float value is NaN, whatever is done with its
+// bits. Used only where speed matters more than that (see
+// activation_function_sigmoid_fast()); checks that must hold under clang
+// use nn_isnan_checked() or nn_floats_finite() instead.
 static bool nn_isnan(float f)
 {
   uint32_t u;
@@ -104,13 +107,18 @@ static bool nn_isnan(float f)
   return (u & 0x7fffffffu) > 0x7f800000u;
 }
 
-// Whether f is neither NaN nor infinite, tested on the bits for the same
-// reason as nn_isnan().
-static bool nn_isfinite(float f)
+// Like nn_isnan(), but holds under clang's -ffinite-math-only too: f goes
+// through a volatile, so the compiler can't know the bits it reads back
+// came from a float. Costs a store and a load, so it's for checks that run
+// once, not per neuron.
+static bool nn_isnan_checked(float f)
 {
-  uint32_t u;
-  memcpy(&u, &f, sizeof(u));
-  return (u & 0x7f800000u) != 0x7f800000u;
+  volatile union {
+    float f;
+    uint32_t u;
+  } v;
+  v.f = f;
+  return (v.u & 0x7fffffffu) > 0x7f800000u;
 }
 
 // Sigmoid activation function using a lookup table
@@ -346,9 +354,9 @@ static nn_error_t nn_check_layer_shape(uint32_t layer_type, int64_t width, const
       return NN_ERROR_INVALID_CONFIG;
     // rate == 1 would mean every unit is always dropped, making the
     // inverted-dropout scale 1/(1-rate) divide by zero.
-    // nn_isnan() because -Ofast lets the compiler assume rate isn't NaN
-    // and fold the two tests below into ones a NaN passes.
-    if (nn_isnan(d->rate) || !(d->rate >= 0.0f) || !(d->rate < 1.0f)) {
+    // nn_isnan_checked() because -Ofast lets the compiler assume rate isn't
+    // NaN and fold the two tests below into ones a NaN passes.
+    if (nn_isnan_checked(d->rate) || !(d->rate >= 0.0f) || !(d->rate < 1.0f)) {
       fprintf(stderr, "%s: DROPOUT rate must be in [0, 1) (got %g)\n", who, (double)d->rate);
       return NN_ERROR_INVALID_CONFIG;
     }
@@ -2922,12 +2930,23 @@ static uint64_t nn_file_bytes_left(FILE *file, long size)
   return (uint64_t)(size - pos);
 }
 
+// Whether all n floats at v are neither NaN nor infinite. Reads each one's
+// bits straight from memory as a uint32_t, never as a float: clang's
+// -ffinite-math-only assumes no float value is NaN or infinite and deletes
+// a test on one, even a test of its bits, but it can't assume anything
+// about integers. Doesn't stop at the first bad value: without the early
+// exit the loop vectorizes, and scans a good model (the usual case) about
+// half again faster.
 static bool nn_floats_finite(const float *v, size_t n)
 {
-  for (size_t i = 0; i < n; i++)
-    if (!nn_isfinite(v[i]))
-      return false;
-  return true;
+  const unsigned char *bytes = (const unsigned char *)v;
+  uint32_t bad = 0;
+  for (size_t i = 0; i < n; i++) {
+    uint32_t u;
+    memcpy(&u, bytes + i * sizeof(u), sizeof(u));
+    bad |= (u & 0x7f800000u) == 0x7f800000u;
+  }
+  return !bad;
 }
 
 // Whether every weight and bias a just-loaded model holds is finite -- in a
@@ -2945,7 +2964,7 @@ static bool nn_params_finite(nn_t *nn, const char *who)
     quantized_layer_shape(nn, L, &rows, &row_len, &bias_count);
     bool ok;
     if (nn->quantized)
-      ok = nn_floats_finite(nn->weight_scale[L], rows) && nn_isfinite(nn->bias_scale[L]);
+      ok = nn_floats_finite(nn->weight_scale[L], rows) && nn_floats_finite(&nn->bias_scale[L], 1);
     else
       ok = nn_floats_finite(nn->weight[L], (size_t)rows * row_len) && nn_floats_finite(nn->bias[L], bias_count);
     if (!ok) {
@@ -4869,7 +4888,7 @@ void nn_conv2d(nn_t *nn, int layer)
 // outside long's range returns an unspecified value.
 static int8_t quantize_to_int8(float v)
 {
-  if (nn_isnan(v))
+  if (nn_isnan_checked(v))
     return 0;
   if (v >= 127.0f)
     return 127;
