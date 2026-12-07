@@ -22,7 +22,7 @@ Three more targets go past loading:
 
 `make_seeds.c` writes the seeds: small valid models covering every layer type, float and quantized, in all three formats; the same binary models with a few different setup bytes for `fuzz_ops`; and small valid WAV and CSV files. Starting from real files lets the fuzzer reach deep into each parser.
 
-Requirements: clang, which includes libFuzzer. The targets are built with AddressSanitizer and UndefinedBehaviorSanitizer.
+Requirements: clang, which includes libFuzzer. The targets are built with AddressSanitizer and UndefinedBehaviorSanitizer, and `make msan` builds them again with MemorySanitizer (see below).
 
 ## Running
 
@@ -55,6 +55,26 @@ NN_FUZZ_VERBOSE=1 ASAN_OPTIONS=allocator_may_return_null=1:max_allocation_size_m
 ```
 
 The report names the line in `nn.c`. `summary` in the repository root describes a model file, which often shows what's wrong with it.
+
+## MemorySanitizer builds
+
+AddressSanitizer catches reads and writes outside a buffer, but not reads of memory that was allocated and never written, which can make the same model give different results from run to run. MemorySanitizer catches those. It can't be combined with ASan, so `make msan` builds a second copy of each target, named with an `_msan` suffix (`fuzz_ops_msan` and so on).
+
+```
+make replay-msan            # every seed, corpus input, and saved finding, once
+make fuzz-msan              # like make fuzz, with the MSan builds
+```
+
+`make replay-msan` is quick, a few minutes, and the most useful: the corpus the ASan targets have grown already reaches most of the code. Both stop at the first finding and save its input as `artifacts/<name>/msan-crash-*`. Run one by hand the same way as above, with `MSAN_OPTIONS` in place of `ASAN_OPTIONS`:
+
+```
+MSAN_OPTIONS=allocator_may_return_null=1:max_allocation_size_mb=1024 \
+  ./fuzz_ops_msan artifacts/ops/msan-crash-<hash>
+```
+
+The report gives the line that used the uninitialized value, and, under "Uninitialized value was created by", the allocation it came from. MSan also prints "failed to allocate" when it refuses an allocation over the cap; that is expected, not a finding.
+
+In these builds the library's allocations go through `fuzz_alloc.c`, which returns NULL once the library holds more than 256 MB at once. MSan writes to every page of every allocation as it marks it uninitialized, so a fuzzed model that declares huge layers without the weights to match costs real memory under MSan, where under ASan it costs only address space. Without the budget, a few such inputs need tens of GB and stop the run on out-of-memory.
 
 ## Cleaning up
 

@@ -4,6 +4,7 @@ fuzz_inplace
 fuzz_ops
 fuzz_wav
 fuzz_csv
+*_msan
 make_seeds
 seeds/
 corpus/
