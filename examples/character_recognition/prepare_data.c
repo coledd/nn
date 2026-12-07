@@ -11,10 +11,7 @@
 // validation.csv and test.csv, one row per image:
 //
 //   784 pixels, row by row, each its gray level scaled to 0-1, then the
-//   label one-hot over 10 columns
-//
-// Rows end with a trailing comma (data_prep.c ignores it), the format this
-// example has always used.
+//   label one-hot over 10 columns, all comma-separated
 //
 // MNIST's own split is kept: test.csv is its 10,000 test images, written
 // by a different set of people than the training images, and the number

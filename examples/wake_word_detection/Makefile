@@ -65,12 +65,10 @@ $(DATASET_DIR)/$(WAKE_WORD): $(DATASET_ARCHIVE)
 	tar -xzf $(DATASET_ARCHIVE) -C $(DATASET_DIR)
 	touch $@
 
-# Unlike examples/character_recognition's samples.csv (MNIST's pixels,
-# flattened and thresholded), flattening this dataset into feature rows is
-# itself the thing this example exists to demonstrate -- see
-# prepare_data.c's top comment. It writes all three splits itself, from the
-# dataset's own speaker-separated validation/testing lists, instead of
-# shuffling one samples.csv through ../../split.py.
+# Flattening this dataset into feature rows is itself the thing this
+# example exists to demonstrate -- see prepare_data.c's top comment. It
+# writes all three splits itself, from the dataset's own speaker-separated
+# validation/testing lists, instead of a random shuffle.
 $(CSV_OUTPUTS)&: prepare_data $(DATASET_DIR)/$(WAKE_WORD)
 	./prepare_data $(DATASET_DIR) $(WAKE_WORD)
 

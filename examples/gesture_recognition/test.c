@@ -7,7 +7,7 @@
 
 // Independently re-evaluates a model saved by train.c against a
 // freshly-synthesized batch of gesture windows -- unlike examples/character_recognition/test.c
-// (which re-loads train.csv/test.csv, fixed files carved out once by split.py),
+// (which re-loads train.csv/test.csv, fixed files written once by its prepare_data.c),
 // there is nothing to load here: every window generate_gesture() produces
 // is new, so it's unseen by construction, whether or not it happens to
 // overlap in spirit with whatever the model trained on. Reports a

@@ -69,7 +69,7 @@ $(DATASET_DIR)/annotations: $(OXFORD_ANNOTATIONS_ARCHIVE)
 	tar -xzf $< -C $(DATASET_DIR)
 	touch $@
 
-# Unlike the other examples, this doesn't go through ../../split.py:
+# This doesn't shuffle the photos into random splits (../../split.py):
 # prepare_data keeps Oxford's published train/test split and splits the
 # Kaggle photos by file number -- see prepare_data.c's top comment.
 $(CSV_OUTPUTS)&: prepare_data $(DATASET_DIR)/PetImages $(DATASET_DIR)/images $(DATASET_DIR)/annotations

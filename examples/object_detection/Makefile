@@ -59,7 +59,7 @@ $(DATASET_DIR)/BCCD: $(BCCD_ARCHIVE)
 	$(RM) -r $(DATASET_DIR)/BCCD_Dataset-$(BCCD_COMMIT)
 	touch $@
 
-# Unlike most of the other examples, this doesn't go through ../../split.py:
+# This doesn't shuffle the photos into random splits (../../split.py):
 # prepare_data keeps BCCD's published train/val/test split -- see
 # prepare_data.c's top comment.
 $(CSV_OUTPUTS)&: prepare_data $(DATASET_DIR)/BCCD
