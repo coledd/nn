@@ -1,6 +1,6 @@
 include common.mk
 
-.PHONY: all clean check tags
+.PHONY: all clean check tags test
 
 # The embeddable library (nn.[ch]) and the general-purpose model tools that
 # operate on any saved model regardless of which example produced it.
@@ -85,6 +85,13 @@ tags:
 check:
 	cppcheck --enable=all --inconclusive .
 
+# Regression tests: saving and loading models in every format, the CSV
+# loader, and the MNIST example's data preparation. A few seconds, no
+# datasets. See tools/tests/README.md.
+test:
+	$(MAKE) -C tools/tests test
+
 clean:
 	$(RM) nn.o data_prep.o audio_features.o fft.o wav_reader.o libnn.a libnn.so prune quantize dequantize summary export import tags
 	for d in examples/*/; do $(MAKE) -C "$$d" clean; done
+	$(MAKE) -C tools/tests clean

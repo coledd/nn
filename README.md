@@ -111,6 +111,11 @@ To build the nn library and the general-purpose model tools (`prune`, `quantize`
 make
 ```
 
+To run the regression tests, which take a few seconds and need no datasets (see [`tools/tests/`](tools/tests/README.md)):
+```
+make test
+```
+
 Each directory under `examples/` has its own Makefile and is built separately -- building one automatically builds (or reuses) the top-level library first, by recursing into this Makefile for `libnn.a`:
 ```
 cd examples/character_recognition && make  # CNN and plain-FC digit recognition (MNIST)

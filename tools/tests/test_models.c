@@ -1,0 +1,373 @@
+/*
+ * Neural Network library
+ * Copyright (c) 2019-2026 Cole Design and Development, LLC
+ * https://coledd.com
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// Saving and loading models: every format, every loader.
+//
+// 1. Round trips. A model with every layer type, float and quantized, is
+//    saved in each format and loaded every way that format can be. The
+//    binary and inplace formats must give back exactly the predictions the
+//    model made before it was saved. The ascii format writes each value
+//    with 6 decimal places, so it only has to be close, and then stable:
+//    saving what it loaded, in any format, must change nothing more.
+// 2. NaN and infinity. Every loader must refuse a model whose weights,
+//    biases, or scales hold one, and accept the largest, smallest, and
+//    signed-zero finite values. nn_add_layer() must refuse a NaN dropout
+//    rate, and nn_quantize() must turn a NaN weight into 0.
+// 3. Read-only models. A model nn_load_model_inplace() aliases into its
+//    buffer must refuse to train or quantize, and leave the buffer as it
+//    was.
+
+#include <math.h>
+#include <stdint.h>
+#include "nn.h"
+#include "test.h"
+
+#define STEPS 3     // timesteps run through each model (recurrent ones carry state)
+#define MAX_OUT 8   // widest output layer below
+
+static void add(nn_t *nn, layer_type_t type, int width, int activation, void *config)
+{
+  if (nn_add_layer(nn, type, width, activation, config) != NN_ERROR_NONE) {
+    printf("could not build a test model\n");
+    exit(2);
+  }
+}
+
+// FC, DROPOUT, and a softmax OUTPUT.
+static nn_t *fc_model(void)
+{
+  nn_t *nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 4, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  add(nn, LAYER_TYPE_FC, 5, ACTIVATION_FUNCTION_TYPE_RELU, NULL);
+  dropout_t dropout = {0.2f};
+  add(nn, LAYER_TYPE_DROPOUT, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &dropout);
+  add(nn, LAYER_TYPE_FC, 4, ACTIVATION_FUNCTION_TYPE_GELU, NULL);
+  add(nn, LAYER_TYPE_OUTPUT, 3, ACTIVATION_FUNCTION_TYPE_SOFTMAX, NULL);
+  return nn;
+}
+
+// CNN (with padding, then with dilation) and MAX and AVG POOL.
+static nn_t *cnn_model(void)
+{
+  nn_t *nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 36, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  cnn_t cnn = {6, 6, 1, 2, 3, 1, 1, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_RELU, &cnn);
+  pool_t pool = {6, 6, 2, 2, 2, POOLING_TYPE_MAX, 0, 0};
+  add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &pool);
+  cnn_t cnn2 = {3, 3, 2, 2, 2, 1, 0, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_SILU, &cnn2);
+  pool_t pool2 = {2, 2, 2, 2, 1, POOLING_TYPE_AVG, 0, 0};
+  add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &pool2);
+  add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  return nn;
+}
+
+// RNN, LSTM, and GRU.
+static nn_t *recurrent_model(void)
+{
+  nn_t *nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 3, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  add(nn, LAYER_TYPE_RNN, 4, ACTIVATION_FUNCTION_TYPE_TANH, NULL);
+  add(nn, LAYER_TYPE_LSTM, 3, ACTIVATION_FUNCTION_TYPE_TANH, NULL);
+  add(nn, LAYER_TYPE_GRU, 3, ACTIVATION_FUNCTION_TYPE_TANH, NULL);
+  add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  return nn;
+}
+
+static const struct {
+  const char *name;
+  nn_t *(*build)(void);
+} models[] = {{"fc", fc_model}, {"cnn", cnn_model}, {"recurrent", recurrent_model}};
+#define NUM_MODELS (int)(sizeof(models) / sizeof(models[0]))
+
+typedef struct {
+  float v[STEPS][MAX_OUT];
+} preds_t;
+
+// The model's outputs for a fixed sequence of STEPS inputs, starting from
+// a reset state.
+static preds_t predict_all(nn_t *nn)
+{
+  preds_t p;
+  memset(&p, 0, sizeof(p));
+  const int in_w = (int)nn->width[0], out_w = (int)nn->width[nn->depth - 1];
+  float *in = malloc(in_w * sizeof(float));
+  nn_reset_state(nn);
+  for (int s = 0; s < STEPS; s++) {
+    for (int i = 0; i < in_w; i++)
+      in[i] = sinf(1.3f * (float)i + 0.7f * (float)s);
+    const float *out = nn_predict(nn, in);
+    if (out)
+      memcpy(p.v[s], out, out_w * sizeof(float));
+  }
+  free(in);
+  return p;
+}
+
+static float max_diff(const preds_t *a, const preds_t *b)
+{
+  float d = 0.0f;
+  for (int s = 0; s < STEPS; s++)
+    for (int i = 0; i < MAX_OUT; i++) {
+      float e = fabsf(a->v[s][i] - b->v[s][i]);
+      if (!(e <= d)) // also catches NaN
+        d = e;
+    }
+  return d;
+}
+
+static int all_finite(const preds_t *p)
+{
+  for (int s = 0; s < STEPS; s++)
+    for (int i = 0; i < MAX_OUT; i++)
+      if (!isfinite(p->v[s][i]))
+        return 0;
+  return 1;
+}
+
+// Checks that `m` loaded and predicts exactly `want`, then frees it.
+static void expect_same(const char *model, const char *how, nn_t *m, const preds_t *want)
+{
+  CHECK(m != NULL, "%s: %s failed to load", model, how);
+  if (!m)
+    return;
+  preds_t got = predict_all(m);
+  CHECK(memcmp(&got, want, sizeof(got)) == 0, "%s: %s predicts differently (max diff %g)", model, how,
+        (double)max_diff(&got, want));
+  nn_free(m);
+}
+
+static nn_t *load_buffer(const char *path, nn_t *(*loader)(const uint8_t *, size_t), unsigned char **keep)
+{
+  size_t size;
+  unsigned char *buf = test_read_file(path, &size);
+  nn_t *m = buf ? loader(buf, size) : NULL;
+  if (keep)
+    *keep = buf; // an aliasing loader needs the buffer to outlive the model
+  else
+    free(buf);
+  return m;
+}
+
+static void check_round_trips(const char *name, nn_t *nn)
+{
+  const preds_t ref = predict_all(nn);
+  CHECK(all_finite(&ref), "%s: original model predicts a non-finite value", name);
+  const char *bin = test_path("m.bin"), *inp = test_path("m.inplace"), *txt = test_path("m.txt");
+
+  // Binary: exact.
+  CHECK(nn_save_model_binary(nn, bin) == NN_ERROR_NONE, "%s: binary save failed", name);
+  CHECK(nn_model_format(bin) == NN_MODEL_FORMAT_BINARY, "%s: binary file not recognized", name);
+  expect_same(name, "nn_load_model_binary()", nn_load_model_binary(bin), &ref);
+  expect_same(name, "nn_load_model() of binary", nn_load_model(bin), &ref);
+  expect_same(name, "nn_load_model_memory()", load_buffer(bin, nn_load_model_memory, NULL), &ref);
+
+  // Inplace: exact, aliased or copied.
+  CHECK(nn_save_model_inplace(nn, inp) == NN_ERROR_NONE, "%s: inplace save failed", name);
+  CHECK(nn_model_format(inp) == NN_MODEL_FORMAT_INPLACE, "%s: inplace file not recognized", name);
+  unsigned char *buf = NULL;
+  expect_same(name, "nn_load_model_inplace()", load_buffer(inp, nn_load_model_inplace, &buf), &ref);
+  free(buf);
+  expect_same(name, "nn_load_model_inplace_copy()", load_buffer(inp, nn_load_model_inplace_copy, NULL), &ref);
+  expect_same(name, "nn_load_model() of inplace", nn_load_model(inp), &ref);
+
+  // Ascii: close, then stable.
+  CHECK(nn_save_model_ascii(nn, txt) == NN_ERROR_NONE, "%s: ascii save failed", name);
+  CHECK(nn_model_format(txt) == NN_MODEL_FORMAT_ASCII, "%s: ascii file not recognized", name);
+  nn_t *a = nn_load_model_ascii(txt);
+  CHECK(a != NULL, "%s: ascii load failed", name);
+  if (!a)
+    return;
+  const preds_t from_ascii = predict_all(a);
+  // 6 decimal places move each weight by at most 5e-7.
+  CHECK(max_diff(&from_ascii, &ref) < 1e-3f, "%s: ascii model predicts %g away from the original", name,
+        (double)max_diff(&from_ascii, &ref));
+  expect_same(name, "nn_load_model() of ascii", nn_load_model(txt), &from_ascii);
+  const char *bin2 = test_path("m2.bin"), *txt2 = test_path("m2.txt"), *txt3 = test_path("m3.txt");
+  CHECK(nn_save_model_binary(a, bin2) == NN_ERROR_NONE, "%s: binary save of the ascii model failed", name);
+  CHECK(nn_save_model_ascii(a, txt2) == NN_ERROR_NONE, "%s: ascii re-save failed", name);
+  CHECK(test_same_file(txt, txt2), "%s: ascii -> load -> ascii changed the file", name);
+  nn_t *b = nn_load_model_binary(bin2);
+  CHECK(b != NULL, "%s: binary load of the ascii model failed", name);
+  if (b) {
+    CHECK(nn_save_model_ascii(b, txt3) == NN_ERROR_NONE, "%s: ascii save from binary failed", name);
+    CHECK(test_same_file(txt, txt3), "%s: ascii -> binary -> ascii changed the file", name);
+    expect_same(name, "ascii -> binary", b, &from_ascii);
+  }
+  nn_free(a);
+}
+
+// Saves `nn` in every format, loads it every way, and checks each load
+// succeeds or fails as `want_ok` says.
+static void check_loads(const char *what, nn_t *nn, int want_ok)
+{
+  const char *txt = test_path("v.txt"), *bin = test_path("v.bin"), *inp = test_path("v.inplace");
+  const char *verdict = want_ok ? "refused it" : "accepted it";
+  nn_t *m;
+  if (nn_save_model_ascii(nn, txt) == NN_ERROR_NONE) {
+    m = nn_load_model_ascii(txt);
+    CHECK((m != NULL) == want_ok, "%s: nn_load_model_ascii() %s", what, verdict);
+    nn_free(m);
+  } else {
+    CHECK(0, "%s: ascii save failed", what);
+  }
+  if (nn_save_model_binary(nn, bin) == NN_ERROR_NONE) {
+    m = nn_load_model_binary(bin);
+    CHECK((m != NULL) == want_ok, "%s: nn_load_model_binary() %s", what, verdict);
+    nn_free(m);
+    m = load_buffer(bin, nn_load_model_memory, NULL);
+    CHECK((m != NULL) == want_ok, "%s: nn_load_model_memory() %s", what, verdict);
+    nn_free(m);
+  } else {
+    CHECK(0, "%s: binary save failed", what);
+  }
+  if (nn_save_model_inplace(nn, inp) == NN_ERROR_NONE) {
+    unsigned char *buf = NULL;
+    m = load_buffer(inp, nn_load_model_inplace, &buf);
+    CHECK((m != NULL) == want_ok, "%s: nn_load_model_inplace() %s", what, verdict);
+    nn_free(m);
+    free(buf);
+    m = load_buffer(inp, nn_load_model_inplace_copy, NULL);
+    CHECK((m != NULL) == want_ok, "%s: nn_load_model_inplace_copy() %s", what, verdict);
+    nn_free(m);
+  } else {
+    CHECK(0, "%s: inplace save failed", what);
+  }
+}
+
+static int has_params(nn_t *nn, int layer)
+{
+  return layer > 0 && nn->layer_type[layer] != LAYER_TYPE_POOL && nn->layer_type[layer] != LAYER_TYPE_DROPOUT;
+}
+
+static void check_non_finite(void)
+{
+  // Built at run time, so the compiler can't fold them.
+  volatile float zero = 0.0f, one = 1.0f;
+  const float values[] = {zero / zero, -(zero / zero), one / zero, -one / zero,
+                          3.4e38f,     -3.4e38f,       1e-45f,     -0.0f};
+  const char *value_names[] = {"nan", "-nan", "inf", "-inf", "3.4e38", "-3.4e38", "1e-45", "-0"};
+  const int num_values = (int)(sizeof(values) / sizeof(values[0]));
+  for (int mi = 0; mi < NUM_MODELS; mi++) {
+    for (int quant = 0; quant <= 1; quant++) {
+      nn_t *probe = models[mi].build();
+      const int depth = (int)probe->depth;
+      nn_free(probe);
+      for (int layer = 1; layer < depth; layer++) {
+        for (int which = 0; which < 2; which++) { // weight (or its scale), then bias (or its scale)
+          for (int v = 0; v < num_values; v++) {
+            srand(1);
+            nn_t *nn = models[mi].build();
+            if (!has_params(nn, layer)) {
+              nn_free(nn);
+              break;
+            }
+            if (quant && nn_quantize(nn) != NN_ERROR_NONE) {
+              CHECK(0, "%s: nn_quantize() failed", models[mi].name);
+              nn_free(nn);
+              break;
+            }
+            float *p;
+            if (quant)
+              p = which == 0 ? &nn->weight_scale[layer][0] : &nn->bias_scale[layer];
+            else
+              p = which == 0 ? &nn->weight[layer][0] : &nn->bias[layer][0];
+            *p = values[v];
+            char what[160];
+            snprintf(what, sizeof(what), "%s%s layer %d %s = %s", quant ? "quantized " : "", models[mi].name, layer,
+                     quant ? (which == 0 ? "weight_scale[0]" : "bias_scale")
+                           : (which == 0 ? "weight[0]" : "bias[0]"),
+                     value_names[v]);
+            check_loads(what, nn, isfinite(values[v]));
+            nn_free(nn);
+          }
+        }
+      }
+    }
+  }
+
+  // DROPOUT rate: [0, 1) only.
+  const float rates[] = {zero / zero, -(zero / zero), one / zero, -one / zero, 1.0f, -0.1f, 0.0f, 0.5f, 0.999f};
+  const int rate_ok[] = {0, 0, 0, 0, 0, 0, 1, 1, 1};
+  for (int r = 0; r < (int)(sizeof(rates) / sizeof(rates[0])); r++) {
+    nn_t *nn = nn_init();
+    add(nn, LAYER_TYPE_INPUT, 4, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+    dropout_t d = {rates[r]};
+    nn_error_t e = nn_add_layer(nn, LAYER_TYPE_DROPOUT, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &d);
+    CHECK((e == NN_ERROR_NONE) == rate_ok[r], "dropout rate %g: nn_add_layer() %s", (double)rates[r],
+          rate_ok[r] ? "refused it" : "accepted it");
+    nn_free(nn);
+  }
+
+  // nn_quantize() of a NaN weight or bias gives 0.
+  nn_t *nn = fc_model();
+  nn->weight[1][7] = zero / zero;
+  nn->bias[3][1] = zero / zero;
+  CHECK(nn_quantize(nn) == NN_ERROR_NONE, "nn_quantize() of a model with a NaN weight failed");
+  if (nn->quantized) {
+    CHECK(nn->weight_quantized[1][7] == 0, "NaN weight quantized to %d, not 0", nn->weight_quantized[1][7]);
+    CHECK(nn->bias_quantized[3][1] == 0, "NaN bias quantized to %d, not 0", nn->bias_quantized[3][1]);
+  }
+  nn_free(nn);
+}
+
+static void check_read_only(void)
+{
+  srand(1);
+  nn_t *nn = fc_model();
+  const char *inp = test_path("ro.inplace");
+  CHECK(nn_save_model_inplace(nn, inp) == NN_ERROR_NONE, "read-only: inplace save failed");
+  nn_free(nn);
+  size_t size;
+  unsigned char *buf = test_read_file(inp, &size);
+  unsigned char *orig = buf ? malloc(size) : NULL;
+  if (!buf || !orig) {
+    CHECK(0, "read-only: could not read %s", inp);
+    free(buf);
+    free(orig);
+    return;
+  }
+  memcpy(orig, buf, size);
+  nn_t *m = nn_load_model_inplace(buf, size);
+  CHECK(m != NULL, "read-only: nn_load_model_inplace() failed");
+  if (m) {
+    float in[4] = {0.1f, -0.2f, 0.3f, 0.4f}, target[3] = {1.0f, 0.0f, 0.0f};
+    CHECK(isnan(nn_train(m, in, target, 0.1f)), "read-only: nn_train() of an aliased model didn't return NaN");
+    CHECK(nn_quantize(m) == NN_ERROR_READ_ONLY_MODEL, "read-only: nn_quantize() of an aliased model didn't refuse");
+    CHECK(nn_predict(m, in) != NULL, "read-only: nn_predict() of an aliased model failed");
+    nn_free(m);
+  }
+  CHECK(memcmp(buf, orig, size) == 0, "read-only: the inplace buffer changed");
+  free(buf);
+  free(orig);
+}
+
+int main(int argc, char *argv[])
+{
+  test_make_dir();
+  for (int mi = 0; mi < NUM_MODELS; mi++) {
+    for (int quant = 0; quant <= 1; quant++) {
+      srand(1);
+      nn_t *nn = models[mi].build();
+      if (quant && nn_quantize(nn) != NN_ERROR_NONE) {
+        CHECK(0, "%s: nn_quantize() failed", models[mi].name);
+        nn_free(nn);
+        continue;
+      }
+      char name[64];
+      snprintf(name, sizeof(name), "%s%s", quant ? "quantized " : "", models[mi].name);
+      check_round_trips(name, nn);
+      nn_free(nn);
+    }
+  }
+  check_non_finite();
+  check_read_only();
+  test_remove_dir();
+  (void)argc;
+  return test_finish(argv[0]);
+}
