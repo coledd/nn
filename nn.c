@@ -4250,7 +4250,11 @@ nn_t *nn_load_model_inplace_copy(const uint8_t *data, size_t size)
   return nn_load_model_inplace_impl(data, size, true);
 }
 
-// Saves a neural net model to a file.
+// Saves a neural net model to a file, in ASCII format. Floats are written
+// with "%.9g": nine significant digits are always enough for the "%f" in
+// nn_load_model_ascii() to read back the exact float written, so a model
+// survives an ASCII round trip bit for bit, as it does a binary one. (Files
+// from before this, written with "%f", load as they always did.)
 nn_error_t nn_save_model_ascii(nn_t *nn, const char *path)
 {
   FILE *file = fopen(path, "w");
@@ -4274,7 +4278,7 @@ nn_error_t nn_save_model_ascii(nn_t *nn, const char *path)
       fprintf(file, " %d %d %d %d %d %d", p->in_h, p->in_w, p->channels, p->pool_size, p->stride, (int)p->pooling_type);
     } else if (nn->layer_type[i] == LAYER_TYPE_DROPOUT) {
       dropout_t *d = nn->config[i];
-      fprintf(file, " %g", (double)d->rate);
+      fprintf(file, " %.9g", (double)d->rate);
     }
     fputc('\n', file);
   }
@@ -4295,10 +4299,10 @@ nn_error_t nn_save_model_ascii(nn_t *nn, const char *path)
           // Weight scale
           fprintf(file, "0\n");
           for (int e = 0; e < k_elems; ++e)
-            fprintf(file, "%f\n", nn->weight[layer][k * k_elems + e]);
+            fprintf(file, "%.9g\n", nn->weight[layer][k * k_elems + e]);
         }
         for (int oc = 0; oc < c->out_channels; ++oc)
-          fprintf(file, "%f\n", nn->bias[layer][oc]);
+          fprintf(file, "%.9g\n", nn->bias[layer][oc]);
       } else if (nn->layer_type[layer] == LAYER_TYPE_POOL || nn->layer_type[layer] == LAYER_TYPE_DROPOUT) {
         // Pooling and dropout both have no weights/bias beyond the placeholder line already written above
       } else {
@@ -4313,9 +4317,9 @@ nn_error_t nn_save_model_ascii(nn_t *nn, const char *path)
           // weight_scale placeholder
           fprintf(file, "0\n");
           for (int j = 0; j < row_len; j++) {
-            fprintf(file, "%f\n", nn->weight[layer][i * row_len + j]);
+            fprintf(file, "%.9g\n", nn->weight[layer][i * row_len + j]);
           }
-          fprintf(file, "%f\n", nn->bias[layer][i]);
+          fprintf(file, "%.9g\n", nn->bias[layer][i]);
         }
       }
     }
@@ -4329,12 +4333,12 @@ nn_error_t nn_save_model_ascii(nn_t *nn, const char *path)
       int rows, row_len, bias_count;
       quantized_layer_shape(nn, layer, &rows, &row_len, &bias_count);
       for (int row = 0; row < rows; row++) {
-        fprintf(file, "%f\n", nn->weight_scale[layer][row]);
+        fprintf(file, "%.9g\n", nn->weight_scale[layer][row]);
         for (int w = 0; w < row_len; w++) {
           fprintf(file, "%d\n", (int)nn->weight_quantized[layer][row * row_len + w]);
         }
       }
-      fprintf(file, "%f\n", nn->bias_scale[layer]);
+      fprintf(file, "%.9g\n", nn->bias_scale[layer]);
       for (int b = 0; b < bias_count; b++) {
         fprintf(file, "%d\n", (int)nn->bias_quantized[layer][b]);
       }

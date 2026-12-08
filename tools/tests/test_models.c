@@ -10,9 +10,10 @@
 // 1. Round trips. A model with every layer type, float and quantized, is
 //    saved in each format and loaded every way that format can be. The
 //    binary and inplace formats must give back exactly the predictions the
-//    model made before it was saved. The ascii format writes each value
-//    with 6 decimal places, so it only has to be close, and then stable:
-//    saving what it loaded, in any format, must change nothing more.
+//    model made before it was saved, and so must the ascii format, whose
+//    values are written with enough digits to read back the same floats.
+//    A file in the old ascii format, whose "%f" kept only 6 decimal
+//    places, must still load, and predict close to the original.
 // 2. NaN and infinity. Every loader must refuse a model whose weights,
 //    biases, or scales hold one, and accept the largest, smallest, and
 //    signed-zero finite values. nn_add_layer() must refuse a NaN dropout
@@ -154,11 +155,59 @@ static nn_t *load_buffer(const char *path, nn_t *(*loader)(const uint8_t *, size
   return m;
 }
 
+// Rewrites the ascii file at `path` the way the library wrote ascii before
+// it used "%.9g": each float on a line of its own with "%f". (Integers --
+// quantized weights, the "0" placeholders -- were written as they are now,
+// and the dropout rate, on a layer line, with "%g", which still loads.)
+// Loaded, it must predict close to `ref`: 6 decimal places move each value
+// by at most 5e-7.
+static void check_old_ascii(const char *name, const char *path, const preds_t *ref)
+{
+  size_t size;
+  char *text = (char *)test_read_file(path, &size);
+  CHECK(text != NULL, "%s: can't read back %s", name, path);
+  if (!text)
+    return;
+  char *old = (char *)malloc(size * 2 + 64), *out = old;
+  for (char *line = text; line < text + size;) {
+    char *end = memchr(line, '\n', (size_t)(text + size - line));
+    size_t len = end ? (size_t)(end - line) : (size_t)(text + size - line);
+    if (memchr(line, ' ', len) == NULL && (memchr(line, '.', len) || memchr(line, 'e', len)))
+      out += sprintf(out, "%f", strtod(line, NULL));
+    else {
+      memcpy(out, line, len);
+      out += len;
+    }
+    *out++ = '\n';
+    line += len + 1;
+  }
+  *out = '\0';
+  const char *old_path = test_path("old.txt");
+  test_write_file(old_path, old);
+  free(old);
+  free(text);
+  nn_t *m = nn_load_model(old_path);
+  CHECK(m != NULL, "%s: an old-format ascii file failed to load", name);
+  if (!m)
+    return;
+  const preds_t got = predict_all(m);
+  CHECK(max_diff(&got, ref) < 1e-3f, "%s: old-format ascii model predicts %g away from the original", name,
+        (double)max_diff(&got, ref));
+  nn_free(m);
+}
+
 static void check_round_trips(const char *name, nn_t *nn)
 {
   const preds_t ref = predict_all(nn);
   CHECK(all_finite(&ref), "%s: original model predicts a non-finite value", name);
-  const char *bin = test_path("m.bin"), *inp = test_path("m.inplace"), *txt = test_path("m.txt");
+  // Copied, since test_path() reuses its few buffers.
+  char bin[600], inp[600], txt[600], bin2[600], txt2[600], txt3[600];
+  snprintf(bin, sizeof(bin), "%s", test_path("m.bin"));
+  snprintf(inp, sizeof(inp), "%s", test_path("m.inplace"));
+  snprintf(txt, sizeof(txt), "%s", test_path("m.txt"));
+  snprintf(bin2, sizeof(bin2), "%s", test_path("m2.bin"));
+  snprintf(txt2, sizeof(txt2), "%s", test_path("m2.txt"));
+  snprintf(txt3, sizeof(txt3), "%s", test_path("m3.txt"));
 
   // Binary: exact.
   CHECK(nn_save_model_binary(nn, bin) == NN_ERROR_NONE, "%s: binary save failed", name);
@@ -176,7 +225,7 @@ static void check_round_trips(const char *name, nn_t *nn)
   expect_same(name, "nn_load_model_inplace_copy()", load_buffer(inp, nn_load_model_inplace_copy, NULL), &ref);
   expect_same(name, "nn_load_model() of inplace", nn_load_model(inp), &ref);
 
-  // Ascii: close, then stable.
+  // Ascii: exact too, and stable.
   CHECK(nn_save_model_ascii(nn, txt) == NN_ERROR_NONE, "%s: ascii save failed", name);
   CHECK(nn_model_format(txt) == NN_MODEL_FORMAT_ASCII, "%s: ascii file not recognized", name);
   nn_t *a = nn_load_model_ascii(txt);
@@ -184,12 +233,13 @@ static void check_round_trips(const char *name, nn_t *nn)
   if (!a)
     return;
   const preds_t from_ascii = predict_all(a);
-  // 6 decimal places move each weight by at most 5e-7.
-  CHECK(max_diff(&from_ascii, &ref) < 1e-3f, "%s: ascii model predicts %g away from the original", name,
+  CHECK(memcmp(&from_ascii, &ref, sizeof(ref)) == 0, "%s: ascii model predicts differently (max diff %g)", name,
         (double)max_diff(&from_ascii, &ref));
-  expect_same(name, "nn_load_model() of ascii", nn_load_model(txt), &from_ascii);
-  const char *bin2 = test_path("m2.bin"), *txt2 = test_path("m2.txt"), *txt3 = test_path("m3.txt");
+  expect_same(name, "nn_load_model() of ascii", nn_load_model(txt), &ref);
   CHECK(nn_save_model_binary(a, bin2) == NN_ERROR_NONE, "%s: binary save of the ascii model failed", name);
+  // "%.9g" writes different text for any two different floats, so the
+  // same file again means every value came back exactly, including those
+  // predictions don't use (a dropout rate).
   CHECK(nn_save_model_ascii(a, txt2) == NN_ERROR_NONE, "%s: ascii re-save failed", name);
   CHECK(test_same_file(txt, txt2), "%s: ascii -> load -> ascii changed the file", name);
   nn_t *b = nn_load_model_binary(bin2);
@@ -200,6 +250,7 @@ static void check_round_trips(const char *name, nn_t *nn)
     expect_same(name, "ascii -> binary", b, &from_ascii);
   }
   nn_free(a);
+  check_old_ascii(name, txt, &ref);
 }
 
 // Saves `nn` in every format, loads it every way, and checks each load
