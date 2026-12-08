@@ -492,6 +492,17 @@ nn_t *nn_load_model(const char *path);
 // (case-insensitive) and ascii format otherwise.
 nn_error_t nn_save_model(nn_t *nn, const char *path);
 float nn_error(nn_t *nn, float *inputs, float *targets);
+// One training step: see nn_train_checked() in nn.c. Returns
+// NN_ERROR_NONE and stores the error from before the update in *loss
+// (unless loss is NULL), or returns why it refused: NN_ERROR_READ_ONLY_MODEL
+// (a model nn_load_model_inplace() aliases into its buffer),
+// NN_ERROR_UNSUPPORTED_LAYER (an LSTM or GRU output layer), or
+// NN_ERROR_OUT_OF_MEMORY.
+nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate, float *loss);
+// The same, returning the error, or NaN if it refused. A caller built with
+// -ffinite-math-only (part of -Ofast) can't count on seeing that NaN: with
+// clang and -flto, its isnan() test is deleted. Use nn_train_checked() to
+// detect refusal.
 float nn_train(nn_t *nn, float *inputs, float *targets, float rate);
 float *nn_predict(nn_t *nn, float *inputs);
 // Removes neuron `neuron_index` from layer `layer` (FC or OUTPUT, and

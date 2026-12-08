@@ -22,6 +22,9 @@
 // 3. Read-only models. A model nn_load_model_inplace() aliases into its
 //    buffer must refuse to train or quantize, and leave the buffer as it
 //    was.
+// 4. Training's result. nn_train_checked() must train exactly as
+//    nn_train() does, report the same error, and return the reason for
+//    each refusal, for which nn_train() must return NaN.
 
 #include <math.h>
 #include <stdint.h>
@@ -403,6 +406,17 @@ static void check_non_finite(void)
   nn_free(nn);
 }
 
+// nn_train(), called through a pointer the compiler can't see through.
+// With clang and -flto (CC=clang make test), a direct call lets the compiler
+// see that nn_train() was built with -ffinite-math-only, conclude its
+// result is never NaN, and delete the isnan() test of it -- the limitation
+// nn.h warns callers about. This checks the value nn_train() returns.
+static float train_opaque(nn_t *nn, float *inputs, float *targets, float rate)
+{
+  float (*volatile train)(nn_t *, float *, float *, float) = nn_train;
+  return train(nn, inputs, targets, rate);
+}
+
 static void check_read_only(void)
 {
   srand(1);
@@ -424,7 +438,10 @@ static void check_read_only(void)
   CHECK(m != NULL, "read-only: nn_load_model_inplace() failed");
   if (m) {
     float in[4] = {0.1f, -0.2f, 0.3f, 0.4f}, target[3] = {1.0f, 0.0f, 0.0f};
-    CHECK(isnan(nn_train(m, in, target, 0.1f)), "read-only: nn_train() of an aliased model didn't return NaN");
+    float loss = 12345.0f;
+    CHECK(nn_train_checked(m, in, target, 0.1f, &loss) == NN_ERROR_READ_ONLY_MODEL && loss == 12345.0f,
+          "read-only: nn_train_checked() of an aliased model didn't refuse");
+    CHECK(isnan(train_opaque(m, in, target, 0.1f)), "read-only: nn_train() of an aliased model didn't return NaN");
     CHECK(nn_quantize(m) == NN_ERROR_READ_ONLY_MODEL, "read-only: nn_quantize() of an aliased model didn't refuse");
     CHECK(nn_predict(m, in) != NULL, "read-only: nn_predict() of an aliased model failed");
     nn_free(m);
@@ -432,6 +449,72 @@ static void check_read_only(void)
   CHECK(memcmp(buf, orig, size) == 0, "read-only: the inplace buffer changed");
   free(buf);
   free(orig);
+}
+
+static void check_training(void)
+{
+  float in[4] = {0.1f, -0.2f, 0.3f, 0.4f}, target[3] = {0.0f, 1.0f, 0.0f};
+
+  // The same model, trained the same steps by each function (the same seed,
+  // for dropout), must end up the same and report the same errors.
+  srand(1);
+  nn_t *a = fc_model();
+  srand(1);
+  nn_t *b = fc_model();
+  srand(1);
+  nn_t *c = fc_model();
+  bool same = a && b && c;
+  for (int step = 0; step < 20 && same; step++) {
+    float loss = -1.0f;
+    srand(100 + step);
+    nn_error_t e = nn_train_checked(a, in, target, 0.05f, &loss);
+    srand(100 + step);
+    float err = nn_train(b, in, target, 0.05f);
+    srand(100 + step);
+    nn_error_t e_null = nn_train_checked(c, in, target, 0.05f, NULL);
+    same = e == NN_ERROR_NONE && e_null == NN_ERROR_NONE && memcmp(&loss, &err, sizeof(err)) == 0 && isfinite(loss);
+    CHECK(same, "training: step %d: nn_train_checked() returned %d (NULL loss: %d), error %g; nn_train() %g", step,
+          (int)e, (int)e_null, (double)loss, (double)err);
+  }
+  if (same) {
+    const preds_t pa = predict_all(a), pb = predict_all(b), pc = predict_all(c);
+    CHECK(memcmp(&pa, &pb, sizeof(pa)) == 0 && memcmp(&pa, &pc, sizeof(pa)) == 0,
+          "training: nn_train_checked() and nn_train() trained differently");
+  }
+  nn_free(a);
+  nn_free(b);
+  nn_free(c);
+
+  // A quantized model is dequantized, then trained.
+  srand(1);
+  nn_t *q = fc_model();
+  if (q && nn_quantize(q) == NN_ERROR_NONE) {
+    float loss = -1.0f;
+    CHECK(nn_train_checked(q, in, target, 0.05f, &loss) == NN_ERROR_NONE && !q->quantized && isfinite(loss),
+          "training: nn_train_checked() of a quantized model failed");
+  } else {
+    CHECK(0, "training: couldn't build a quantized model");
+  }
+  nn_free(q);
+
+  // An LSTM or GRU output layer is refused, and nothing changes.
+  const layer_type_t outputs[2] = {LAYER_TYPE_LSTM, LAYER_TYPE_GRU};
+  for (int t = 0; t < 2; t++) {
+    srand(1);
+    nn_t *r = nn_init();
+    add(r, LAYER_TYPE_INPUT, 4, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+    add(r, outputs[t], 3, ACTIVATION_FUNCTION_TYPE_TANH, NULL);
+    const preds_t before = predict_all(r);
+    float loss = 12345.0f;
+    CHECK(nn_train_checked(r, in, target, 0.05f, &loss) == NN_ERROR_UNSUPPORTED_LAYER && loss == 12345.0f,
+          "training: nn_train_checked() didn't refuse %s output layer", t ? "a GRU" : "an LSTM");
+    CHECK(isnan(train_opaque(r, in, target, 0.05f)), "training: nn_train() of %s output layer didn't return NaN",
+          t ? "a GRU" : "an LSTM");
+    const preds_t after = predict_all(r);
+    CHECK(memcmp(&before, &after, sizeof(before)) == 0, "training: a refused %s model changed",
+          t ? "GRU" : "LSTM");
+    nn_free(r);
+  }
 }
 
 int main(int argc, char *argv[])
@@ -454,6 +537,7 @@ int main(int argc, char *argv[])
   }
   check_non_finite();
   check_read_only();
+  check_training();
   test_remove_dir();
   (void)argc;
   return test_finish(argv[0]);

@@ -2278,10 +2278,16 @@ float nn_error(nn_t *nn, float *inputs, float *targets)
 
 // Trains a nn with a given input and target output at a specified learning
 // rate. The rate (or step size) controls how far in the search space to move
-// against the gradient in each iteration of the algorithm. This function
-// assumes quantized==false Returns the total error between the target and the
-// output of the neural network.
-float nn_train(nn_t *nn, float *inputs, float *targets, float rate)
+// against the gradient in each iteration of the algorithm. A quantized model
+// is dequantized first (and stays dequantized). On success, stores the
+// error between the target and the network's output, from before this
+// step's update, in *loss (if loss isn't NULL) and returns NN_ERROR_NONE.
+// Otherwise returns why it didn't train, prints it to stderr, and leaves
+// *loss unchanged: NN_ERROR_READ_ONLY_MODEL for a model
+// nn_load_model_inplace() aliases into its buffer,
+// NN_ERROR_UNSUPPORTED_LAYER for an LSTM or GRU output layer, or
+// NN_ERROR_OUT_OF_MEMORY.
+nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate, float *loss)
 {
   float sum;
   int i, j, k;
@@ -2292,7 +2298,7 @@ float nn_train(nn_t *nn, float *inputs, float *targets, float rate)
     // into the caller's (typically flash-resident, read-only) buffer --
     // there is nothing writable here for gradient descent to update.
     fprintf(stderr, "nn_train: cannot train a read-only, flash-resident model loaded with nn_load_model_inplace()\n");
-    return nn_nan();
+    return NN_ERROR_READ_ONLY_MODEL;
   }
   // The backward pass below runs an LSTM or GRU layer's gates
   // (nn_lstm_backward()/nn_gru_backward()) only for the layers before the
@@ -2302,22 +2308,23 @@ float nn_train(nn_t *nn, float *inputs, float *targets, float rate)
   const uint8_t last_type = nn->layer_type[nn->depth - 1];
   if (last_type == LAYER_TYPE_LSTM || last_type == LAYER_TYPE_GRU) {
     fprintf(stderr, "nn_train: cannot train a model whose output layer is an LSTM or GRU; follow it with an FC or OUTPUT layer\n");
-    return nn_nan();
+    return NN_ERROR_UNSUPPORTED_LAYER;
   }
   if (nn->quantized) {
     // Cannot train a quantized network, so convert to a floating point model first.
-    if (nn_dequantize(nn) != NN_ERROR_NONE) {
+    nn_error_t e = nn_dequantize(nn);
+    if (e != NN_ERROR_NONE) {
       fprintf(stderr, "nn_train: out of memory dequantizing the model for training\n");
-      return nn_nan();
+      return e;
     }
   }
   if (nn->batch_size > 1 && !nn->weight_grad_sum && !nn_batch_alloc(nn)) {
     fprintf(stderr, "nn_train: out of memory allocating mini-batch gradient sums\n");
-    return nn_nan();
+    return NN_ERROR_OUT_OF_MEMORY;
   }
   if (nn->bptt_depth > 1 && !nn->bptt && nn_has_recurrent_layer(nn) && !nn_bptt_alloc(nn)) {
     fprintf(stderr, "nn_train: out of memory allocating backpropagation-through-time history\n");
-    return nn_nan();
+    return NN_ERROR_OUT_OF_MEMORY;
   }
   nn->neuron[0] = inputs;
   // training=true: any DROPOUT layer actually drops/scales units here (see
@@ -2814,7 +2821,22 @@ float nn_train(nn_t *nn, float *inputs, float *targets, float rate)
   // A full mini-batch: apply its mean gradient as one update.
   if (nn->batch_size > 1 && ++nn->batch_count >= nn->batch_size)
     nn_batch_apply(nn, rate);
-  // Return the pre-update error computed above
+  // Report the pre-update error computed above
+  if (loss)
+    *loss = err;
+  return NN_ERROR_NONE;
+}
+
+// nn_train_checked(), returning the error, or NaN if it didn't train. NaN is
+// the older way to report failure, and the less reliable one: a caller built
+// with -ffinite-math-only (-Ofast) may have its isnan() test deleted, which
+// clang does, when it can see this function's code (-flto), even when NaN
+// is returned. nn_train_checked()'s result can't be optimized away.
+float nn_train(nn_t *nn, float *inputs, float *targets, float rate)
+{
+  float err;
+  if (nn_train_checked(nn, inputs, targets, rate, &err) != NN_ERROR_NONE)
+    return nn_nan();
   return err;
 }
 
