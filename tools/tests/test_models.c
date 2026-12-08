@@ -13,7 +13,8 @@
 //    model made before it was saved, and so must the ascii format, whose
 //    values are written with enough digits to read back the same floats.
 //    A file in the old ascii format, whose "%f" kept only 6 decimal
-//    places, must still load, and predict close to the original.
+//    places, must still load, and predict close to the original. Config
+//    fields the ascii format doesn't store must load as zeros.
 // 2. NaN and infinity. Every loader must refuse a model whose weights,
 //    biases, or scales hold one, and accept the largest, smallest, and
 //    signed-zero finite values. nn_add_layer() must refuse a NaN dropout
@@ -196,6 +197,40 @@ static void check_old_ascii(const char *name, const char *path, const preds_t *r
   nn_free(m);
 }
 
+// The ascii format doesn't hold every field of a CNN layer's config
+// (weight_init, bias_init), and nn_save_model_binary() writes the struct
+// byte for byte, so whatever the file doesn't supply -- those fields and
+// the struct's padding -- must come back zero rather than as whatever was
+// on the stack.
+static void check_ascii_config(const char *name, const char *path)
+{
+  nn_t *m = nn_load_model_ascii(path);
+  CHECK(m != NULL, "%s: ascii load failed", name);
+  if (!m)
+    return;
+  for (int L = 1; L < (int)m->depth; L++) {
+    if (m->layer_type[L] != LAYER_TYPE_CNN)
+      continue;
+    const cnn_t *got = (const cnn_t *)m->config[L];
+    cnn_t want;
+    memset(&want, 0, sizeof(want));
+    want.in_h = got->in_h;
+    want.in_w = got->in_w;
+    want.in_channels = got->in_channels;
+    want.out_channels = got->out_channels;
+    want.kernel_size = got->kernel_size;
+    want.stride = got->stride;
+    want.padding = got->padding;
+    want.dilation = got->dilation;
+    want.out_h = got->out_h;
+    want.out_w = got->out_w;
+    CHECK(memcmp(got, &want, sizeof(want)) == 0,
+          "%s: layer %d's CNN config holds bytes the ascii file didn't supply (weight_init %d, bias_init %d)", name,
+          L, (int)got->weight_init, (int)got->bias_init);
+  }
+  nn_free(m);
+}
+
 static void check_round_trips(const char *name, nn_t *nn)
 {
   const preds_t ref = predict_all(nn);
@@ -251,6 +286,7 @@ static void check_round_trips(const char *name, nn_t *nn)
   }
   nn_free(a);
   check_old_ascii(name, txt, &ref);
+  check_ascii_config(name, txt);
 }
 
 // Saves `nn` in every format, loads it every way, and checks each load

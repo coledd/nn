@@ -15,12 +15,14 @@ PROGRAMS = test_models test_data test_mnist prepare_mnist
 # built by clang: under -Ofast, clang deletes NaN and infinity tests that
 # gcc keeps, so the library's own checks have to be written to survive it.
 # Its warning that -Ofast is deprecated is silenced, since there's nothing
-# for a test run to do about it. Built without -flto, so its objects never
-# meet gcc's.
+# for a test run to do about it. -ftrivial-auto-var-init=pattern fills
+# every uninitialized local with 0xAA bytes, so a value nn.c forgets to set
+# shows up the same way every run, rather than as whatever the stack held.
+# Built without -flto, so its objects never meet gcc's.
 CLANG := $(shell command -v clang 2>/dev/null)
 ifneq ($(CLANG),)
 PROGRAMS += test_models_clang
-CLANG_CFLAGS = $(filter-out -flto,$(CFLAGS)) -Wno-deprecated-ofast
+CLANG_CFLAGS = $(filter-out -flto,$(CFLAGS)) -Wno-deprecated-ofast -ftrivial-auto-var-init=pattern
 endif
 
 .PHONY: all test clean

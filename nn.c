@@ -3043,9 +3043,16 @@ nn_t *nn_load_model_ascii(const char *path)
       nn_free(nn);
       return NULL;
     }
+    // Zeroed, padding included: the file doesn't hold every field (a CNN's
+    // weight_init and bias_init), and nn_add_layer() copies the whole
+    // struct into the model, where nn_save_model_binary() writes it out
+    // byte for byte.
     cnn_t ctmp;
     pool_t ptmp;
     dropout_t dtmp;
+    memset(&ctmp, 0, sizeof(ctmp));
+    memset(&ptmp, 0, sizeof(ptmp));
+    memset(&dtmp, 0, sizeof(dtmp));
     void *cptr = NULL;
     if (layer_type == LAYER_TYPE_CNN) {
       if (fscanf(file, " %hu %hu %hhu %hhu %hhu %hhu %hhu %hhu", &ctmp.in_h, &ctmp.in_w, &ctmp.in_channels, &ctmp.out_channels, &ctmp.kernel_size, &ctmp.stride, &ctmp.padding, &ctmp.dilation) != 8) {
