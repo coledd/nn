@@ -256,7 +256,16 @@ https://www.youtube.com/watch?v=cqjwSkrGtww
 
 The model can be saved in the following formats:
 
-* **ASCII** - a text file of floating-point values. The first line depicts the number of layers, inclusive of the input and output layers. The construct of each of those layers comprises the next set of lines, one line for each layer. The format of each line is width (in neurons), activation function, and bias. The remaining lines are the weights of each neuron in each layer, for all layers. Since there are no weights associated with the neurons in the input layer, these are skipped, and do not exist in the model file. Each value is written with nine significant digits, enough to read back exactly the float that was saved, so a model saved as ASCII loads identical to the original. (Older ASCII files, written with six decimal places, still load.)
+* **ASCII** - a text file, one number per line except for the layer lines. In order:
+  1. `0` for a float model, `1` for a quantized one.
+  2. The version of the library that wrote it: major, minor, patch, and build.
+  3. The number of layers, counting the input and output layers.
+  4. One line per layer: its type, width, and activation function, as the values of `layer_type_t` and `activation_function_type_t` in `nn.h`. CNN, POOL, and DROPOUT layers add their settings: `in_h in_w in_channels out_channels kernel_size stride padding dilation` for a CNN layer, `in_h in_w channels pool_size stride pooling_type` for a POOL layer, and the rate for a DROPOUT layer.
+  5. The weights and biases of each layer after the input layer, in layer order. Weights are grouped in rows: one per neuron in an FC or OUTPUT layer; one per hidden unit for each gate of an RNN (one gate), GRU (three), or LSTM (four) layer, as wide as the previous layer plus this one; and one per kernel in a CNN layer, `kernel_size`² wide, with a kernel for each pair of input and output channels.
+     * In a float model, each layer starts with a `0` line. An FC, OUTPUT, or recurrent layer then gives, for each row, a `0` line, the row's weights, and its bias. A CNN layer gives another `0` line, then each kernel as a `0` line and its weights, then one bias for each output channel. A POOL or DROPOUT layer has only its first `0` line. The `0` lines stand where a quantized model has its scales.
+     * In a quantized model, a layer gives, for each row, the row's scale and then its weights as 8-bit integers; then its bias scale and its biases as 8-bit integers. A weight is its integer times its row's scale, and a bias its integer times the bias scale. A POOL or DROPOUT layer has no lines here.
+
+  Each value is written with nine significant digits, enough to read back exactly the float that was saved, so a model saved as ASCII loads identical to the original. (Older ASCII files, written with six decimal places, still load.)
 
 * **Binary** - a compact, raw binary encoding of the same information. Every binary model file begins with the 4-byte magic number `NNB1`, followed by the same fields the ASCII format stores (quantized flag, version, layer definitions, weights, and biases), written as raw integers/floats rather than text.
 
