@@ -14,14 +14,13 @@ PROGRAMS = test_models test_data test_mnist prepare_mnist
 # With clang installed, test_models runs a second time against an nn.o
 # built by clang: under -Ofast, clang deletes NaN and infinity tests that
 # gcc keeps, so the library's own checks have to be written to survive it.
-# Its two known warnings (-Ofast is deprecated; nn_train() returns NAN,
-# which -Ofast makes undefined) are silenced here, since there's nothing
-# for a test run to do about them. Built without -flto, so its objects
-# never meet gcc's.
+# Its warning that -Ofast is deprecated is silenced, since there's nothing
+# for a test run to do about it. Built without -flto, so its objects never
+# meet gcc's.
 CLANG := $(shell command -v clang 2>/dev/null)
 ifneq ($(CLANG),)
 PROGRAMS += test_models_clang
-CLANG_CFLAGS = $(filter-out -flto,$(CFLAGS)) -Wno-deprecated-ofast -Wno-nan-infinity-disabled
+CLANG_CFLAGS = $(filter-out -flto,$(CFLAGS)) -Wno-deprecated-ofast
 endif
 
 .PHONY: all test clean

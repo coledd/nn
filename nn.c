@@ -121,6 +121,20 @@ static bool nn_isnan_checked(float f)
   return (v.u & 0x7fffffffu) > 0x7f800000u;
 }
 
+// A quiet NaN, for nn_train() to return when it refuses to train. Under
+// -ffinite-math-only, "return NAN" is undefined, and clang returns some
+// ordinary number in its place; built in a volatile from its bits, the
+// value can't be replaced.
+static float nn_nan(void)
+{
+  volatile union {
+    uint32_t u;
+    float f;
+  } v;
+  v.u = 0x7fc00000u;
+  return v.f;
+}
+
 // Sigmoid activation function using a lookup table
 static float activation_function_sigmoid_fast(float a, bool derivative)
 {
@@ -2278,7 +2292,7 @@ float nn_train(nn_t *nn, float *inputs, float *targets, float rate)
     // into the caller's (typically flash-resident, read-only) buffer --
     // there is nothing writable here for gradient descent to update.
     fprintf(stderr, "nn_train: cannot train a read-only, flash-resident model loaded with nn_load_model_inplace()\n");
-    return NAN;
+    return nn_nan();
   }
   // The backward pass below runs an LSTM or GRU layer's gates
   // (nn_lstm_backward()/nn_gru_backward()) only for the layers before the
@@ -2288,22 +2302,22 @@ float nn_train(nn_t *nn, float *inputs, float *targets, float rate)
   const uint8_t last_type = nn->layer_type[nn->depth - 1];
   if (last_type == LAYER_TYPE_LSTM || last_type == LAYER_TYPE_GRU) {
     fprintf(stderr, "nn_train: cannot train a model whose output layer is an LSTM or GRU; follow it with an FC or OUTPUT layer\n");
-    return NAN;
+    return nn_nan();
   }
   if (nn->quantized) {
     // Cannot train a quantized network, so convert to a floating point model first.
     if (nn_dequantize(nn) != NN_ERROR_NONE) {
       fprintf(stderr, "nn_train: out of memory dequantizing the model for training\n");
-      return NAN;
+      return nn_nan();
     }
   }
   if (nn->batch_size > 1 && !nn->weight_grad_sum && !nn_batch_alloc(nn)) {
     fprintf(stderr, "nn_train: out of memory allocating mini-batch gradient sums\n");
-    return NAN;
+    return nn_nan();
   }
   if (nn->bptt_depth > 1 && !nn->bptt && nn_has_recurrent_layer(nn) && !nn_bptt_alloc(nn)) {
     fprintf(stderr, "nn_train: out of memory allocating backpropagation-through-time history\n");
-    return NAN;
+    return nn_nan();
   }
   nn->neuron[0] = inputs;
   // training=true: any DROPOUT layer actually drops/scales units here (see
