@@ -95,8 +95,14 @@ static float fitted_accuracy(nn_t *nn, fitting_t *fits, int count, const char *c
   nn_save_model_binary(nn, (char *)copy_path);
   for (int v = 0; v < count; v++) {
     nn_t *copy = nn_load_model_binary((char *)copy_path);
-    intent_decoder_fine_tune(&fits[v].id, copy, fits[v].cal.x, fits[v].cal.label, fits[v].cal.rows,
-                             ID_FINE_TUNE_EPOCHS, ID_FINE_TUNE_RATE, scratch);
+    nn_error_t err = copy == NULL ? NN_ERROR_FILE_READ
+                                  : intent_decoder_fine_tune(&fits[v].id, copy, fits[v].cal.x, fits[v].cal.label,
+                                                             fits[v].cal.rows, ID_FINE_TUNE_EPOCHS,
+                                                             ID_FINE_TUNE_RATE, scratch);
+    if (err != NN_ERROR_NONE) {
+      fprintf(stderr, "Error: Fine-tuning a copy of the model (%s) failed (nn_error_t %d)\n", copy_path, (int)err);
+      exit(1);
+    }
     total += dataset_accuracy(copy, &fits[v].test);
     nn_free(copy);
   }

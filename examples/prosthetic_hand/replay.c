@@ -165,7 +165,12 @@ static int replay_subject(const char *model_path, int db, int subject, bool time
   intent_decoder_init(&id);
   intent_decoder_calibrate(&id, cal_x, cal_label, n);
   float scratch[EF_FEATURES + INTENT_COUNT];
-  intent_decoder_fine_tune(&id, nn, cal_x, cal_label, n, ID_FINE_TUNE_EPOCHS, ID_FINE_TUNE_RATE, scratch);
+  nn_error_t err = intent_decoder_fine_tune(&id, nn, cal_x, cal_label, n, ID_FINE_TUNE_EPOCHS, ID_FINE_TUNE_RATE,
+                                            scratch);
+  if (err != NN_ERROR_NONE) {
+    fprintf(stderr, "Error: Fine-tuning %s failed (nn_error_t %d)\n", model_path, (int)err);
+    exit(1);
+  }
   free(cal_x);
   free(cal_label);
 

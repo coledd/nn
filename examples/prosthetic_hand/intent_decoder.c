@@ -94,12 +94,12 @@ void intent_decoder_standardize(const intent_decoder_t *id, const float *feature
     out[i] = (features[i] - id->cal.mean[i]) * id->cal.inv_std[i];
 }
 
-void intent_decoder_fine_tune(const intent_decoder_t *id, nn_t *nn, const float *features, const int *labels, int n,
-                              int epochs, float rate, float *scratch)
+nn_error_t intent_decoder_fine_tune(const intent_decoder_t *id, nn_t *nn, const float *features, const int *labels,
+                                    int n, int epochs, float rate, float *scratch)
 {
   float *input = scratch, *target = scratch + EF_FEATURES;
-  nn_set_optimizer(nn, NN_OPTIMIZER_ADAM, 0.9f, 0.999f, 1e-8f);
-  for (int e = 0; e < epochs; e++) {
+  nn_error_t err = nn_set_optimizer(nn, NN_OPTIMIZER_ADAM, 0.9f, 0.999f, 1e-8f);
+  for (int e = 0; e < epochs && err == NN_ERROR_NONE; e++) {
     // A fresh random order each pass, without an index array: stepping
     // through 0..n-1 by a random stride coprime with n visits every
     // vector exactly once.
@@ -120,12 +120,18 @@ void intent_decoder_fine_tune(const intent_decoder_t *id, nn_t *nn, const float 
       intent_decoder_standardize(id, features + (size_t)r * EF_FEATURES, input);
       memset(target, 0, INTENT_COUNT * sizeof(float));
       target[labels[r]] = 1.0f;
-      nn_train(nn, input, target, rate);
+      err = nn_train_checked(nn, input, target, rate, NULL);
+      if (err != NN_ERROR_NONE)
+        break;
     }
   }
   // Back to plain SGD, which frees Adam's two moment buffers (twice the
-  // model's size) for the rest of the session.
+  // model's size) for the rest of the session. Needed after a failure too:
+  // if Adam's buffers didn't all fit, nn_set_optimizer() leaves Adam
+  // selected with some of them missing, and training would write through
+  // the missing ones. Switching to SGD can't fail on a writable model.
   nn_set_optimizer(nn, NN_OPTIMIZER_SGD, 0.0f, 0.0f, 0.0f);
+  return err;
 }
 
 bool intent_decoder_add_sample(intent_decoder_t *id, nn_t *nn, const float *sample, id_report_t *report)

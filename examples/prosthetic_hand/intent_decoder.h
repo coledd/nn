@@ -120,8 +120,15 @@ void intent_decoder_calibrate(intent_decoder_t *id, const float *features, const
 // needs two more floats per weight while it runs (freed again on return,
 // by switching the model back to SGD). `scratch` is
 // EF_FEATURES + INTENT_COUNT floats of working space.
-void intent_decoder_fine_tune(const intent_decoder_t *id, nn_t *nn, const float *features, const int *labels, int n,
-                              int epochs, float rate, float *scratch);
+//
+// Returns NN_ERROR_NONE, or why it couldn't train: NN_ERROR_OUT_OF_MEMORY
+// (Adam's buffers, or ones nn_train_checked() allocates on its first
+// call, didn't fit) or NN_ERROR_READ_ONLY_MODEL. Every one of these comes
+// before the first weight update, so on failure the model still holds the
+// shared model's weights. Don't treat the hand as calibrated then: report
+// it, and run the shared model, or retry with more memory free.
+nn_error_t intent_decoder_fine_tune(const intent_decoder_t *id, nn_t *nn, const float *features, const int *labels,
+                                    int n, int epochs, float rate, float *scratch);
 
 // Adds `decision` to the vote and returns the winner: the most common
 // intent among the last ID_VOTES decisions, ties going to the most recent.
