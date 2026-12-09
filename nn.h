@@ -180,8 +180,8 @@ typedef struct {
   uint8_t padding;       // Padding (same for all sides)
   uint8_t dilation;      // Dilation (same for both dimensions)
   // Not used yet: every layer's weights are Xavier-initialized and its
-  // biases zeroed, whatever these say. Kept because binary model files
-  // store this struct as is. Ascii model files don't store them.
+  // biases zeroed, whatever these say. Kept because binary and inplace
+  // model files store them. Ascii model files don't.
   nn_init_t weight_init;
   nn_init_t bias_init;
   uint16_t out_h;        // Cached output height, computed once by nn_add_layer -- do not set this yourself

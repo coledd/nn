@@ -48,6 +48,13 @@
 //    drop a partial mini-batch; and leave a model that saves, loads, and
 //    trains. nn_prune_lightest_neuron() must remove the neuron with the
 //    smallest nn_get_total_neuron_weight(), until none can be removed.
+// 9. CNN and POOL configs in files. The binary and inplace formats store
+//    them field by field, so the bytes in a cnn_t's or pool_t's gaps never
+//    reach the file, and a build with one-byte enums (-fshort-enums, the
+//    default for arm-none-eabi-gcc) writes the same files as one with
+//    four-byte enums. Built that way, this program is test_models_short;
+//    with --write DIR, it saves every test model there instead, and
+//    `make test` compares the two builds' files.
 
 #include <float.h>
 #include <math.h>
@@ -228,10 +235,9 @@ static void check_old_ascii(const char *name, const char *path, const preds_t *r
 }
 
 // The ascii format doesn't hold every field of a CNN layer's config
-// (weight_init, bias_init), and nn_save_model_binary() writes the struct
-// byte for byte, so whatever the file doesn't supply -- those fields and
-// the struct's padding -- must come back zero rather than as whatever was
-// on the stack.
+// (weight_init, bias_init), so whatever the file doesn't supply -- those
+// fields and the struct's padding -- must come back zero rather than as
+// whatever was on the stack.
 static void check_ascii_config(const char *name, const char *path)
 {
   nn_t *m = nn_load_model_ascii(path);
@@ -1096,6 +1102,95 @@ static void check_remove_neuron(void)
   }
 }
 
+// A model with a CNN and a POOL layer, from configs whose every byte,
+// padding included, starts as `fill`.
+static nn_t *config_model(unsigned char fill)
+{
+  srand(1);
+  nn_t *nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 36, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  cnn_t cnn;
+  memset(&cnn, fill, sizeof(cnn));
+  cnn.in_h = 6, cnn.in_w = 6, cnn.in_channels = 1, cnn.out_channels = 2, cnn.kernel_size = 3, cnn.stride = 1;
+  cnn.padding = 1, cnn.dilation = 1, cnn.weight_init = NN_INIT_HE, cnn.bias_init = NN_INIT_ZEROS;
+  cnn.out_h = 0, cnn.out_w = 0;
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_RELU, &cnn);
+  pool_t pool;
+  memset(&pool, fill, sizeof(pool));
+  pool.in_h = 6, pool.in_w = 6, pool.channels = 2, pool.pool_size = 2, pool.stride = 2;
+  pool.pooling_type = POOLING_TYPE_AVG, pool.out_h = 0, pool.out_w = 0;
+  add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &pool);
+  add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  return nn;
+}
+
+static void check_config_bytes(void)
+{
+#ifdef TEST_SHORT_ENUMS
+  // Otherwise this build tests nothing test_models doesn't.
+  CHECK(sizeof(nn_init_t) == 1 && sizeof(cnn_t) == 16 && sizeof(pool_t) == 12,
+        "short enums: enums are %zu bytes, cnn_t %zu, pool_t %zu", sizeof(nn_init_t), sizeof(cnn_t), sizeof(pool_t));
+#endif
+  char path[2][2][600];
+  for (int f = 0; f < 2; f++) {
+    nn_t *nn = config_model(f ? 0xff : 0x00);
+    snprintf(path[f][0], sizeof(path[f][0]), "%s", test_path(f ? "cfg_ff.bin" : "cfg_00.bin"));
+    snprintf(path[f][1], sizeof(path[f][1]), "%s", test_path(f ? "cfg_ff.inplace" : "cfg_00.inplace"));
+    CHECK(nn_save_model_binary(nn, path[f][0]) == NN_ERROR_NONE && nn_save_model_inplace(nn, path[f][1]) == NN_ERROR_NONE,
+          "config bytes: saving failed");
+    nn_free(nn);
+  }
+  CHECK(test_same_file(path[0][0], path[1][0]), "config bytes: a cnn_t's or pool_t's padding reached a binary file");
+  CHECK(test_same_file(path[0][1], path[1][1]), "config bytes: a cnn_t's or pool_t's padding reached an inplace file");
+  // Every field comes back.
+  nn_t *loaded[2] = {nn_load_model_binary(path[0][0]), NULL};
+  size_t size;
+  unsigned char *buf = test_read_file(path[0][1], &size);
+  loaded[1] = buf ? nn_load_model_inplace_copy(buf, size) : NULL;
+  free(buf);
+  for (int i = 0; i < 2; i++) {
+    nn_t *m = loaded[i];
+    CHECK(m != NULL, "config bytes: %s load failed", i ? "inplace" : "binary");
+    if (!m)
+      continue;
+    const cnn_t *c = m->config[1];
+    const pool_t *p = m->config[2];
+    CHECK(c->in_h == 6 && c->in_w == 6 && c->in_channels == 1 && c->out_channels == 2 && c->kernel_size == 3 &&
+              c->stride == 1 && c->padding == 1 && c->dilation == 1 && c->weight_init == NN_INIT_HE &&
+              c->bias_init == NN_INIT_ZEROS && c->out_h == 6 && c->out_w == 6,
+          "config bytes: %s load changed the cnn_t", i ? "inplace" : "binary");
+    CHECK(p->in_h == 6 && p->in_w == 6 && p->channels == 2 && p->pool_size == 2 && p->stride == 2 &&
+              p->pooling_type == POOLING_TYPE_AVG && p->out_h == 3 && p->out_w == 3,
+          "config bytes: %s load changed the pool_t", i ? "inplace" : "binary");
+    nn_free(m);
+  }
+}
+
+// --write DIR: every test model, float and quantized, in binary and
+// inplace format, for `make test` to compare across builds.
+static int write_models(const char *dir)
+{
+  int failed = 0;
+  for (int mi = 0; mi < NUM_MODELS + 1; mi++) {
+    for (int quant = 0; quant <= 1; quant++) {
+      srand(1);
+      nn_t *nn = mi < NUM_MODELS ? models[mi].build() : config_model(0);
+      const char *name = mi < NUM_MODELS ? models[mi].name : "config";
+      if (quant && nn_quantize(nn) != NN_ERROR_NONE)
+        failed = 1;
+      char bin[600], inp[600];
+      snprintf(bin, sizeof(bin), "%s/%s%s.bin", dir, name, quant ? "_q" : "");
+      snprintf(inp, sizeof(inp), "%s/%s%s.inplace", dir, name, quant ? "_q" : "");
+      if (nn_save_model_binary(nn, bin) != NN_ERROR_NONE || nn_save_model_inplace(nn, inp) != NN_ERROR_NONE)
+        failed = 1;
+      nn_free(nn);
+    }
+  }
+  if (failed)
+    fprintf(stderr, "could not write the models to %s\n", dir);
+  return failed;
+}
+
 static void check_optimizer_args(void)
 {
   // Arguments nn_set_optimizer() must refuse: each would make training
@@ -1181,6 +1276,8 @@ static void check_optimizer_args(void)
 
 int main(int argc, char *argv[])
 {
+  if (argc == 3 && strcmp(argv[1], "--write") == 0)
+    return write_models(argv[2]);
   test_make_dir();
   for (int mi = 0; mi < NUM_MODELS; mi++) {
     for (int quant = 0; quant <= 1; quant++) {
@@ -1204,6 +1301,7 @@ int main(int argc, char *argv[])
   check_save_format();
   check_save_replace();
   check_remove_neuron();
+  check_config_bytes();
   test_remove_dir();
   (void)argc;
   return test_finish(argv[0]);

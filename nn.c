@@ -3494,6 +3494,93 @@ static bool nn_reader_obtain(nn_reader_t *r, void **out, size_t n, bool copy)
   return true;
 }
 
+// How the binary and inplace formats store a cnn_t or a pool_t: field by
+// field, at fixed offsets, with the enums as uint32_t and every gap zeroed,
+// rather than as the struct itself. The struct's layout depends on the
+// compiler: arm-none-eabi-gcc defaults to -fshort-enums, which makes each
+// enum one byte, and cnn_t 16 bytes rather than x86's 24 -- so a file that
+// stored the struct raw could only be read by a build with the same enum
+// size, and its gaps held whatever the caller's stack did. These offsets
+// are x86's layout, so files written there before still load everywhere.
+// Both sizes are multiples of 4, as the inplace format needs.
+#define NN_CNN_FILE_SIZE 24
+#define NN_POOL_FILE_SIZE 16
+
+static void nn_put_u16(uint8_t *at, uint16_t v) { memcpy(at, &v, sizeof(v)); }
+static void nn_put_u32(uint8_t *at, uint32_t v) { memcpy(at, &v, sizeof(v)); }
+static uint16_t nn_get_u16(const uint8_t *at) { uint16_t v; memcpy(&v, at, sizeof(v)); return v; }
+static uint32_t nn_get_u32(const uint8_t *at) { uint32_t v; memcpy(&v, at, sizeof(v)); return v; }
+
+static void nn_cnn_to_file(const cnn_t *c, uint8_t out[NN_CNN_FILE_SIZE])
+{
+  memset(out, 0, NN_CNN_FILE_SIZE);
+  nn_put_u16(out + 0, c->in_h);
+  nn_put_u16(out + 2, c->in_w);
+  out[4] = c->in_channels;
+  out[5] = c->out_channels;
+  out[6] = c->kernel_size;
+  out[7] = c->stride;
+  out[8] = c->padding;
+  out[9] = c->dilation;
+  nn_put_u32(out + 12, (uint32_t)c->weight_init);
+  nn_put_u32(out + 16, (uint32_t)c->bias_init);
+  nn_put_u16(out + 20, c->out_h);
+  nn_put_u16(out + 22, c->out_w);
+}
+
+// False for an enum value no build can hold: with one-byte enums, 258
+// would otherwise become a valid 2.
+static bool nn_cnn_from_file(const uint8_t in[NN_CNN_FILE_SIZE], cnn_t *c)
+{
+  const uint32_t weight_init = nn_get_u32(in + 12), bias_init = nn_get_u32(in + 16);
+  if (weight_init > UINT8_MAX || bias_init > UINT8_MAX)
+    return false;
+  memset(c, 0, sizeof(*c));
+  c->in_h = nn_get_u16(in + 0);
+  c->in_w = nn_get_u16(in + 2);
+  c->in_channels = in[4];
+  c->out_channels = in[5];
+  c->kernel_size = in[6];
+  c->stride = in[7];
+  c->padding = in[8];
+  c->dilation = in[9];
+  c->weight_init = (nn_init_t)weight_init;
+  c->bias_init = (nn_init_t)bias_init;
+  c->out_h = nn_get_u16(in + 20);
+  c->out_w = nn_get_u16(in + 22);
+  return true;
+}
+
+static void nn_pool_to_file(const pool_t *p, uint8_t out[NN_POOL_FILE_SIZE])
+{
+  memset(out, 0, NN_POOL_FILE_SIZE);
+  nn_put_u16(out + 0, p->in_h);
+  nn_put_u16(out + 2, p->in_w);
+  out[4] = p->channels;
+  out[5] = p->pool_size;
+  out[6] = p->stride;
+  nn_put_u32(out + 8, (uint32_t)p->pooling_type);
+  nn_put_u16(out + 12, p->out_h);
+  nn_put_u16(out + 14, p->out_w);
+}
+
+static bool nn_pool_from_file(const uint8_t in[NN_POOL_FILE_SIZE], pool_t *p)
+{
+  const uint32_t pooling_type = nn_get_u32(in + 8);
+  if (pooling_type > UINT8_MAX)
+    return false;
+  memset(p, 0, sizeof(*p));
+  p->in_h = nn_get_u16(in + 0);
+  p->in_w = nn_get_u16(in + 2);
+  p->channels = in[4];
+  p->pool_size = in[5];
+  p->stride = in[6];
+  p->pooling_type = (pooling_type_t)pooling_type;
+  p->out_h = nn_get_u16(in + 12);
+  p->out_w = nn_get_u16(in + 14);
+  return true;
+}
+
 // Parses the binary model format described at the top of nn_save_model_binary()
 // from `r`. Common to both nn_load_model_binary() and nn_load_model_memory().
 static nn_t *nn_load_model_binary_impl(nn_reader_t *r)
@@ -3547,12 +3634,13 @@ static nn_t *nn_load_model_binary_impl(nn_reader_t *r)
     pool_t ptmp;
     dropout_t dtmp;
     void *cptr = NULL;
+    uint8_t stored[NN_CNN_FILE_SIZE];
     if (layer_type == LAYER_TYPE_CNN) {
-      if (!nn_reader_read(r, &ctmp, sizeof(ctmp)))
+      if (!nn_reader_read(r, stored, NN_CNN_FILE_SIZE) || !nn_cnn_from_file(stored, &ctmp))
         goto fail;
       cptr = &ctmp; w = 0;
     } else if (layer_type == LAYER_TYPE_POOL) {
-      if (!nn_reader_read(r, &ptmp, sizeof(ptmp)))
+      if (!nn_reader_read(r, stored, NN_POOL_FILE_SIZE) || !nn_pool_from_file(stored, &ptmp))
         goto fail;
       cptr = &ptmp; w = 0;
     } else if (layer_type == LAYER_TYPE_DROPOUT) {
@@ -3777,8 +3865,8 @@ static nn_error_t nn_close_written_file(FILE *file)
 //     uint32_t layer_type
 //     uint32_t width
 //     uint32_t activation
-//     cnn_t config            (only if layer_type == LAYER_TYPE_CNN)
-//     pool_t config           (only if layer_type == LAYER_TYPE_POOL)
+//     cnn_t config, 24 bytes  (only if layer_type == LAYER_TYPE_CNN; see nn_cnn_to_file())
+//     pool_t config, 16 bytes (only if layer_type == LAYER_TYPE_POOL; see nn_pool_to_file())
 //     dropout_t config        (only if layer_type == LAYER_TYPE_DROPOUT)
 //   -- per layer L in [1, depth), skipped entirely for LAYER_TYPE_POOL and
 //      LAYER_TYPE_DROPOUT (neither has weights/bias): --
@@ -3817,11 +3905,14 @@ nn_error_t nn_save_model_inplace(nn_t *nn, const char *path)
         !nn_write_padded(file, &width, sizeof(width)) ||
         !nn_write_padded(file, &activation, sizeof(activation)))
       goto fail;
+    uint8_t stored[NN_CNN_FILE_SIZE];
     if (layer_type == LAYER_TYPE_CNN) {
-      if (!nn_write_padded(file, nn->config[i], sizeof(cnn_t)))
+      nn_cnn_to_file(nn->config[i], stored);
+      if (!nn_write_padded(file, stored, NN_CNN_FILE_SIZE))
         goto fail;
     } else if (layer_type == LAYER_TYPE_POOL) {
-      if (!nn_write_padded(file, nn->config[i], sizeof(pool_t)))
+      nn_pool_to_file(nn->config[i], stored);
+      if (!nn_write_padded(file, stored, NN_POOL_FILE_SIZE))
         goto fail;
     } else if (layer_type == LAYER_TYPE_DROPOUT) {
       if (!nn_write_padded(file, nn->config[i], sizeof(dropout_t)))
@@ -4016,16 +4107,17 @@ static nn_t *nn_load_model_inplace_impl(const uint8_t *data, size_t size, bool c
     nn->layer_type[i] = (uint8_t)layer_type;
     nn->width[i] = width;
     nn->activation[i] = (uint8_t)activation;
+    uint8_t stored[NN_CNN_FILE_SIZE];
     if (layer_type == LAYER_TYPE_CNN) {
       cnn_t *c = (cnn_t *)malloc(sizeof(cnn_t));
-      if (!c || !nn_reader_read_padded(&r, c, sizeof(cnn_t))) {
+      if (!c || !nn_reader_read_padded(&r, stored, NN_CNN_FILE_SIZE) || !nn_cnn_from_file(stored, c)) {
         free(c);
         goto fail;
       }
       nn->config[i] = c;
     } else if (layer_type == LAYER_TYPE_POOL) {
       pool_t *p = (pool_t *)malloc(sizeof(pool_t));
-      if (!p || !nn_reader_read_padded(&r, p, sizeof(pool_t))) {
+      if (!p || !nn_reader_read_padded(&r, stored, NN_POOL_FILE_SIZE) || !nn_pool_from_file(stored, p)) {
         free(p);
         goto fail;
       }
@@ -4469,10 +4561,14 @@ nn_error_t nn_save_model_binary(nn_t *nn, const char *path)
     if (layer_type == LAYER_TYPE_CNN) {
       cnn_t *c = nn->config[i];
       // Struct is POD -> dump
-      fwrite(c, sizeof(cnn_t), 1, file);
+      uint8_t stored[NN_CNN_FILE_SIZE];
+      nn_cnn_to_file(c, stored);
+      fwrite(stored, NN_CNN_FILE_SIZE, 1, file);
     } else if (layer_type == LAYER_TYPE_POOL) {
       pool_t *p = nn->config[i];
-      fwrite(p, sizeof(pool_t), 1, file);
+      uint8_t stored[NN_POOL_FILE_SIZE];
+      nn_pool_to_file(p, stored);
+      fwrite(stored, NN_POOL_FILE_SIZE, 1, file);
     } else if (layer_type == LAYER_TYPE_DROPOUT) {
       dropout_t *d = nn->config[i];
       fwrite(d, sizeof(dropout_t), 1, file);

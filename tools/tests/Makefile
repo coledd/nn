@@ -9,7 +9,14 @@ include ../../common.mk
 TEST_CFLAGS = -Wall -Wextra -O2 -g -march=native -flto -I../..
 TEST_LDFLAGS = -lm -lmvec
 
-PROGRAMS = test_models test_alloc test_data test_mnist prepare_mnist
+PROGRAMS = test_models test_models_short test_alloc test_data test_mnist prepare_mnist
+
+# test_models again, with nn.c and the test built with -fshort-enums, the
+# default for arm-none-eabi-gcc: every enum is one byte, so cnn_t and pool_t
+# are smaller than x86's. `make test` also has both builds write the same
+# models (--write) and checks the files are byte for byte the same, so a
+# model saved on the desktop loads on the device and back.
+SHORT_ENUM_FLAGS = -fshort-enums -DTEST_SHORT_ENUMS
 
 # With clang installed, test_models runs a second time against an nn.o
 # built by clang: under -Ofast, clang deletes NaN and infinity tests that
@@ -77,6 +84,17 @@ test: $(PROGRAMS)
 	./test_models 2> test_models.log || status=1; \
 	if [ -x test_models_clang ]; then ./test_models_clang 2> test_models_clang.log || status=1; \
 	else echo "test_models_clang: skipped (clang not installed)"; fi; \
+	./test_models_short 2> test_models_short.log || status=1; \
+	rm -rf enum_files; mkdir -p enum_files/default enum_files/short; \
+	if ./test_models --write enum_files/default 2>> test_models.log && \
+	   ./test_models_short --write enum_files/short 2>> test_models_short.log; then \
+		n=0; bad=0; \
+		for f in enum_files/default/*; do n=$$((n+1)); \
+			cmp -s "$$f" "enum_files/short/$${f##*/}" || { echo "model files: $${f##*/} differs between enum sizes"; bad=$$((bad+1)); }; done; \
+		echo "model files: $$n compared across enum sizes, $$bad differ"; \
+		[ $$bad -eq 0 ] || status=1; \
+	else echo "model files: couldn't write them"; status=1; fi; \
+	rm -rf enum_files; \
 	./test_alloc 2> test_alloc.log || status=1; \
 	./test_data 2> test_data.log || status=1; \
 	./test_mnist ./prepare_mnist 2> test_mnist.log || status=1; \
@@ -118,5 +136,12 @@ nn_clang.o: ../../nn.c ../../nn.h
 test_models_clang: test_models.c test.h nn_clang.o
 	$(CLANG) -Wall -Wextra -O2 -g -march=native -I../.. test_models.c nn_clang.o $(TEST_LDFLAGS) -o $@
 
+nn_short.o: ../../nn.c ../../nn.h
+	$(CC) $(filter-out -flto,$(CFLAGS)) -fshort-enums -c $< -o $@
+
+test_models_short: test_models.c test.h nn_short.o
+	$(CC) $(filter-out -flto,$(TEST_CFLAGS)) $(SHORT_ENUM_FLAGS) test_models.c nn_short.o $(TEST_LDFLAGS) -o $@
+
 clean:
-	$(RM) $(PROGRAMS) test_models_clang nn.o nn_clang.o nn_nolto.o data_prep.o *.log
+	$(RM) $(PROGRAMS) test_models_clang nn.o nn_clang.o nn_nolto.o nn_short.o data_prep.o *.log
+	$(RM) -r enum_files
