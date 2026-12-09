@@ -89,7 +89,8 @@ static nn_t *fc_model(void)
   return nn;
 }
 
-// CNN (with padding, then with dilation) and MAX and AVG POOL.
+// CNN (with padding, then without) and MAX and AVG POOL. (Dilation isn't
+// implemented: nn_add_layer() takes only 1.)
 static nn_t *cnn_model(void)
 {
   nn_t *nn = nn_init();

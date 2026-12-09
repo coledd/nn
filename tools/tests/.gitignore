@@ -3,6 +3,7 @@ test_models_clang
 test_models_short
 enum_files/
 test_alloc
+test_grad
 test_data
 test_mnist
 prepare_mnist

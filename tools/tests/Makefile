@@ -9,7 +9,7 @@ include ../../common.mk
 TEST_CFLAGS = -Wall -Wextra -O2 -g -march=native -flto -I../..
 TEST_LDFLAGS = -lm -lmvec
 
-PROGRAMS = test_models test_models_short test_alloc test_data test_mnist prepare_mnist
+PROGRAMS = test_models test_models_short test_alloc test_grad test_data test_mnist prepare_mnist
 
 # test_models again, with nn.c and the test built with -fshort-enums, the
 # default for arm-none-eabi-gcc: every enum is one byte, so cnn_t and pool_t
@@ -96,6 +96,7 @@ test: $(PROGRAMS)
 	else echo "model files: couldn't write them"; status=1; fi; \
 	rm -rf enum_files; \
 	./test_alloc 2> test_alloc.log || status=1; \
+	./test_grad 2> test_grad.log || status=1; \
 	./test_data 2> test_data.log || status=1; \
 	./test_mnist ./prepare_mnist 2> test_mnist.log || status=1; \
 	if [ $$status -eq 0 ]; then echo "All tests passed."; else echo "Some tests FAILED."; fi; \
@@ -118,6 +119,11 @@ nn_nolto.o: ../../nn.c ../../nn.h
 
 test_alloc: test_alloc.c test.h nn_nolto.o
 	$(CC) $(filter-out -flto,$(TEST_CFLAGS)) test_alloc.c nn_nolto.o $(TEST_LDFLAGS) -Wl,--wrap=calloc -o $@
+
+# Against nn.o as it ships (-Ofast), since that's the arithmetic whose
+# gradients it checks.
+test_grad: test_grad.c test.h nn.o
+	$(CC) $(TEST_CFLAGS) test_grad.c nn.o $(TEST_LDFLAGS) -o $@
 
 test_data: test_data.c test.h data_prep.o
 	$(CC) $(TEST_CFLAGS) test_data.c data_prep.o $(TEST_LDFLAGS) -o $@

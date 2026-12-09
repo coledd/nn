@@ -153,7 +153,12 @@ static float nn_nan(void)
   return v.f;
 }
 
-// Sigmoid activation function using a lookup table
+// Sigmoid activation function using a lookup table: the sigmoid at every
+// integer from -11 to 11, interpolated linearly in between, and constant
+// beyond. Its derivative is the slope of the segment `a` falls on -- the
+// derivative of the function computed, not of the true sigmoid, so
+// training follows the gradient of what the model actually predicts (as
+// activation_function_tanh_fast() does for its own approximation).
 static float activation_function_sigmoid_fast(float a, bool derivative)
 {
   // Sigmoid outputs
@@ -162,21 +167,21 @@ static float activation_function_sigmoid_fast(float a, bool derivative)
                      0.268941f, 0.500000f, 0.731059f, 0.880797f, 0.952574f,
                      0.982014f, 0.993307f, 0.997527f, 0.999089f, 0.999665f,
                      0.999877f, 0.999955f, 1.0f};
-  // Derivative of the sigmoid
-  const float ds[] = {0.0f,      0.000045f, 0.000123f, 0.000335f, 0.000910f,
-                      0.002467f, 0.006648f, 0.017663f, 0.045177f, 0.104994f,
-                      0.196612f, 0.250000f, 0.196612f, 0.104994f, 0.045177f,
-                      0.017663f, 0.006648f, 0.002466f, 0.000910f, 0.000335f,
-                      0.000123f, 0.000045f, 0.0f};
   int index;
   float fraction = 0;
+  // Where the output is constant: clamped, or 11 and up (index 21 with no
+  // fraction, below).
+  bool flat = false;
 
   // NaN clamps to -11 too: converting NaN to int below would be undefined
   // behavior. (A NaN here means a NaN weight, bias, or input upstream.)
-  if (nn_isnan(a) || a < -11.0f)
+  if (nn_isnan(a) || a < -11.0f) {
     a = -11.0f;
-  else if (a > 11.0f)
+    flat = true;
+  } else if (a >= 11.0f) {
     a = 11.0f;
+    flat = true;
+  }
   index = (int)floorf(a) + 11;
   if (index < 0) {
     index = 0;
@@ -186,7 +191,7 @@ static float activation_function_sigmoid_fast(float a, bool derivative)
     fraction = a - floorf(a);
   }
   if (derivative) {
-    return ds[index] + (ds[index + 1] - ds[index]) * fraction;
+    return flat ? 0.0f : s[index + 1] - s[index];
   }
   return s[index] + (s[index + 1] - s[index]) * fraction;
 }
