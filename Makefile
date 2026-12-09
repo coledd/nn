@@ -4,9 +4,10 @@ include common.mk
 
 # The embeddable library (nn.[ch]) and the general-purpose model tools that
 # operate on any saved model regardless of which example produced it.
-# Each examples/*/ directory has its own, separate Makefile (see
+# Each example under examples/ has its own, separate Makefile (see
 # examples/*/Makefile) -- run `make` there to build that example; it isn't
-# built by this one.
+# built by this one. (examples/figures/ holds the README's images, not an
+# example, so it has none.)
 all: prune quantize dequantize summary export import libnn.a libnn.so
 
 libnn.a: nn.o
@@ -94,5 +95,5 @@ test:
 
 clean:
 	$(RM) nn.o data_prep.o audio_features.o fft.o wav_reader.o libnn.a libnn.so prune quantize dequantize summary export import tags
-	for d in examples/*/; do $(MAKE) -C "$$d" clean; done
+	for d in examples/*/; do [ -f "$$d/Makefile" ] || continue; $(MAKE) -C "$$d" clean || exit 1; done
 	$(MAKE) -C tools/tests clean
