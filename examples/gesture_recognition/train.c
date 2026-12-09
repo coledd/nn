@@ -145,8 +145,8 @@ int main(int argc, char *argv[]) {
       return 1;
     }
   }
-  // See train.c's identical block for why this baseline matters when
-  // resuming an existing model.
+  // See ../character_recognition/train_cnn.c's identical block for why
+  // this baseline matters when resuming an existing model.
   float best_validation_error = FLT_MAX;
   if (resuming) {
     float total = 0.0f;
@@ -179,7 +179,8 @@ int main(int argc, char *argv[]) {
       best_validation_error = validation_error;
       epochs_since_improvement = 0;
       // Save back in the same format the model was loaded from when
-      // resuming, same rationale as train.c's identical block.
+      // resuming, same rationale as ../character_recognition/train_cnn.c's
+      // identical block.
       // A model that can't be saved ends the run: training on would only
       // report progress that never reaches the file.
       nn_error_t save_err = nn_save_model_format(nn, model_path, resuming ? existing_format : NN_MODEL_FORMAT_UNKNOWN);
