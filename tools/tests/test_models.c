@@ -40,6 +40,14 @@
 //    fills up partway (simulated with RLIMIT_FSIZE), a rename that can't
 //    happen -- leave the file already at the path as it was. Every saver
 //    must report a full disk (/dev/full, where there is one).
+// 8. Removing neurons. nn_remove_neuron() must leave a model that predicts
+//    exactly as the original does with that neuron's outgoing weights set
+//    to 0 (for an output neuron: the other outputs, unchanged), float and
+//    quantized; refuse what it documents refusing without changing the
+//    model; reset the optimizer state of the two layers it reshapes and
+//    drop a partial mini-batch; and leave a model that saves, loads, and
+//    trains. nn_prune_lightest_neuron() must remove the neuron with the
+//    smallest nn_get_total_neuron_weight(), until none can be removed.
 
 #include <float.h>
 #include <math.h>
@@ -806,6 +814,288 @@ static void check_save_replace(void)
   nn_free(nn);
 }
 
+// Only FC layers, so a neuron can be removed from every layer.
+static nn_t *prune_model(void)
+{
+  nn_t *nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 4, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  add(nn, LAYER_TYPE_FC, 6, ACTIVATION_FUNCTION_TYPE_RELU, NULL);
+  add(nn, LAYER_TYPE_FC, 5, ACTIVATION_FUNCTION_TYPE_TANH, NULL);
+  add(nn, LAYER_TYPE_OUTPUT, 3, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  return nn;
+}
+
+// The model's binary file, as a malloc()ed buffer: everything it holds.
+static unsigned char *snapshot(nn_t *nn, size_t *size)
+{
+  char path[600];
+  snprintf(path, sizeof(path), "%s", test_path("snapshot.bin"));
+  *size = 0;
+  if (nn_save_model_binary(nn, path) != NN_ERROR_NONE)
+    return NULL;
+  unsigned char *buf = test_read_file(path, size);
+  remove(path);
+  return buf;
+}
+
+// Whether nn's binary file is still `before`.
+static bool unchanged(nn_t *nn, const unsigned char *before, size_t before_size)
+{
+  size_t size;
+  unsigned char *now = snapshot(nn, &size);
+  bool same = now && before && size == before_size && memcmp(now, before, size) == 0;
+  free(now);
+  return same;
+}
+
+// A copy of nn, through its binary file.
+static nn_t *clone_model(nn_t *nn)
+{
+  char path[600];
+  snprintf(path, sizeof(path), "%s", test_path("clone.bin"));
+  nn_t *copy = nn_save_model_binary(nn, path) == NN_ERROR_NONE ? nn_load_model_binary(path) : NULL;
+  remove(path);
+  return copy;
+}
+
+// Sets every weight from neuron k of `layer` into the next layer to 0.
+static void cut_outputs(nn_t *nn, int layer, int k)
+{
+  const int w = (int)nn->width[layer];
+  for (int r = 0; r < (int)nn->width[layer + 1]; r++) {
+    if (nn->quantized)
+      nn->weight_quantized[layer + 1][r * w + k] = 0;
+    else
+      nn->weight[layer + 1][r * w + k] = 0.0f;
+  }
+}
+
+// Whether every one of n floats is 0.
+static bool all_zero(const float *v, size_t n)
+{
+  for (size_t i = 0; i < n; i++)
+    if (v[i] != 0.0f)
+      return false;
+  return v != NULL || n == 0;
+}
+
+static void check_remove_neuron(void)
+{
+  // The exact effect of each removal, from every layer, float and quantized.
+  for (int quant = 0; quant <= 1; quant++) {
+    srand(1);
+    nn_t *probe = prune_model();
+    const int depth = (int)probe->depth;
+    nn_free(probe);
+    for (int layer = 1; layer < depth; layer++) {
+      srand(1);
+      probe = prune_model();
+      const int width = (int)probe->width[layer];
+      nn_free(probe);
+      for (int k = 0; k < width; k++) {
+        srand(1);
+        nn_t *a = prune_model();
+        srand(1);
+        nn_t *b = prune_model();
+        if (quant && (nn_quantize(a) != NN_ERROR_NONE || nn_quantize(b) != NN_ERROR_NONE)) {
+          CHECK(0, "remove: couldn't quantize");
+          nn_free(a);
+          nn_free(b);
+          continue;
+        }
+        const char *kind = quant ? "quantized" : "float";
+        nn_error_t e = nn_remove_neuron(a, layer, k);
+        CHECK(e == NN_ERROR_NONE && (int)a->width[layer] == width - 1, "remove: %s layer %d neuron %d returned %d",
+              kind, layer, k, (int)e);
+        if (e == NN_ERROR_NONE) {
+          const preds_t pa = predict_all(a);
+          float diff = 0.0f;
+          if (layer + 1 < depth) {
+            cut_outputs(b, layer, k);
+            const preds_t pb = predict_all(b);
+            diff = max_diff(&pa, &pb);
+          } else {
+            const preds_t pb = predict_all(b);
+            for (int st = 0; st < STEPS; st++)
+              for (int j = 0; j < width - 1; j++)
+                diff = fmaxf(diff, fabsf(pa.v[st][j] - pb.v[st][j < k ? j : j + 1]));
+          }
+          CHECK(diff < 1e-5f, "remove: %s layer %d neuron %d predicts differently (by %g) from the model without it",
+                kind, layer, k, (double)diff);
+          check_loads("remove: a model with a neuron removed", a);
+        }
+        nn_free(a);
+        nn_free(b);
+      }
+    }
+  }
+
+  // Refusals, each leaving the model as it was.
+  srand(1);
+  nn_t *nn = prune_model();
+  size_t before_size;
+  unsigned char *before = snapshot(nn, &before_size);
+  const struct {
+    int layer, neuron;
+  } bad_args[] = {{0, 0}, {-1, 0}, {4, 0}, {1, -1}, {1, 6}, {3, 3}};
+  for (size_t i = 0; i < sizeof(bad_args) / sizeof(bad_args[0]); i++) {
+    nn_error_t e = nn_remove_neuron(nn, bad_args[i].layer, bad_args[i].neuron);
+    CHECK(e == NN_ERROR_INVALID_ARGUMENT && unchanged(nn, before, before_size),
+          "remove: layer %d neuron %d returned %d, or changed the model", bad_args[i].layer, bad_args[i].neuron, (int)e);
+  }
+  CHECK(nn_remove_neuron(NULL, 1, 0) == NN_ERROR_INVALID_ARGUMENT, "remove: a NULL model wasn't refused");
+  free(before);
+  nn_free(nn);
+
+  // A layer down to its last neuron.
+  nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 4, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  add(nn, LAYER_TYPE_FC, 1, ACTIVATION_FUNCTION_TYPE_RELU, NULL);
+  add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  before = snapshot(nn, &before_size);
+  CHECK(nn_remove_neuron(nn, 1, 0) == NN_ERROR_INVALID_ARGUMENT && unchanged(nn, before, before_size),
+        "remove: a layer's last neuron wasn't refused, or the model changed");
+  free(before);
+  nn_free(nn);
+
+  // Every layer type that can't lose a neuron, or pass the removal on:
+  // CNN, POOL, DROPOUT, RNN, LSTM, and GRU, as the layer or the next one.
+  int blocked_seen = 0;
+  for (int mi = 0; mi < NUM_MODELS; mi++) {
+    srand(1);
+    nn = models[mi].build();
+    for (int layer = 1; layer < (int)nn->depth; layer++) {
+      bool blocked = false;
+      for (int l = layer; l <= layer + 1 && l < (int)nn->depth; l++) {
+        const int t = nn->layer_type[l];
+        blocked = blocked || t == LAYER_TYPE_CNN || t == LAYER_TYPE_POOL || t == LAYER_TYPE_DROPOUT ||
+                  t == LAYER_TYPE_RNN || t == LAYER_TYPE_LSTM || t == LAYER_TYPE_GRU;
+      }
+      if (!blocked)
+        continue;
+      blocked_seen++;
+      before = snapshot(nn, &before_size);
+      nn_error_t e = nn_remove_neuron(nn, layer, 0);
+      CHECK(e == NN_ERROR_UNSUPPORTED_LAYER && unchanged(nn, before, before_size),
+            "remove: %s layer %d (type %d) returned %d, or changed the model", models[mi].name, layer,
+            (int)nn->layer_type[layer], (int)e);
+      CHECK(nn_get_total_neuron_weight(nn, layer, 0) == 0.0f || layer + 1 < (int)nn->depth,
+            "remove: %s layer %d has a total weight", models[mi].name, layer);
+      free(before);
+    }
+    nn_free(nn);
+  }
+  CHECK(blocked_seen >= 8, "remove: only %d blocked layers tried", blocked_seen);
+
+  // A read-only model.
+  srand(1);
+  nn = prune_model();
+  const char *inp = test_path("remove.inplace");
+  size_t size;
+  unsigned char *buf = nn_save_model_inplace(nn, inp) == NN_ERROR_NONE ? test_read_file(inp, &size) : NULL;
+  nn_free(nn);
+  unsigned char *orig = buf ? malloc(size) : NULL;
+  nn_t *ro = orig ? (memcpy(orig, buf, size), nn_load_model_inplace(buf, size)) : NULL;
+  CHECK(ro != NULL, "remove: couldn't load an inplace model");
+  if (ro) {
+    CHECK(nn_remove_neuron(ro, 1, 0) == NN_ERROR_READ_ONLY_MODEL, "remove: a read-only model wasn't refused");
+    CHECK(!nn_prune_lightest_neuron(ro), "prune: a read-only model was pruned");
+    CHECK(memcmp(buf, orig, size) == 0, "remove: a read-only model's buffer changed");
+    nn_free(ro);
+  }
+  free(buf);
+  free(orig);
+
+  // Optimizer state and a partial mini-batch.
+  const nn_optimizer_t opts[2] = {NN_OPTIMIZER_MOMENTUM, NN_OPTIMIZER_ADAM};
+  for (int o = 0; o < 2; o++) {
+    const char *oname = o ? "Adam" : "Momentum";
+    srand(1);
+    nn = prune_model();
+    bool ok = nn_set_optimizer(nn, opts[o], 0.9f, 0.999f, 1e-8f) == NN_ERROR_NONE &&
+              nn_set_batch_size(nn, 4) == NN_ERROR_NONE && train_steps(nn, 0, 6);
+    CHECK(ok && nn->batch_count == 2, "remove, %s: couldn't train to a partial batch", oname);
+    CHECK(nn_remove_neuron(nn, 2, 1) == NN_ERROR_NONE, "remove, %s: removal failed", oname);
+    CHECK(nn->batch_count == 0 && nn->weight_grad_sum == NULL, "remove, %s: the partial batch wasn't dropped", oname);
+    const size_t w2 = (size_t)nn->width[2] * nn->width[1], w3 = (size_t)nn->width[3] * nn->width[2];
+    bool zero = all_zero(nn->weight_moment1[2], w2) && all_zero(nn->bias_moment1[2], nn->width[2]) &&
+                all_zero(nn->weight_moment1[3], w3) && all_zero(nn->bias_moment1[3], nn->width[3]);
+    if (o)
+      zero = zero && all_zero(nn->weight_moment2[2], w2) && all_zero(nn->bias_moment2[2], nn->width[2]) &&
+             all_zero(nn->weight_moment2[3], w3) && all_zero(nn->bias_moment2[3], nn->width[3]);
+    CHECK(zero, "remove, %s: the reshaped layers' optimizer state wasn't reset", oname);
+    CHECK(train_steps(nn, 6, 10) && nn_train_flush(nn, 0.05f) == NN_ERROR_NONE,
+          "remove, %s: training after a removal failed", oname);
+    const preds_t p = predict_all(nn);
+    CHECK(all_finite(&p), "remove, %s: predictions after training aren't finite", oname);
+    nn_free(nn);
+  }
+
+  // nn_prune_lightest_neuron(), float and quantized, until nothing's left
+  // to remove: hidden layers only, never below one neuron.
+  for (int quant = 0; quant <= 1; quant++) {
+    const char *kind = quant ? "quantized" : "float";
+    srand(1);
+    nn = prune_model();
+    if (quant && nn_quantize(nn) != NN_ERROR_NONE) {
+      CHECK(0, "prune: couldn't quantize");
+      nn_free(nn);
+      continue;
+    }
+    int pruned = 0;
+    for (;;) {
+      int want_layer = -1, want_neuron = -1;
+      float lightest = FLT_MAX;
+      for (int layer = 1; layer < (int)nn->depth - 1; layer++) {
+        if (nn->width[layer] <= 1)
+          continue;
+        for (int k = 0; k < (int)nn->width[layer]; k++) {
+          // The total by hand: |incoming| + |outgoing| weights.
+          const int in = (int)nn->width[layer - 1], w = (int)nn->width[layer];
+          float total = 0.0f;
+          for (int i = 0; i < in; i++)
+            total += quant ? fabsf((float)nn->weight_quantized[layer][k * in + i] * nn->weight_scale[layer][k])
+                           : fabsf(nn->weight[layer][k * in + i]);
+          for (int r = 0; r < (int)nn->width[layer + 1]; r++)
+            total += quant ? fabsf((float)nn->weight_quantized[layer + 1][r * w + k] * nn->weight_scale[layer + 1][r])
+                           : fabsf(nn->weight[layer + 1][r * w + k]);
+          const float got = nn_get_total_neuron_weight(nn, layer, k);
+          CHECK(fabsf(got - total) <= 1e-5f * fmaxf(1.0f, total),
+                "prune, %s: nn_get_total_neuron_weight(layer %d, neuron %d) = %g, not %g", kind, layer, k,
+                (double)got, (double)total);
+          if (got < lightest) {
+            lightest = got;
+            want_layer = layer;
+            want_neuron = k;
+          }
+        }
+      }
+      nn_t *expect = clone_model(nn);
+      const bool did = nn_prune_lightest_neuron(nn);
+      if (want_layer < 0) {
+        CHECK(!did, "prune, %s: pruned with nothing left to remove", kind);
+        nn_free(expect);
+        break;
+      }
+      CHECK(did && expect && nn_remove_neuron(expect, want_layer, want_neuron) == NN_ERROR_NONE,
+            "prune, %s: pruning %d failed", kind, pruned + 1);
+      size_t esize;
+      unsigned char *ebuf = expect ? snapshot(expect, &esize) : NULL;
+      CHECK(did && unchanged(nn, ebuf, esize), "prune, %s: pruning %d didn't remove layer %d neuron %d", kind,
+            pruned + 1, want_layer, want_neuron);
+      free(ebuf);
+      nn_free(expect);
+      if (!did)
+        break;
+      pruned++;
+    }
+    CHECK(pruned == 9 && nn->width[1] == 1 && nn->width[2] == 1 && nn->width[3] == 3,
+          "prune, %s: pruned %d neurons, leaving widths %u, %u, %u", kind, pruned, (unsigned)nn->width[1],
+          (unsigned)nn->width[2], (unsigned)nn->width[3]);
+    nn_free(nn);
+  }
+}
+
 static void check_optimizer_args(void)
 {
   // Arguments nn_set_optimizer() must refuse: each would make training
@@ -913,6 +1203,7 @@ int main(int argc, char *argv[])
   check_optimizer_args();
   check_save_format();
   check_save_replace();
+  check_remove_neuron();
   test_remove_dir();
   (void)argc;
   return test_finish(argv[0]);

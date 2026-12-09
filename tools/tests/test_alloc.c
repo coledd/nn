@@ -14,6 +14,12 @@
 // buffers left, and the model must then train exactly as a model that
 // never left SGD does. Once memory is back, the same call must succeed.
 //
+// Running out of memory in nn_remove_neuron(), too: with Momentum or Adam,
+// it allocates fresh optimizer buffers for the layers it reshapes, before
+// changing anything. Each of those allocations is made to fail in turn;
+// it must return NN_ERROR_OUT_OF_MEMORY with the model exactly as it was
+// (weights, biases, widths, and optimizer buffers), and succeed on retry.
+//
 // calloc() is replaced with -Wl,--wrap=calloc, which needs nn.c compiled
 // without -flto (see the Makefile).
 
@@ -123,6 +129,108 @@ static bool no_optimizer_buffers(const nn_t *nn)
   return true;
 }
 
+// An FC model's layers, as copies: widths, weights, biases, and which
+// optimizer buffers it has.
+typedef struct {
+  uint32_t width[4];
+  float *weight[4], *bias[4], *moments[4][4];
+} fc_state_t;
+
+static nn_t *all_fc_model(void)
+{
+  srand(1);
+  nn_t *nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 4, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  add(nn, LAYER_TYPE_FC, 6, ACTIVATION_FUNCTION_TYPE_RELU, NULL);
+  add(nn, LAYER_TYPE_FC, 5, ACTIVATION_FUNCTION_TYPE_TANH, NULL);
+  add(nn, LAYER_TYPE_OUTPUT, 3, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  return nn;
+}
+
+static fc_state_t fc_state(const nn_t *nn)
+{
+  fc_state_t st;
+  memset(&st, 0, sizeof(st));
+  for (int l = 0; l < 4; l++) {
+    st.width[l] = nn->width[l];
+    if (l == 0)
+      continue;
+    size_t nw = (size_t)nn->width[l] * nn->width[l - 1];
+    st.weight[l] = malloc(nw * sizeof(float));
+    st.bias[l] = malloc(nn->width[l] * sizeof(float));
+    memcpy(st.weight[l], nn->weight[l], nw * sizeof(float));
+    memcpy(st.bias[l], nn->bias[l], nn->width[l] * sizeof(float));
+    st.moments[l][0] = nn->weight_moment1[l];
+    st.moments[l][1] = nn->weight_moment2[l];
+    st.moments[l][2] = nn->bias_moment1[l];
+    st.moments[l][3] = nn->bias_moment2[l];
+  }
+  return st;
+}
+
+static bool same_state(const fc_state_t *a, const fc_state_t *b)
+{
+  for (int l = 0; l < 4; l++) {
+    if (a->width[l] != b->width[l])
+      return false;
+    if (l == 0)
+      continue;
+    if (memcmp(a->weight[l], b->weight[l], (size_t)a->width[l] * a->width[l - 1] * sizeof(float)) != 0 ||
+        memcmp(a->bias[l], b->bias[l], a->width[l] * sizeof(float)) != 0 ||
+        memcmp(a->moments[l], b->moments[l], sizeof(a->moments[l])) != 0)
+      return false;
+  }
+  return true;
+}
+
+static void free_state(fc_state_t *st)
+{
+  for (int l = 1; l < 4; l++) {
+    free(st->weight[l]);
+    free(st->bias[l]);
+  }
+}
+
+static void check_remove_neuron(void)
+{
+  const int layers[2] = {2, 3}; // a hidden layer (two layers reshaped), the output layer (one)
+  for (int o = 0; o < (int)(sizeof(optimizers) / sizeof(optimizers[0])); o++) {
+    for (int li = 0; li < 2; li++) {
+      const char *oname = optimizers[o].name;
+      const int layer = layers[li];
+      nn_t *nn = all_fc_model();
+      CHECK(nn_set_optimizer(nn, optimizers[o].optimizer, 0.9f, 0.999f, 1e-8f) == NN_ERROR_NONE,
+            "remove, %s: nn_set_optimizer() failed", oname);
+      calloc_calls = 0;
+      calloc_fail_at = -1;
+      CHECK(nn_remove_neuron(nn, layer, 1) == NN_ERROR_NONE, "remove, %s, layer %d: failed with memory to spare",
+            oname, layer);
+      calloc_fail_at = 0;
+      const int total = calloc_calls;
+      nn_free(nn);
+      CHECK(total > 0, "remove, %s, layer %d: allocated nothing", oname, layer);
+      for (int k = 1; k <= total; k++) {
+        nn = all_fc_model();
+        nn_set_optimizer(nn, optimizers[o].optimizer, 0.9f, 0.999f, 1e-8f);
+        fc_state_t before = fc_state(nn);
+        calloc_calls = 0;
+        calloc_fail_at = k;
+        nn_error_t e = nn_remove_neuron(nn, layer, 1);
+        calloc_fail_at = 0;
+        fc_state_t after = fc_state(nn);
+        CHECK(e == NN_ERROR_OUT_OF_MEMORY && same_state(&before, &after),
+              "remove, %s, layer %d, calloc %d of %d failing: returned %d%s", oname, layer, k, total, (int)e,
+              same_state(&before, &after) ? "" : ", and changed the model");
+        CHECK(nn_remove_neuron(nn, layer, 1) == NN_ERROR_NONE && nn->width[layer] == before.width[layer] - 1,
+              "remove, %s, layer %d, calloc %d of %d failing: retry failed", oname, layer, k, total);
+        free_state(&before);
+        free_state(&after);
+        nn_free(nn);
+      }
+    }
+  }
+}
+
 int main(int argc, char *argv[])
 {
   (void)argc;
@@ -168,5 +276,6 @@ int main(int argc, char *argv[])
       }
     }
   }
+  check_remove_neuron();
   return test_finish(argv[0]);
 }
