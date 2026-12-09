@@ -55,6 +55,13 @@
 //    four-byte enums. Built that way, this program is test_models_short;
 //    with --write DIR, it saves every test model there instead, and
 //    `make test` compares the two builds' files.
+// 10. Quantized inference. Each layer type's int8 kernel must compute what
+//    its weights say: a quantized model must predict as a float copy whose
+//    weights are its int8 values times their scales does, to float
+//    rounding, and nn_dequantize() must give exactly that copy. Each scale
+//    must be its row's (or for biases, its layer's) largest magnitude over
+//    127, every value within half a step of the original, and the
+//    quantized model must still predict close to the float one.
 
 #include <float.h>
 #include <math.h>
@@ -1275,6 +1282,142 @@ static void check_optimizer_args(void)
   }
 }
 
+// Layer L's weight rows, their length, and its bias count, as nn.c's
+// nn_layer_shape() has them: a row per neuron (FC), per output and input
+// channel (CNN), or per gate and unit (RNN, LSTM, GRU), each with its own
+// scale; one scale for all of a layer's biases.
+static bool param_shape(const nn_t *nn, int L, int *rows, int *row_len, int *bias_count)
+{
+  const int w = (int)nn->width[L], prev = (int)nn->width[L - 1];
+  switch (nn->layer_type[L]) {
+    case LAYER_TYPE_POOL:
+    case LAYER_TYPE_DROPOUT:
+      return false;
+    case LAYER_TYPE_CNN: {
+      const cnn_t *c = nn->config[L];
+      *rows = c->out_channels * c->in_channels;
+      *row_len = c->kernel_size * c->kernel_size;
+      *bias_count = c->out_channels;
+      return true;
+    }
+    case LAYER_TYPE_RNN:
+    case LAYER_TYPE_LSTM:
+    case LAYER_TYPE_GRU: {
+      const int gates = nn->layer_type[L] == LAYER_TYPE_LSTM ? 4 : nn->layer_type[L] == LAYER_TYPE_GRU ? 3 : 1;
+      *rows = gates * w;
+      *row_len = prev + w;
+      *bias_count = gates * w;
+      return true;
+    }
+    default:
+      *rows = w;
+      *row_len = prev;
+      *bias_count = w;
+      return true;
+  }
+}
+
+// Whether `scale` is what nn_quantize() documents for values whose largest
+// magnitude is `max_abs`, and every value is within half a step of its
+// quantized value -- reporting the first that isn't.
+static bool check_scale(const char *what, const float *orig, const int8_t *q, int n, float scale)
+{
+  float max_abs = 0.0f;
+  int max_q = 0;
+  for (int i = 0; i < n; i++) {
+    max_abs = fmaxf(max_abs, fabsf(orig[i]));
+    max_q = abs(q[i]) > max_q ? abs(q[i]) : max_q;
+  }
+  const float expected = max_abs > 0.0f ? max_abs / 127.0f : 1e-8f;
+  if (!(fabsf(scale - expected) <= 1e-6f * expected)) {
+    CHECK(0, "%s: scale %g, should be %g", what, (double)scale, (double)expected);
+    return false;
+  }
+  if (max_abs > 0.0f && max_q != 127) {
+    CHECK(0, "%s: the largest value quantized to %d, not 127", what, max_q);
+    return false;
+  }
+  for (int i = 0; i < n; i++) {
+    if (!(fabsf(orig[i] - (float)q[i] * scale) <= 0.5f * scale * (1.0f + 1e-5f))) {
+      CHECK(0, "%s: value %d, %g, quantized to %d * %g", what, i, (double)orig[i], q[i], (double)scale);
+      return false;
+    }
+  }
+  return true;
+}
+
+static void check_quantized(void)
+{
+  for (int mi = 0; mi < NUM_MODELS; mi++) {
+    const char *name = models[mi].name;
+    srand(1);
+    nn_t *nn = models[mi].build();
+    // Biases that aren't 0, so their scale matters, and in the first
+    // layer with weights, a row of zeros, which nn_quantize() gives a
+    // scale of 1e-8 rather than 0.
+    bool zeroed = false;
+    for (int L = 1; L < (int)nn->depth; L++) {
+      int rows, row_len, bias_count;
+      if (!param_shape(nn, L, &rows, &row_len, &bias_count))
+        continue;
+      for (int i = 0; i < bias_count; i++)
+        nn->bias[L][i] = 0.4f * sinf(0.9f * (float)(i + 3 * L));
+      if (!zeroed)
+        memset(nn->weight[L], 0, (size_t)row_len * sizeof(float));
+      zeroed = true;
+    }
+    nn_t *orig = clone_model(nn), *ref = clone_model(nn);
+    if (!orig || !ref || nn_quantize(nn) != NN_ERROR_NONE || !nn->quantized) {
+      CHECK(0, "quantized %s: couldn't copy or quantize the model", name);
+      nn_free(orig);
+      nn_free(ref);
+      nn_free(nn);
+      continue;
+    }
+    // The quantization, and the float copy it stands for.
+    bool rule = true;
+    for (int L = 1; L < (int)nn->depth && rule; L++) {
+      int rows, row_len, bias_count;
+      if (!param_shape(nn, L, &rows, &row_len, &bias_count))
+        continue;
+      char what[96];
+      for (int r = 0; r < rows && rule; r++) {
+        snprintf(what, sizeof(what), "quantized %s: layer %d row %d", name, L, r);
+        rule = check_scale(what, orig->weight[L] + r * row_len, nn->weight_quantized[L] + r * row_len, row_len,
+                           nn->weight_scale[L][r]);
+        for (int c = 0; c < row_len; c++)
+          ref->weight[L][r * row_len + c] = (float)nn->weight_quantized[L][r * row_len + c] * nn->weight_scale[L][r];
+      }
+      snprintf(what, sizeof(what), "quantized %s: layer %d biases", name, L);
+      rule = rule && check_scale(what, orig->bias[L], nn->bias_quantized[L], bias_count, nn->bias_scale[L]);
+      for (int i = 0; i < bias_count; i++)
+        ref->bias[L][i] = (float)nn->bias_quantized[L][i] * nn->bias_scale[L];
+    }
+    CHECK(rule, "quantized %s: nn_quantize() didn't follow its rule", name);
+    // The kernels: the same function as the float copy, to rounding.
+    const preds_t pq = predict_all(nn), pr = predict_all(ref), po = predict_all(orig);
+    const float kernel = max_diff(&pq, &pr);
+    CHECK(kernel <= 1e-5f, "quantized %s: predicts %g away from its float equivalent", name, (double)kernel);
+    // nn_dequantize() gives exactly that copy.
+    nn_t *deq = clone_model(nn);
+    bool same = deq && nn_dequantize(deq) == NN_ERROR_NONE && !deq->quantized;
+    for (int L = 1; same && L < (int)nn->depth; L++) {
+      int rows, row_len, bias_count;
+      if (param_shape(nn, L, &rows, &row_len, &bias_count))
+        same = memcmp(deq->weight[L], ref->weight[L], (size_t)rows * row_len * sizeof(float)) == 0 &&
+               memcmp(deq->bias[L], ref->bias[L], (size_t)bias_count * sizeof(float)) == 0;
+    }
+    CHECK(same, "quantized %s: nn_dequantize() didn't give back the int8 values times their scales", name);
+    nn_free(deq);
+    // And close to the original.
+    const float drift = max_diff(&pq, &po);
+    CHECK(drift <= 0.01f, "quantized %s: predicts %g away from the float model", name, (double)drift);
+    nn_free(orig);
+    nn_free(ref);
+    nn_free(nn);
+  }
+}
+
 int main(int argc, char *argv[])
 {
   if (argc == 3 && strcmp(argv[1], "--write") == 0)
@@ -1303,6 +1446,7 @@ int main(int argc, char *argv[])
   check_save_replace();
   check_remove_neuron();
   check_config_bytes();
+  check_quantized();
   test_remove_dir();
   (void)argc;
   return test_finish(argv[0]);

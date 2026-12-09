@@ -343,8 +343,9 @@ typedef struct {
   float optimizer_beta2;
   float optimizer_epsilon;
   // Adam's step counter (t in the usual Adam bias-correction formulas),
-  // incremented once per nn_train() call -- shared across every layer's
-  // Adam update within that call, not per-weight. Reset to 0 by
+  // incremented once per weight update -- per nn_train() call, or with
+  // nn_set_batch_size() above 1, per batch -- shared across every layer's
+  // Adam update within it, not per-weight. Reset to 0 by
   // nn_set_optimizer() (including switching back to the same optimizer),
   // so a fresh Adam run always gets its own proper warmup. Unused for
   // SGD/MOMENTUM.
