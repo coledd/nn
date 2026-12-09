@@ -328,7 +328,7 @@ static nn_error_t nn_check_layer_shape(uint32_t layer_type, int64_t width, const
       return NN_ERROR_INVALID_CONFIG;
     }
     if (!has_prev || (uint64_t)c->in_h * c->in_w * c->in_channels != prev_width) {
-      fprintf(stderr, "%s: CNN input (in_h=%u x in_w=%u x in_channels=%u) doesn't match the previous layer's width (%u)\n",
+      fprintf(stderr, "%s: CNN input (in_h=%u x in_w=%u x in_channels=%u) doesn't match the previous layer's width (%" PRIu32 ")\n",
               who, c->in_h, c->in_w, c->in_channels, has_prev ? prev_width : 0);
       return NN_ERROR_INVALID_CONFIG;
     }
@@ -354,7 +354,7 @@ static nn_error_t nn_check_layer_shape(uint32_t layer_type, int64_t width, const
       return NN_ERROR_INVALID_CONFIG;
     }
     if (!has_prev || (uint64_t)p->in_h * p->in_w * p->channels != prev_width) {
-      fprintf(stderr, "%s: POOL input (in_h=%u x in_w=%u x channels=%u) doesn't match the previous layer's width (%u)\n",
+      fprintf(stderr, "%s: POOL input (in_h=%u x in_w=%u x channels=%u) doesn't match the previous layer's width (%" PRIu32 ")\n",
               who, p->in_h, p->in_w, p->channels, has_prev ? prev_width : 0);
       return NN_ERROR_INVALID_CONFIG;
     }
@@ -726,7 +726,7 @@ void nn_pool_forward(nn_t *nn, int layer)
   const int plane_in = pool->in_w * pool->in_h;
   // Sanity-check shapes
   if ((channels <= 0) || ((uint32_t)channels * plane_out != nn->width[layer])) {
-    fprintf(stderr, "pool2d: inconsistent shape (channels=%d, plane_out=%d, width[%d]=%u)\n", channels, plane_out, layer, nn->width[layer]);
+    fprintf(stderr, "pool2d: inconsistent shape (channels=%d, plane_out=%d, width[%d]=%" PRIu32 ")\n", channels, plane_out, layer, nn->width[layer]);
     return;
   }
   const float *in = nn->neuron[layer - 1];
@@ -4002,14 +4002,14 @@ static nn_t *nn_load_model_inplace_impl(const uint8_t *data, size_t size, bool c
                              "nn_load_model_inplace", &expected_width, &out_w, &out_h) != NN_ERROR_NONE)
       goto fail;
     if (width != expected_width) {
-      fprintf(stderr, "nn_load_model_inplace: layer %u width %u doesn't match its config (expected %u)\n", i, width, expected_width);
+      fprintf(stderr, "nn_load_model_inplace: layer %" PRIu32 " width %" PRIu32 " doesn't match its config (expected %" PRIu32 ")\n", i, width, expected_width);
       goto fail;
     }
     if ((layer_type == LAYER_TYPE_CNN &&
          (((cnn_t *)nn->config[i])->out_w != out_w || ((cnn_t *)nn->config[i])->out_h != out_h)) ||
         (layer_type == LAYER_TYPE_POOL &&
          (((pool_t *)nn->config[i])->out_w != out_w || ((pool_t *)nn->config[i])->out_h != out_h))) {
-      fprintf(stderr, "nn_load_model_inplace: layer %u cached output dims don't match its config\n", i);
+      fprintf(stderr, "nn_load_model_inplace: layer %" PRIu32 " cached output dims don't match its config\n", i);
       goto fail;
     }
   }
@@ -4851,7 +4851,7 @@ void nn_conv2d(nn_t *nn, int layer)
     // Sanity‑check shapes
     if ((in_c <= 0) || (out_c <= 0) ||
         ((uint32_t)out_c * plane_out != nn->width[layer])) {
-        fprintf(stderr, "conv2d: inconsistent shape (in_c=%d, out_c=%d, plane_out=%d, width[%d]=%u)\n", in_c, out_c, plane_out, layer, nn->width[layer]);
+        fprintf(stderr, "conv2d: inconsistent shape (in_c=%d, out_c=%d, plane_out=%d, width[%d]=%" PRIu32 ")\n", in_c, out_c, plane_out, layer, nn->width[layer]);
         return;
     }
     // Perform the convolution. The quantized/float branch is hoisted out to
