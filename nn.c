@@ -4773,6 +4773,10 @@ nn_error_t nn_remove_neuron(nn_t *nn, int layer, int neuron_index)
     // Shift the single byte biases in bias_quantized[layer]
     memmove(&nn->bias_quantized[layer][neuron_index], &nn->bias_quantized[layer][neuron_index + 1], sizeof(int8_t) * (old_width - neuron_index - 1));
     nn->bias_quantized[layer] = (int8_t *)nn_shrink(nn->bias_quantized[layer], sizeof(int8_t) * (old_width - 1));
+    // Each row has its own scale, so the row's scale goes with it.
+    // Otherwise every later row would be dequantized with the next row's.
+    memmove(&nn->weight_scale[layer][neuron_index], &nn->weight_scale[layer][neuron_index + 1], sizeof(float) * (old_width - neuron_index - 1));
+    nn->weight_scale[layer] = (float *)nn_shrink(nn->weight_scale[layer], sizeof(float) * (old_width - 1));
     // Leave bias_scale[layer] alone (it's a single float per layer).
     // The float side arrays (weight[layer], weight_adj[layer], bias[layer]) are NULL here, so we must NOT touch them in quantized mode.
   } else {
