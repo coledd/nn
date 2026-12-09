@@ -18,7 +18,7 @@ PROGRAMS = test_models test_models_short test_alloc test_grad test_data test_mni
 # model saved on the desktop loads on the device and back.
 SHORT_ENUM_FLAGS = -fshort-enums -DTEST_SHORT_ENUMS
 
-# With clang installed, test_models runs a second time against an nn.o
+# With clang installed, test_models and test_grad run a second time against an nn.o
 # built by clang: under -Ofast, clang deletes NaN and infinity tests that
 # gcc keeps, so the library's own checks have to be written to survive it.
 # Its warning that -Ofast is deprecated is silenced, since there's nothing
@@ -28,7 +28,7 @@ SHORT_ENUM_FLAGS = -fshort-enums -DTEST_SHORT_ENUMS
 # Built without -flto, so its objects never meet gcc's.
 CLANG := $(shell command -v clang 2>/dev/null)
 ifneq ($(CLANG),)
-PROGRAMS += test_models_clang
+PROGRAMS += test_models_clang test_grad_clang
 CLANG_CFLAGS = $(filter-out -flto,$(CFLAGS)) -Wno-deprecated-ofast -ftrivial-auto-var-init=pattern
 endif
 
@@ -97,6 +97,8 @@ test: $(PROGRAMS)
 	rm -rf enum_files; \
 	./test_alloc 2> test_alloc.log || status=1; \
 	./test_grad 2> test_grad.log || status=1; \
+	if [ -x test_grad_clang ]; then ./test_grad_clang 2> test_grad_clang.log || status=1; \
+	else echo "test_grad_clang: skipped (clang not installed)"; fi; \
 	./test_data 2> test_data.log || status=1; \
 	./test_mnist ./prepare_mnist 2> test_mnist.log || status=1; \
 	if [ $$status -eq 0 ]; then echo "All tests passed."; else echo "Some tests FAILED."; fi; \
@@ -142,6 +144,9 @@ nn_clang.o: ../../nn.c ../../nn.h
 test_models_clang: test_models.c test.h nn_clang.o
 	$(CLANG) -Wall -Wextra -O2 -g -march=native -I../.. test_models.c nn_clang.o $(TEST_LDFLAGS) -o $@
 
+test_grad_clang: test_grad.c test.h nn_clang.o
+	$(CLANG) -Wall -Wextra -O2 -g -march=native -I../.. test_grad.c nn_clang.o $(TEST_LDFLAGS) -o $@
+
 nn_short.o: ../../nn.c ../../nn.h
 	$(CC) $(filter-out -flto,$(CFLAGS)) -fshort-enums -c $< -o $@
 
@@ -149,5 +154,5 @@ test_models_short: test_models.c test.h nn_short.o
 	$(CC) $(filter-out -flto,$(TEST_CFLAGS)) $(SHORT_ENUM_FLAGS) test_models.c nn_short.o $(TEST_LDFLAGS) -o $@
 
 clean:
-	$(RM) $(PROGRAMS) test_models_clang nn.o nn_clang.o nn_nolto.o nn_short.o data_prep.o *.log
+	$(RM) $(PROGRAMS) test_models_clang test_grad_clang nn.o nn_clang.o nn_nolto.o nn_short.o data_prep.o *.log
 	$(RM) -r enum_files

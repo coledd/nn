@@ -75,6 +75,15 @@ static void shape(const nn_t *nn, int L, size_t *weights, size_t *biases)
   }
 }
 
+// Layer L's weights per row: the previous layer's width, plus, for a
+// recurrent layer, its own (the previous layer's units come first).
+static size_t row_len(const nn_t *nn, int L)
+{
+  const layer_type_t t = nn->layer_type[L];
+  const bool recurrent = t == LAYER_TYPE_RNN || t == LAYER_TYPE_LSTM || t == LAYER_TYPE_GRU;
+  return nn->width[L - 1] + (recurrent ? nn->width[L] : 0);
+}
+
 // A sequence of `steps` inputs and targets for nn, fixed by `seed`.
 typedef struct {
   int steps;
@@ -130,19 +139,69 @@ static int list_params(nn_t *nn, param_t *out, int max)
 
 #define MAX_PARAMS 4096
 
-// Trains nn on the sequence as one update (batch_size == steps, bptt_depth
-// == steps), reads the update, and puts the weights back. Then compares
-// each parameter's update with the finite-difference gradient of the
-// sequence's error, averaged over its timesteps.
-static void check_gradients(const char *what, nn_t *nn, sequence_t *s)
+// The worst agreement seen, per layer and kind (weights, biases), between
+// the library's gradients and finite differences.
+static struct {
+  bool seen;
+  float excess; // > 1 fails
+  int at;
+  float lib, fd;
+} worst[16][2];
+
+static void worst_reset(void)
 {
-  static param_t params[MAX_PARAMS];
-  static float before[MAX_PARAMS], lib[MAX_PARAMS];
-  const int n = list_params(nn, params, MAX_PARAMS);
-  if (n >= MAX_PARAMS) {
-    CHECK(0, "%s: too many parameters", what);
-    return;
+  memset(worst, 0, sizeof(worst));
+}
+
+static void worst_add(int layer, bool bias, int at, float lib, float fd)
+{
+  const float tol = ABS_TOL + REL_TOL * fmaxf(fabsf(fd), fabsf(lib));
+  const float excess = fabsf(fd - lib) / tol;
+  if (layer < 16 && (!worst[layer][bias].seen || excess > worst[layer][bias].excess)) {
+    worst[layer][bias].seen = true;
+    worst[layer][bias].excess = excess;
+    worst[layer][bias].at = at;
+    worst[layer][bias].lib = lib;
+    worst[layer][bias].fd = fd;
   }
+}
+
+// One check per layer and kind, named after nn's layers.
+static void worst_report(const char *what, const nn_t *nn)
+{
+  for (int L = 1; L < (int)nn->depth && L < 16; L++)
+    for (int k = 0; k < 2; k++)
+      if (worst[L][k].seen)
+        CHECK(worst[L][k].excess <= 1.0f,
+              "%s: layer %d (type %d) %s: parameter %d's gradient is %g, finite differences say %g", what, L,
+              (int)nn->layer_type[L], k ? "bias" : "weight", worst[L][k].at, (double)worst[L][k].lib,
+              (double)worst[L][k].fd);
+}
+
+// The finite-difference gradient of the sequence's error with respect to
+// *p, averaged over its timesteps.
+static float fd_gradient(nn_t *nn, sequence_t *s, float *p)
+{
+  const float saved = *p;
+  *p = saved + H;
+  const double up = sequence_error(nn, s);
+  *p = saved - H;
+  const double down = sequence_error(nn, s);
+  *p = saved;
+  return (float)((up - down) / (2.0 * H) / s->steps);
+}
+
+// Trains nn on the sequence as one update (batch_size == steps, bptt_depth
+// == steps), stores each of its n parameters' update in lib[] (rate 1, so
+// -dE/dw, averaged over the batch), and puts the weights back. If masks
+// isn't NULL, also copies each DROPOUT layer's mask (the multiplier each
+// unit got: 0, or 1/(1 - rate)) to masks[layer], and checks it stayed the
+// same for the whole sequence.
+#define MAX_WIDTH 256
+static bool train_update(const char *what, nn_t *nn, sequence_t *s, param_t *params, int n, float *lib,
+                         float (*masks)[MAX_WIDTH])
+{
+  static float before[MAX_PARAMS];
   for (int i = 0; i < n; i++)
     before[i] = *params[i].p;
   if (s->steps > 1) {
@@ -150,45 +209,45 @@ static void check_gradients(const char *what, nn_t *nn, sequence_t *s)
           "%s: couldn't set the batch size and BPTT depth", what);
   }
   nn_reset_state(nn);
-  bool trained = true;
-  for (int t = 0; t < s->steps; t++)
+  bool trained = true, held = true;
+  for (int t = 0; t < s->steps; t++) {
     trained = trained && nn_train_checked(nn, s->in[t], s->target[t], 1.0f, NULL) == NN_ERROR_NONE;
-  CHECK(trained && nn->batch_count == 0, "%s: training failed, or left a partial batch", what);
-  for (int i = 0; i < n; i++) {
-    lib[i] = -(*params[i].p - before[i]); // rate 1: the update is -dE/dw (averaged over the batch)
-    *params[i].p = before[i];
-  }
-
-  // Worst agreement per layer and kind (weights, biases).
-  float worst[16][2] = {{0}};
-  int worst_at[16][2];
-  float worst_lib[16][2], worst_fd[16][2];
-  bool seen[16][2] = {{false}};
-  for (int i = 0; i < n; i++) {
-    const float saved = *params[i].p;
-    *params[i].p = saved + H;
-    const double up = sequence_error(nn, s);
-    *params[i].p = saved - H;
-    const double down = sequence_error(nn, s);
-    *params[i].p = saved;
-    const float fd = (float)((up - down) / (2.0 * H) / s->steps);
-    const float tol = ABS_TOL + REL_TOL * fmaxf(fabsf(fd), fabsf(lib[i]));
-    const float excess = fabsf(fd - lib[i]) / tol; // > 1 fails
-    const int L = params[i].layer, k = params[i].bias;
-    if (!seen[L][k] || excess > worst[L][k]) {
-      seen[L][k] = true;
-      worst[L][k] = excess;
-      worst_at[L][k] = i;
-      worst_lib[L][k] = lib[i];
-      worst_fd[L][k] = fd;
+    for (int L = 1; masks && L < (int)nn->depth && L < 16; L++) {
+      if (nn->layer_type[L] != LAYER_TYPE_DROPOUT)
+        continue;
+      const size_t bytes = nn->width[L] * sizeof(float);
+      if (t == 0)
+        memcpy(masks[L], nn->dropout_scale[L], bytes);
+      else
+        held = held && memcmp(masks[L], nn->dropout_scale[L], bytes) == 0;
     }
   }
-  for (int L = 1; L < (int)nn->depth && L < 16; L++)
-    for (int k = 0; k < 2; k++)
-      if (seen[L][k])
-        CHECK(worst[L][k] <= 1.0f, "%s: layer %d (type %d) %s: parameter %d's gradient is %g, finite differences say %g",
-              what, L, (int)nn->layer_type[L], k ? "bias" : "weight", worst_at[L][k], (double)worst_lib[L][k],
-              (double)worst_fd[L][k]);
+  CHECK(trained && nn->batch_count == 0, "%s: training failed, or left a partial batch", what);
+  if (masks)
+    CHECK(held, "%s: the dropout mask changed within a sequence", what);
+  for (int i = 0; i < n; i++) {
+    lib[i] = -(*params[i].p - before[i]);
+    *params[i].p = before[i];
+  }
+  return trained;
+}
+
+// Trains nn on the sequence as one update, and compares each parameter's
+// update with the finite-difference gradient of the sequence's error.
+static void check_gradients(const char *what, nn_t *nn, sequence_t *s)
+{
+  static param_t params[MAX_PARAMS];
+  static float lib[MAX_PARAMS];
+  const int n = list_params(nn, params, MAX_PARAMS);
+  if (n >= MAX_PARAMS) {
+    CHECK(0, "%s: too many parameters", what);
+    return;
+  }
+  train_update(what, nn, s, params, n, lib, NULL);
+  worst_reset();
+  for (int i = 0; i < n; i++)
+    worst_add(params[i].layer, params[i].bias, i, lib[i], fd_gradient(nn, s, params[i].p));
+  worst_report(what, nn);
 }
 
 static const char *activation_names[] = {"none",    "linear",       "relu", "leaky_relu", "elu",  "threshold",
@@ -271,6 +330,152 @@ static void check_recurrent(void)
   }
 }
 
+// DROPOUT. Its masks are random, so finite differences of nn (whose
+// nn_error() runs DROPOUT as a pass-through) can't check it. Instead,
+// train nn one update, recording the mask each DROPOUT layer used; then
+// build a twin without the DROPOUT layers, in which the layer after each
+// one has that mask built into its weights (column k times unit k's
+// multiplier). The twin computes deterministically what nn computed
+// during the update, so its finite differences are the true gradients of
+// that update: the same for every parameter, except that a weight on a
+// dropped-out unit's column scales by the unit's multiplier (0, or
+// 1/(1 - rate)), by the chain rule.
+static nn_t *dropout_twin(nn_t *nn, float (*masks)[MAX_WIDTH])
+{
+  nn_t *twin = nn_init();
+  for (int L = 0; L < (int)nn->depth; L++)
+    if (nn->layer_type[L] != LAYER_TYPE_DROPOUT)
+      add(twin, nn->layer_type[L], (int)nn->width[L], nn->activation[L], NULL);
+  for (int L = 1, T = 1; L < (int)nn->depth; L++) {
+    if (nn->layer_type[L] == LAYER_TYPE_DROPOUT)
+      continue;
+    size_t nw, nb;
+    shape(nn, L, &nw, &nb);
+    const size_t prev = nn->width[L - 1];
+    for (size_t i = 0; i < nw; i++) {
+      const size_t col = i % row_len(nn, L);
+      const bool masked = nn->layer_type[L - 1] == LAYER_TYPE_DROPOUT && col < prev;
+      twin->weight[T][i] = nn->weight[L][i] * (masked ? masks[L - 1][col] : 1.0f);
+    }
+    memcpy(twin->bias[T], nn->bias[L], nb * sizeof(float));
+    T++;
+  }
+  return twin;
+}
+
+static void check_dropout_gradients(const char *what, nn_t *nn, sequence_t *s)
+{
+  static param_t params[MAX_PARAMS], twin_params[MAX_PARAMS];
+  static float lib[MAX_PARAMS], masks[16][MAX_WIDTH];
+  const int n = list_params(nn, params, MAX_PARAMS);
+  if (n >= MAX_PARAMS) {
+    CHECK(0, "%s: too many parameters", what);
+    return;
+  }
+  if (!train_update(what, nn, s, params, n, lib, masks))
+    return;
+  // A mask that kept or dropped every unit would leave half of it unchecked.
+  for (int L = 1; L < (int)nn->depth; L++) {
+    if (nn->layer_type[L] != LAYER_TYPE_DROPOUT)
+      continue;
+    int dropped = 0;
+    for (int j = 0; j < (int)nn->width[L]; j++)
+      dropped += masks[L][j] == 0.0f;
+    CHECK(dropped > 0 && dropped < (int)nn->width[L], "%s: layer %d's mask dropped %d of %d units; pick another seed",
+          what, L, dropped, (int)nn->width[L]);
+  }
+  nn_t *twin = dropout_twin(nn, masks);
+  CHECK(list_params(twin, twin_params, MAX_PARAMS) == n, "%s: the twin has a different number of parameters", what);
+  worst_reset();
+  for (int i = 0; i < n; i++) {
+    const int L = params[i].layer;
+    float factor = 1.0f;
+    if (!params[i].bias && nn->layer_type[L - 1] == LAYER_TYPE_DROPOUT) {
+      const size_t col = (size_t)(params[i].p - nn->weight[L]) % row_len(nn, L);
+      if (col < nn->width[L - 1])
+        factor = masks[L - 1][col];
+    }
+    worst_add(L, params[i].bias, i, lib[i], factor * fd_gradient(twin, s, twin_params[i].p));
+  }
+  worst_report(what, nn);
+  nn_free(twin);
+}
+
+static void check_dropout(void)
+{
+  const dropout_t d = {0.4f};
+  // Feedforward: between two FC layers.
+  srand(3);
+  nn_t *nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 3, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  add(nn, LAYER_TYPE_FC, 6, ACTIVATION_FUNCTION_TYPE_TANH, NULL);
+  add(nn, LAYER_TYPE_DROPOUT, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, (void *)&d);
+  add(nn, LAYER_TYPE_FC, 4, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  sequence_t s = make_sequence(nn, 1, 1, false);
+  check_dropout_gradients("DROPOUT between FC layers", nn, &s);
+  nn_free(nn);
+
+  // Recurrent: on the inputs of an RNN and of the output layer after it,
+  // with full BPTT, where one mask holds for the whole sequence.
+  const layer_type_t types[3] = {LAYER_TYPE_RNN, LAYER_TYPE_LSTM, LAYER_TYPE_GRU};
+  const char *names[3] = {"RNN", "LSTM", "GRU"};
+  for (int t = 0; t < 3; t++) {
+    srand(5);
+    nn = nn_init();
+    add(nn, LAYER_TYPE_INPUT, 4, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+    add(nn, LAYER_TYPE_DROPOUT, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, (void *)&d);
+    add(nn, types[t], 5, ACTIVATION_FUNCTION_TYPE_TANH, NULL);
+    add(nn, LAYER_TYPE_DROPOUT, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, (void *)&d);
+    add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+    s = make_sequence(nn, MAX_STEPS, 2, false);
+    char what[64];
+    snprintf(what, sizeof(what), "DROPOUT around the %s, full BPTT", names[t]);
+    check_dropout_gradients(what, nn, &s);
+    nn_free(nn);
+  }
+
+  // The masks themselves: over many draws, close to the rate dropped, the
+  // rest scaled by 1/(1 - rate); a fresh mask for every sample of a
+  // feedforward network; and no dropout at all in nn_predict().
+  const dropout_t d3 = {0.3f};
+  srand(7);
+  nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 200, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  add(nn, LAYER_TYPE_DROPOUT, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, (void *)&d3);
+  add(nn, LAYER_TYPE_OUTPUT, 1, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  float in[200], target[1] = {0.5f}, previous[200];
+  for (int i = 0; i < 200; i++)
+    in[i] = 0.01f * (float)(i % 17);
+  int dropped = 0, bad_scale = 0, same_mask = 0;
+  const int samples = 50;
+  for (int k = 0; k < samples; k++) {
+    nn_train_checked(nn, in, target, 0.01f, NULL);
+    for (int j = 0; j < 200; j++) {
+      const float m = nn->dropout_scale[1][j];
+      dropped += m == 0.0f;
+      bad_scale += m != 0.0f && fabsf(m - 1.0f / 0.7f) > 1e-6f;
+    }
+    if (k > 0)
+      same_mask += memcmp(previous, nn->dropout_scale[1], sizeof(previous)) == 0;
+    memcpy(previous, nn->dropout_scale[1], sizeof(previous));
+  }
+  const float fraction = (float)dropped / (float)(samples * 200);
+  CHECK(fabsf(fraction - 0.3f) < 0.02f, "DROPOUT at 0.3 dropped %.3f of its units", (double)fraction);
+  CHECK(bad_scale == 0, "DROPOUT at 0.3 scaled %d kept units by something other than 1/0.7", bad_scale);
+  CHECK(same_mask == 0, "DROPOUT reused a feedforward network's mask for %d of %d samples", same_mask, samples - 1);
+  // nn_predict() equals a twin without the DROPOUT layer, unscaled.
+  float ones[16][MAX_WIDTH];
+  for (int j = 0; j < MAX_WIDTH; j++)
+    ones[1][j] = 1.0f;
+  nn_t *plain = dropout_twin(nn, ones);
+  float *a = nn_predict(nn, in), out_a = a[0];
+  float *b = nn_predict(plain, in), out_b = b[0];
+  CHECK(out_a == out_b, "nn_predict() with a DROPOUT layer gave %g, without it %g", (double)out_a, (double)out_b);
+  nn_free(plain);
+  nn_free(nn);
+}
+
 // Every weight and bias of nn, as one buffer, for comparing two models.
 static float *all_params(nn_t *nn, int *n)
 {
@@ -320,6 +525,7 @@ int main(int argc, char *argv[])
   check_activations();
   check_cnn();
   check_recurrent();
+  check_dropout();
   check_batches();
   return test_finish(argv[0]);
 }
