@@ -25,7 +25,12 @@
 // 4. Training's result. nn_train_checked() must train exactly as
 //    nn_train() does, report the same error, and return the reason for
 //    each refusal, for which nn_train() must return NaN.
+// 5. Optimizer arguments. nn_set_optimizer() must refuse an unknown
+//    optimizer and the hyperparameters that would make training ruin the
+//    weights, without changing the model, and accept the edges of what's
+//    allowed.
 
+#include <float.h>
 #include <math.h>
 #include <stdint.h>
 #include "nn.h"
@@ -517,6 +522,103 @@ static void check_training(void)
   }
 }
 
+// Trains steps steps, seeding rand() (for dropout) the same way every time,
+// and returns whether every step succeeded with a finite error.
+static bool train_steps(nn_t *nn, int first, int steps)
+{
+  float in[4] = {0.1f, -0.2f, 0.3f, 0.4f}, target[3] = {0.0f, 1.0f, 0.0f};
+  bool ok = true;
+  for (int step = first; step < first + steps; step++) {
+    float loss = -1.0f;
+    srand(100 + step);
+    ok = ok && nn_train_checked(nn, in, target, 0.05f, &loss) == NN_ERROR_NONE && isfinite(loss);
+  }
+  return ok;
+}
+
+static void check_optimizer_args(void)
+{
+  // Arguments nn_set_optimizer() must refuse: each would make training
+  // turn the weights NaN (or, for momentum, grow without bound), or isn't
+  // an optimizer at all.
+  static const struct {
+    const char *what;
+    int optimizer;
+    float momentum, beta2, epsilon;
+  } bad[] = {
+    {"MOMENTUM momentum 1", NN_OPTIMIZER_MOMENTUM, 1.0f, 0.0f, 0.0f},
+    {"MOMENTUM momentum 1.5", NN_OPTIMIZER_MOMENTUM, 1.5f, 0.0f, 0.0f},
+    {"MOMENTUM momentum -0.1", NN_OPTIMIZER_MOMENTUM, -0.1f, 0.0f, 0.0f},
+    {"MOMENTUM momentum NaN", NN_OPTIMIZER_MOMENTUM, NAN, 0.0f, 0.0f},
+    {"MOMENTUM momentum infinity", NN_OPTIMIZER_MOMENTUM, INFINITY, 0.0f, 0.0f},
+    {"ADAM beta1 1", NN_OPTIMIZER_ADAM, 1.0f, 0.999f, 1e-8f},
+    {"ADAM beta1 -0.1", NN_OPTIMIZER_ADAM, -0.1f, 0.999f, 1e-8f},
+    {"ADAM beta1 NaN", NN_OPTIMIZER_ADAM, NAN, 0.999f, 1e-8f},
+    {"ADAM beta2 1", NN_OPTIMIZER_ADAM, 0.9f, 1.0f, 1e-8f},
+    {"ADAM beta2 -1", NN_OPTIMIZER_ADAM, 0.9f, -1.0f, 1e-8f},
+    {"ADAM beta2 NaN", NN_OPTIMIZER_ADAM, 0.9f, NAN, 1e-8f},
+    {"ADAM beta2 -infinity", NN_OPTIMIZER_ADAM, 0.9f, -INFINITY, 1e-8f},
+    {"ADAM epsilon 0", NN_OPTIMIZER_ADAM, 0.9f, 0.999f, 0.0f},
+    {"ADAM epsilon -1e-8", NN_OPTIMIZER_ADAM, 0.9f, 0.999f, -1e-8f},
+    {"ADAM epsilon NaN", NN_OPTIMIZER_ADAM, 0.9f, 0.999f, NAN},
+    {"ADAM epsilon infinity", NN_OPTIMIZER_ADAM, 0.9f, 0.999f, INFINITY},
+    {"ADAM epsilon just under 1e-30", NN_OPTIMIZER_ADAM, 0.9f, 0.999f, 9.999999e-31f},
+    {"ADAM epsilon FLT_MIN", NN_OPTIMIZER_ADAM, 0.9f, 0.999f, FLT_MIN},
+    {"optimizer 3", 3, 0.9f, 0.999f, 1e-8f},
+    {"optimizer -1", -1, 0.9f, 0.999f, 1e-8f},
+  };
+  // a gets every refused call, b none: both must then train the same.
+  srand(1);
+  nn_t *a = fc_model();
+  srand(1);
+  nn_t *b = fc_model();
+  CHECK(nn_set_optimizer(a, NN_OPTIMIZER_ADAM, 0.9f, 0.999f, 1e-8f) == NN_ERROR_NONE &&
+            nn_set_optimizer(b, NN_OPTIMIZER_ADAM, 0.9f, 0.999f, 1e-8f) == NN_ERROR_NONE,
+        "optimizer: nn_set_optimizer() refused Adam 0.9/0.999/1e-8");
+  CHECK(train_steps(a, 0, 3) && train_steps(b, 0, 3), "optimizer: Adam training failed");
+  const uint32_t step = a->adam_step;
+  float *moment1 = a->weight_moment1[1], *moment2 = a->weight_moment2[1];
+  for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+    nn_error_t e = nn_set_optimizer(a, (nn_optimizer_t)bad[i].optimizer, bad[i].momentum, bad[i].beta2, bad[i].epsilon);
+    CHECK(e == NN_ERROR_INVALID_ARGUMENT, "optimizer: %s returned %d, not NN_ERROR_INVALID_ARGUMENT", bad[i].what,
+          (int)e);
+    CHECK(a->optimizer == NN_OPTIMIZER_ADAM && a->optimizer_momentum == 0.9f && a->optimizer_beta2 == 0.999f &&
+              a->optimizer_epsilon == 1e-8f && a->adam_step == step && a->weight_moment1[1] == moment1 &&
+              a->weight_moment2[1] == moment2,
+          "optimizer: refusing %s changed the model's optimizer", bad[i].what);
+  }
+  CHECK(train_steps(a, 3, 5) && train_steps(b, 3, 5), "optimizer: Adam training failed after refused calls");
+  const preds_t pa = predict_all(a), pb = predict_all(b);
+  CHECK(memcmp(&pa, &pb, sizeof(pa)) == 0, "optimizer: refused calls changed how the model trains");
+  nn_free(a);
+  nn_free(b);
+
+  // The edges of what's allowed, which must be accepted and train. SGD
+  // ignores the other three arguments, whatever they are.
+  static const struct {
+    const char *what;
+    nn_optimizer_t optimizer;
+    float momentum, beta2, epsilon;
+  } good[] = {
+    {"SGD with NaN arguments", NN_OPTIMIZER_SGD, NAN, NAN, NAN},
+    {"SGD with out-of-range arguments", NN_OPTIMIZER_SGD, 5.0f, -1.0f, 0.0f},
+    {"MOMENTUM momentum 0", NN_OPTIMIZER_MOMENTUM, 0.0f, 0.0f, 0.0f},
+    {"MOMENTUM momentum just under 1", NN_OPTIMIZER_MOMENTUM, 0.99999994f, NAN, NAN},
+    {"ADAM betas 0", NN_OPTIMIZER_ADAM, 0.0f, 0.0f, 1e-8f},
+    {"ADAM betas just under 1", NN_OPTIMIZER_ADAM, 0.99999994f, 0.99999994f, 1e-8f},
+    {"ADAM smallest epsilon", NN_OPTIMIZER_ADAM, 0.9f, 0.999f, 1e-30f},
+    {"ADAM largest epsilon", NN_OPTIMIZER_ADAM, 0.9f, 0.999f, FLT_MAX},
+  };
+  for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); i++) {
+    srand(1);
+    nn_t *nn = fc_model();
+    nn_error_t e = nn_set_optimizer(nn, good[i].optimizer, good[i].momentum, good[i].beta2, good[i].epsilon);
+    CHECK(e == NN_ERROR_NONE && nn->optimizer == good[i].optimizer, "optimizer: %s returned %d", good[i].what, (int)e);
+    CHECK(e != NN_ERROR_NONE || train_steps(nn, 0, 5), "optimizer: training with %s failed", good[i].what);
+    nn_free(nn);
+  }
+}
+
 int main(int argc, char *argv[])
 {
   test_make_dir();
@@ -538,6 +640,7 @@ int main(int argc, char *argv[])
   check_non_finite();
   check_read_only();
   check_training();
+  check_optimizer_args();
   test_remove_dir();
   (void)argc;
   return test_finish(argv[0]);

@@ -546,10 +546,16 @@ void nn_reset_state(nn_t *nn);
 // when selecting SGD or MOMENTUM. Call this once, before training (or
 // again later to switch), not inside a per-sample training loop. Refuses
 // (NN_ERROR_READ_ONLY_MODEL) on an immutable (nn_load_model_inplace())
-// model, same as nn_train() itself -- there is nothing to train there. If
-// the new optimizer's buffers don't fit, returns NN_ERROR_OUT_OF_MEMORY
-// with the model switched to SGD, which needs none, so it can still train;
-// the weights are unchanged either way.
+// model, same as nn_train() itself -- there is nothing to train there.
+// Returns NN_ERROR_INVALID_ARGUMENT, changing nothing, for an unknown
+// optimizer, a MOMENTUM momentum outside [0, 1), or ADAM betas outside
+// [0, 1) or an epsilon that isn't finite and at least 1e-30 (NaN included
+// in each): any of these makes training turn the weights NaN, or with
+// momentum of 1 or more, grow without bound. SGD's arguments are not
+// checked, since it ignores them. If the new optimizer's buffers don't
+// fit, returns NN_ERROR_OUT_OF_MEMORY with the model switched to SGD,
+// which needs none, so it can still train; the weights are unchanged
+// either way.
 nn_error_t nn_set_optimizer(nn_t *nn, nn_optimizer_t optimizer, float momentum, float beta2, float epsilon);
 // Sets how many nn_train() calls' gradients are averaged into each weight
 // update (see nn_t's batch_size comment). 1, the default, updates on every

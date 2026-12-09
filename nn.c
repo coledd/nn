@@ -121,6 +121,24 @@ static bool nn_isnan_checked(float f)
   return (v.u & 0x7fffffffu) > 0x7f800000u;
 }
 
+// Whether f is neither NaN nor infinite, read the same way as
+// nn_isnan_checked() and for the same reason.
+static bool nn_isfinite_checked(float f)
+{
+  volatile union {
+    float f;
+    uint32_t u;
+  } v;
+  v.f = f;
+  return (v.u & 0x7f800000u) != 0x7f800000u;
+}
+
+// Whether f is in [0, 1), NaN excluded even under -ffinite-math-only.
+static bool nn_in_unit_interval(float f)
+{
+  return nn_isfinite_checked(f) && f >= 0.0f && f < 1.0f;
+}
+
 // A quiet NaN, for nn_train() to return when it refuses to train. Under
 // -ffinite-math-only, "return NAN" is undefined, and clang returns some
 // ordinary number in its place; built in a volatile from its bits, the
@@ -2885,6 +2903,33 @@ nn_error_t nn_set_optimizer(nn_t *nn, nn_optimizer_t optimizer, float momentum, 
   if (nn->immutable) {
     // Same reasoning as nn_train() itself: nothing writable to optimize.
     return NN_ERROR_READ_ONLY_MODEL;
+  }
+  // Checked before anything changes, so a refused call leaves the model as
+  // it was. Out of range, these make training silently ruin the weights:
+  // Adam divides by 1 - beta1^t and 1 - beta2^t, which are 0 when either
+  // beta is 1, and by sqrt(v) + epsilon, which is 0 when a gradient is 0
+  // and epsilon isn't positive; a momentum of 1 or more makes the velocity
+  // grow without bound. The weights turn NaN, and the loaders refuse the
+  // saved model. SGD ignores all three. epsilon needs a floor, not just
+  // > 0: -Ofast turns Adam's division by sqrt(v) + epsilon into a multiply
+  // by its reciprocal, and where v is 0, 1/epsilon overflows to infinity
+  // (gcc, below about 3e-39) or the approximate reciprocal clang uses goes
+  // wrong (below about 1.2e-37 on x86), and 0 * infinity is NaN. 1e-30 is
+  // far from both, and far below the 1e-7 or 1e-8 used in practice.
+  if (optimizer == NN_OPTIMIZER_MOMENTUM) {
+    if (!nn_in_unit_interval(momentum)) {
+      fprintf(stderr, "nn_set_optimizer: MOMENTUM momentum must be in [0, 1) (got %g)\n", (double)momentum);
+      return NN_ERROR_INVALID_ARGUMENT;
+    }
+  } else if (optimizer == NN_OPTIMIZER_ADAM) {
+    if (!nn_in_unit_interval(momentum) || !nn_in_unit_interval(beta2) || !nn_isfinite_checked(epsilon) || !(epsilon >= 1e-30f)) {
+      fprintf(stderr, "nn_set_optimizer: ADAM needs beta1 and beta2 in [0, 1) and a finite epsilon >= 1e-30 (got %g, %g, %g)\n",
+              (double)momentum, (double)beta2, (double)epsilon);
+      return NN_ERROR_INVALID_ARGUMENT;
+    }
+  } else if (optimizer != NN_OPTIMIZER_SGD) {
+    fprintf(stderr, "nn_set_optimizer: unknown optimizer %d\n", (int)optimizer);
+    return NN_ERROR_INVALID_ARGUMENT;
   }
   nn->optimizer = optimizer;
   nn->optimizer_momentum = momentum;
