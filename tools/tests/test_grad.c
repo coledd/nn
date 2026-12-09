@@ -87,7 +87,7 @@ static size_t row_len(const nn_t *nn, int L)
 // A sequence of `steps` inputs and targets for nn, fixed by `seed`.
 typedef struct {
   int steps;
-  float in[MAX_STEPS][64], target[MAX_STEPS][8];
+  float in[MAX_STEPS][128], target[MAX_STEPS][8];
 } sequence_t;
 
 static sequence_t make_sequence(const nn_t *nn, int steps, int seed, bool one_hot)
@@ -96,6 +96,11 @@ static sequence_t make_sequence(const nn_t *nn, int steps, int seed, bool one_ho
   memset(&s, 0, sizeof(s));
   s.steps = steps;
   const int in_w = (int)nn->width[0], out_w = (int)nn->width[nn->depth - 1];
+  if (steps > MAX_STEPS || in_w > (int)(sizeof(s.in[0]) / sizeof(float)) ||
+      out_w > (int)(sizeof(s.target[0]) / sizeof(float))) {
+    printf("a test model is too big for sequence_t\n");
+    exit(2);
+  }
   for (int t = 0; t < steps; t++) {
     for (int i = 0; i < in_w; i++)
       s.in[t][i] = 0.8f * sinf(1.7f * (float)(i + 1) + 2.3f * (float)(t + seed));
@@ -121,6 +126,7 @@ typedef struct {
   float *p;
   int layer;
   bool bias;
+  float *m1, *m2; // its optimizer moments, or NULL where it has none
 } param_t;
 
 static int list_params(nn_t *nn, param_t *out, int max)
@@ -129,10 +135,14 @@ static int list_params(nn_t *nn, param_t *out, int max)
   for (int L = 1; L < (int)nn->depth; L++) {
     size_t nw, nb;
     shape(nn, L, &nw, &nb);
+    float *wm1 = nn->weight_moment1 ? nn->weight_moment1[L] : NULL;
+    float *wm2 = nn->weight_moment2 ? nn->weight_moment2[L] : NULL;
+    float *bm1 = nn->bias_moment1 ? nn->bias_moment1[L] : NULL;
+    float *bm2 = nn->bias_moment2 ? nn->bias_moment2[L] : NULL;
     for (size_t i = 0; i < nw && n < max; i++)
-      out[n++] = (param_t){&nn->weight[L][i], L, false};
+      out[n++] = (param_t){&nn->weight[L][i], L, false, wm1 ? wm1 + i : NULL, wm2 ? wm2 + i : NULL};
     for (size_t i = 0; i < nb && n < max; i++)
-      out[n++] = (param_t){&nn->bias[L][i], L, true};
+      out[n++] = (param_t){&nn->bias[L][i], L, true, bm1 ? bm1 + i : NULL, bm2 ? bm2 + i : NULL};
   }
   return n;
 }
@@ -476,6 +486,217 @@ static void check_dropout(void)
   nn_free(nn);
 }
 
+// Optimizers. Each update, an SGD twin with the model's current weights
+// trains on the same samples at rate 2^20, which makes its change the
+// gradient the model's optimizer is about to receive, times 2^20 (so
+// rounding against the weight loses almost nothing of it). Then the model
+// trains, and its moments must match a reference Momentum or Adam run in
+// double on those gradients, and each weight's change must be the one its
+// own (float) moments call for.
+#define GRAD_RATE 1048576.0f
+#define OPT_RATE 0.05f
+#define UPDATES 8
+
+typedef struct {
+  const char *name;
+  nn_t *(*build)(void);
+  int batch;     // batch size (and BPTT depth, for a recurrent model)
+  int samples;   // per update: batch, or fewer, flushed
+  bool recurrent;
+} opt_case_t;
+
+static nn_t *opt_fc(void)
+{
+  nn_t *nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 3, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  add(nn, LAYER_TYPE_FC, 5, ACTIVATION_FUNCTION_TYPE_TANH, NULL);
+  add(nn, LAYER_TYPE_FC, 4, ACTIVATION_FUNCTION_TYPE_SILU, NULL);
+  add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  return nn;
+}
+
+static nn_t *opt_cnn(void)
+{
+  nn_t *nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 2 * 7 * 7, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  cnn_t c = {7, 7, 2, 3, 3, 2, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &c);
+  pool_t p = {4, 4, 3, 2, 2, POOLING_TYPE_MAX, 0, 0};
+  add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &p);
+  add(nn, LAYER_TYPE_OUTPUT, 3, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  return nn;
+}
+
+static nn_t *opt_recurrent(layer_type_t type)
+{
+  nn_t *nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 3, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  add(nn, type, 4, ACTIVATION_FUNCTION_TYPE_TANH, NULL);
+  add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  return nn;
+}
+static nn_t *opt_rnn(void) { return opt_recurrent(LAYER_TYPE_RNN); }
+static nn_t *opt_lstm(void) { return opt_recurrent(LAYER_TYPE_LSTM); }
+static nn_t *opt_gru(void) { return opt_recurrent(LAYER_TYPE_GRU); }
+
+static bool train_samples(nn_t *nn, sequence_t *s, int batch, float rate)
+{
+  nn_reset_state(nn);
+  bool ok = true;
+  for (int t = 0; t < s->steps; t++)
+    ok = ok && nn_train_checked(nn, s->in[t], s->target[t], rate, NULL) == NN_ERROR_NONE;
+  if (ok && s->steps < batch)
+    ok = nn_train_flush(nn, rate) == NN_ERROR_NONE;
+  return ok && nn->batch_count == 0;
+}
+
+static float ulp(float x)
+{
+  x = fabsf(x);
+  return nextafterf(x, INFINITY) - x;
+}
+
+static bool all_moments_zero(const param_t *params, int n)
+{
+  for (int i = 0; i < n; i++)
+    if ((params[i].m1 && *params[i].m1 != 0.0f) || (params[i].m2 && *params[i].m2 != 0.0f))
+      return false;
+  return true;
+}
+
+// The worst of one comparison over a whole run.
+typedef struct {
+  float excess; // > 1 fails
+  int step, at;
+  double lib, ref;
+} opt_worst_t;
+
+static void opt_note(opt_worst_t *w, double lib, double ref, double tol, int step, int at)
+{
+  const float excess = (float)(fabs(lib - ref) / tol);
+  if (excess > w->excess || !(excess == excess))
+    *w = (opt_worst_t){excess, step, at, lib, ref};
+}
+
+static void opt_report(const char *what, const char *quantity, const opt_worst_t *w)
+{
+  CHECK(w->excess <= 1.0f, "%s: %s of parameter %d at update %d is %.9g, should be %.9g", what, quantity, w->at, w->step,
+        w->lib, w->ref);
+}
+
+static void check_optimizer(const opt_case_t *c, nn_optimizer_t optimizer)
+{
+  const bool adam = optimizer == NN_OPTIMIZER_ADAM;
+  const float beta1 = 0.9f, beta2 = 0.999f, epsilon = 1e-8f;
+  char what[96];
+  snprintf(what, sizeof(what), "%s, %s", adam ? "Adam" : "Momentum", c->name);
+  srand(1);
+  nn_t *nn = c->build();
+  srand(1);
+  nn_t *twin = c->build();
+  bool ok = nn_set_optimizer(nn, optimizer, beta1, adam ? beta2 : 0.0f, adam ? epsilon : 0.0f) == NN_ERROR_NONE;
+  if (c->batch > 1) {
+    ok = ok && nn_set_batch_size(nn, c->batch) == NN_ERROR_NONE && nn_set_batch_size(twin, c->batch) == NN_ERROR_NONE;
+    if (c->recurrent)
+      ok = ok && nn_set_bptt_depth(nn, c->batch) == NN_ERROR_NONE && nn_set_bptt_depth(twin, c->batch) == NN_ERROR_NONE;
+  }
+  CHECK(ok, "%s: couldn't set the model up", what);
+  static param_t params[MAX_PARAMS], twin_params[MAX_PARAMS];
+  static double m[MAX_PARAMS], v[MAX_PARAMS], m_scale[MAX_PARAMS], old[MAX_PARAMS];
+  const int n = list_params(nn, params, MAX_PARAMS);
+  CHECK(n < MAX_PARAMS && list_params(twin, twin_params, MAX_PARAMS) == n, "%s: parameter lists differ", what);
+  bool have_moments = true;
+  for (int i = 0; i < n; i++)
+    have_moments = have_moments && params[i].m1 && (params[i].m2 != NULL) == adam;
+  CHECK(have_moments, "%s: the moments aren't allocated as expected", what);
+  if (!ok || !have_moments) {
+    nn_free(twin);
+    nn_free(nn);
+    return;
+  }
+  memset(m, 0, sizeof(m));
+  memset(v, 0, sizeof(v));
+  memset(m_scale, 0, sizeof(m_scale));
+  opt_worst_t w_m1 = {0}, w_m2 = {0}, w_p = {0};
+  int t = 0; // updates since the optimizer was set
+  bool trained = true, counted = true, reset = true;
+  for (int step = 1; step <= UPDATES; step++) {
+    if (step == UPDATES / 2 + 1) {
+      // Setting the optimizer again (for Adam, by way of another) must
+      // start over: zero moments, and Adam's step count back to 0.
+      if (adam)
+        nn_set_optimizer(nn, NN_OPTIMIZER_MOMENTUM, beta1, 0.0f, 0.0f);
+      nn_set_optimizer(nn, optimizer, beta1, adam ? beta2 : 0.0f, adam ? epsilon : 0.0f);
+      list_params(nn, params, MAX_PARAMS); // the buffers may have moved
+      reset = reset && nn->adam_step == 0 && all_moments_zero(params, n);
+      memset(m, 0, sizeof(m));
+      memset(v, 0, sizeof(v));
+      memset(m_scale, 0, sizeof(m_scale));
+      t = 0;
+    }
+    sequence_t s = make_sequence(nn, c->samples, step, false);
+    for (int i = 0; i < n; i++)
+      old[i] = *twin_params[i].p = *params[i].p;
+    trained = trained && train_samples(twin, &s, c->batch, GRAD_RATE) && train_samples(nn, &s, c->batch, OPT_RATE);
+    t++;
+    if (adam)
+      counted = counted && nn->adam_step == (uint32_t)t;
+    const double bc1 = 1.0 - pow(beta1, t), bc2 = 1.0 - pow(beta2, t);
+    for (int i = 0; i < n; i++) {
+      const double g = ((double)*twin_params[i].p - old[i]) / GRAD_RATE;
+      // The reference moments. m_scale bounds m's rounding, which
+      // cancellation can make large next to m itself.
+      if (adam) {
+        m[i] = beta1 * m[i] + (1.0 - beta1) * g;
+        v[i] = beta2 * v[i] + (1.0 - beta2) * g * g;
+        m_scale[i] = beta1 * m_scale[i] + (1.0 - beta1) * fabs(g);
+      } else {
+        m[i] = beta1 * m[i] + g;
+        m_scale[i] = beta1 * m_scale[i] + fabs(g);
+      }
+      const double m1 = *params[i].m1;
+      opt_note(&w_m1, m1, m[i], 1e-5 * m_scale[i] + 1e-30, step, i);
+      // v's tolerance is looser: under -Ofast's associative math, clang
+      // regroups beta2 * v + (1 - beta2) * g * g so that it subtracts
+      // nearly equal terms, losing up to about 6e-5 of v (v is at least
+      // 0.001 * g * g), harmlessly. gcc stays within float rounding.
+      if (adam)
+        opt_note(&w_m2, *params[i].m2, v[i], 2e-4 * v[i] + 1e-30, step, i);
+      // The change its own moments call for.
+      const double change =
+          adam ? OPT_RATE * (m1 / bc1) / (sqrt(*params[i].m2 / bc2) + epsilon) : OPT_RATE * m1;
+      opt_note(&w_p, *params[i].p, old[i] + change, 2.0 * ulp((float)old[i]) + 1e-5 * fabs(change) + 1e-30, step, i);
+    }
+  }
+  CHECK(trained, "%s: training failed, or left a partial batch", what);
+  opt_report(what, "the first moment", &w_m1);
+  if (adam) {
+    opt_report(what, "the second moment", &w_m2);
+    CHECK(counted, "%s: Adam's step count didn't advance once per update", what);
+  }
+  opt_report(what, "the updated value", &w_p);
+  CHECK(reset, "%s: setting the optimizer again didn't start it over", what);
+  nn_free(twin);
+  nn_free(nn);
+}
+
+static void check_optimizers(void)
+{
+  const opt_case_t cases[] = {
+      {"FC", opt_fc, 1, 1, false},
+      {"FC, batches of 3", opt_fc, 3, 3, false},
+      {"FC, 2 samples of a batch of 3, flushed", opt_fc, 3, 2, false},
+      {"CNN and POOL", opt_cnn, 1, 1, false},
+      {"RNN, full BPTT", opt_rnn, MAX_STEPS, MAX_STEPS, true},
+      {"LSTM, full BPTT", opt_lstm, MAX_STEPS, MAX_STEPS, true},
+      {"GRU, full BPTT", opt_gru, MAX_STEPS, MAX_STEPS, true},
+  };
+  for (size_t k = 0; k < sizeof(cases) / sizeof(cases[0]); k++) {
+    check_optimizer(&cases[k], NN_OPTIMIZER_MOMENTUM);
+    check_optimizer(&cases[k], NN_OPTIMIZER_ADAM);
+  }
+}
+
 // Every weight and bias of nn, as one buffer, for comparing two models.
 static float *all_params(nn_t *nn, int *n)
 {
@@ -527,5 +748,6 @@ int main(int argc, char *argv[])
   check_recurrent();
   check_dropout();
   check_batches();
+  check_optimizers();
   return test_finish(argv[0]);
 }
