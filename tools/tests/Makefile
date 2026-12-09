@@ -25,15 +25,55 @@ PROGRAMS += test_models_clang
 CLANG_CFLAGS = $(filter-out -flto,$(CFLAGS)) -Wno-deprecated-ofast -ftrivial-auto-var-init=pattern
 endif
 
-.PHONY: all test clean
+# Compiler warnings: every library source compiled with -Wall -Wextra
+# -Werror by gcc and, if installed, clang (with the library's CFLAGS, so
+# the same optimizations run that produce warnings), and every source that
+# ships into firmware compiled the same way by the GNU Arm Embedded
+# toolchain, if installed, with the examples' Cortex-M33 flags (see their
+# `make stm32`). ARM catches what the host can't: there uint32_t is
+# unsigned long, and int and float sizes differ from x86's. -flto is
+# dropped because it defers optimization, and the warnings that come out of
+# it, to link time. Nothing is linked or kept; the objects go to /dev/null.
+WARN_FLAGS = -Wall -Wextra -Werror
+HOST_SOURCES = $(addprefix ../../,nn.c data_prep.c audio_features.c fft.c wav_reader.c)
+DEVICE_SOURCES = $(addprefix ../../,nn.c audio_features.c fft.c) \
+	$(addprefix ../../examples/prosthetic_hand/,emg_features.c intent_decoder.c) \
+	$(addprefix ../../examples/predictive_maintenance/,vibration_features.c health_monitor.c)
+ARM_CC ?= arm-none-eabi-gcc
+ARM_CFLAGS = -mcpu=cortex-m33 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard -Os -I../..
+HAVE_ARM_CC := $(shell command -v $(ARM_CC) 2>/dev/null)
+
+.PHONY: all test warnings clean
 
 all: $(PROGRAMS)
+
+warnings:
+	@check() { cmd=$$1; shift; n=0; \
+		for f in "$$@"; do $$cmd -c $$f -o /dev/null || n=$$((n+1)); done; return $$n; }; \
+	check "$(CC) $(filter-out -flto,$(CFLAGS)) $(WARN_FLAGS)" $(HOST_SOURCES) > warnings_cc.log 2>&1 & cc=$$!; \
+	files=$(words $(HOST_SOURCES)); compilers="$(CC)"; skipped=""; \
+	if [ -n "$(CLANG)" ]; then \
+		check "$(CLANG) $(CLANG_CFLAGS) $(WARN_FLAGS)" $(HOST_SOURCES) > warnings_clang.log 2>&1 & clang=$$!; \
+		files=$$((files+$(words $(HOST_SOURCES)))); compilers="$$compilers, clang"; \
+	else skipped="$$skipped clang"; fi; \
+	if [ -n "$(HAVE_ARM_CC)" ]; then \
+		check "$(ARM_CC) $(ARM_CFLAGS) $(WARN_FLAGS)" $(DEVICE_SOURCES) > warnings_arm.log 2>&1 & arm=$$!; \
+		files=$$((files+$(words $(DEVICE_SOURCES)))); compilers="$$compilers, $(ARM_CC)"; \
+	else skipped="$$skipped $(ARM_CC)"; fi; \
+	failed=0; \
+	wait $$cc || failed=$$((failed+$$?)); cat warnings_cc.log; \
+	if [ -n "$(CLANG)" ]; then wait $$clang || failed=$$((failed+$$?)); cat warnings_clang.log; fi; \
+	if [ -n "$(HAVE_ARM_CC)" ]; then wait $$arm || failed=$$((failed+$$?)); cat warnings_arm.log; fi; \
+	echo "warnings: $$files compiles ($$compilers), $$failed failed"; \
+	if [ -n "$$skipped" ]; then echo "warnings: skipped (not installed):$$skipped"; fi; \
+	[ $$failed -eq 0 ]
 
 # Runs every test, even after one fails, then fails if any did. The
 # messages the library prints to stderr as it refuses bad input (the point
 # of many tests) go to <program>.log instead of the screen.
 test: $(PROGRAMS)
 	@status=0; \
+	$(MAKE) --no-print-directory warnings || status=1; \
 	./test_models 2> test_models.log || status=1; \
 	if [ -x test_models_clang ]; then ./test_models_clang 2> test_models_clang.log || status=1; \
 	else echo "test_models_clang: skipped (clang not installed)"; fi; \

@@ -85,9 +85,10 @@ tags:
 check:
 	cppcheck --enable=all --inconclusive .
 
-# Regression tests: saving and loading models in every format, the CSV
-# loader, and the MNIST example's data preparation. A few seconds, no
-# datasets. See tools/tests/README.md.
+# Regression tests: compiler warnings (gcc, clang, and ARM if installed),
+# saving and loading models in every format, the CSV loader, and the MNIST
+# example's data preparation. A few seconds, no datasets. See
+# tools/tests/README.md.
 test:
 	$(MAKE) -C tools/tests test
 
