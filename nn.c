@@ -3794,7 +3794,8 @@ static nn_error_t nn_close_written_file(FILE *file)
 // per layer are exactly quantized_layer_shape()'s output)
 nn_error_t nn_save_model_inplace(nn_t *nn, const char *path)
 {
-  if (!nn)
+  // See nn_save_model_ascii() for why this comes before fopen().
+  if (!nn || !nn_params_finite(nn, "nn_save_model_inplace"))
     return NN_ERROR_INVALID_ARGUMENT;
   FILE *file = fopen(path, "wb");
   if (!file)
@@ -4339,6 +4340,12 @@ nn_t *nn_load_model_inplace_copy(const uint8_t *data, size_t size)
 // from before this, written with "%f", load as they always did.)
 nn_error_t nn_save_model_ascii(nn_t *nn, const char *path)
 {
+  // Every loader refuses a model with a NaN or infinite weight, bias, or
+  // scale, so don't write one: checked before fopen(), so that a training
+  // run that diverged doesn't replace the last good model at `path` with
+  // a file nothing can load.
+  if (!nn || !nn_params_finite(nn, "nn_save_model_ascii"))
+    return NN_ERROR_INVALID_ARGUMENT;
   FILE *file = fopen(path, "w");
   if (file == NULL)
     return NN_ERROR_FILE_WRITE;
@@ -4432,6 +4439,9 @@ nn_error_t nn_save_model_ascii(nn_t *nn, const char *path)
 // Exports a neural net model as raw binary
 nn_error_t nn_save_model_binary(nn_t *nn, const char *path)
 {
+  // See nn_save_model_ascii() for why this comes before fopen().
+  if (!nn || !nn_params_finite(nn, "nn_save_model_binary"))
+    return NN_ERROR_INVALID_ARGUMENT;
   FILE *file = fopen(path, "wb");
   if (!file)
     return NN_ERROR_FILE_WRITE;

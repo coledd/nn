@@ -15,9 +15,10 @@
 //    A file in the old ascii format, whose "%f" kept only 6 decimal
 //    places, must still load, and predict close to the original. Config
 //    fields the ascii format doesn't store must load as zeros.
-// 2. NaN and infinity. Every loader must refuse a model whose weights,
-//    biases, or scales hold one, and accept the largest, smallest, and
-//    signed-zero finite values. nn_add_layer() must refuse a NaN dropout
+// 2. NaN and infinity. Every saver must refuse a model whose weights,
+//    biases, or scales hold one, leaving the file already at its path
+//    alone, and every loader must refuse a file that holds one. The
+//    largest, smallest, and signed-zero finite values must save and load. nn_add_layer() must refuse a NaN dropout
 //    rate, and nn_quantize() must turn a NaN weight into 0.
 // 3. Read-only models. A model nn_load_model_inplace() aliases into its
 //    buffer must refuse to train or quantize, and leave the buffer as it
@@ -297,42 +298,123 @@ static void check_round_trips(const char *name, nn_t *nn)
   check_ascii_config(name, txt);
 }
 
-// Saves `nn` in every format, loads it every way, and checks each load
-// succeeds or fails as `want_ok` says.
-static void check_loads(const char *what, nn_t *nn, int want_ok)
+// The three files check_loads() and check_refused() save to. Copied out
+// of test_path()'s rotating buffers, so other calls can't overwrite them.
+static char txt_path[600], bin_path[600], inp_path[600];
+
+static void set_paths(void)
 {
-  const char *txt = test_path("v.txt"), *bin = test_path("v.bin"), *inp = test_path("v.inplace");
+  snprintf(txt_path, sizeof(txt_path), "%s", test_path("v.txt"));
+  snprintf(bin_path, sizeof(bin_path), "%s", test_path("v.bin"));
+  snprintf(inp_path, sizeof(inp_path), "%s", test_path("v.inplace"));
+}
+
+// Loads the files at txt_path, bin_path, and inp_path every way each can
+// be loaded, and checks each load succeeds or fails as `want_ok` says.
+static void load_all(const char *what, int want_ok)
+{
   const char *verdict = want_ok ? "refused it" : "accepted it";
-  nn_t *m;
-  if (nn_save_model_ascii(nn, txt) == NN_ERROR_NONE) {
-    m = nn_load_model_ascii(txt);
-    CHECK((m != NULL) == want_ok, "%s: nn_load_model_ascii() %s", what, verdict);
-    nn_free(m);
-  } else {
-    CHECK(0, "%s: ascii save failed", what);
+  nn_t *m = nn_load_model_ascii(txt_path);
+  CHECK((m != NULL) == want_ok, "%s: nn_load_model_ascii() %s", what, verdict);
+  nn_free(m);
+  m = nn_load_model_binary(bin_path);
+  CHECK((m != NULL) == want_ok, "%s: nn_load_model_binary() %s", what, verdict);
+  nn_free(m);
+  m = load_buffer(bin_path, nn_load_model_memory, NULL);
+  CHECK((m != NULL) == want_ok, "%s: nn_load_model_memory() %s", what, verdict);
+  nn_free(m);
+  unsigned char *buf = NULL;
+  m = load_buffer(inp_path, nn_load_model_inplace, &buf);
+  CHECK((m != NULL) == want_ok, "%s: nn_load_model_inplace() %s", what, verdict);
+  nn_free(m);
+  free(buf);
+  m = load_buffer(inp_path, nn_load_model_inplace_copy, NULL);
+  CHECK((m != NULL) == want_ok, "%s: nn_load_model_inplace_copy() %s", what, verdict);
+  nn_free(m);
+}
+
+// Saves `nn` in every format, which must succeed, then loads it every
+// way, which must too.
+static void check_loads(const char *what, nn_t *nn)
+{
+  set_paths();
+  CHECK(nn_save_model_ascii(nn, txt_path) == NN_ERROR_NONE, "%s: ascii save failed", what);
+  CHECK(nn_save_model_binary(nn, bin_path) == NN_ERROR_NONE, "%s: binary save failed", what);
+  CHECK(nn_save_model_inplace(nn, inp_path) == NN_ERROR_NONE, "%s: inplace save failed", what);
+  load_all(what, 1);
+}
+
+// Replaces the one place `from` appears in the file at `path` with `to`.
+// False, changing nothing, unless it appears exactly once.
+static bool replace_once(const char *path, const void *from, size_t from_len, const void *to, size_t to_len)
+{
+  size_t size;
+  unsigned char *buf = test_read_file(path, &size);
+  if (!buf)
+    return false;
+  size_t at = 0, found = 0;
+  for (size_t i = 0; i + from_len <= size; i++) {
+    if (memcmp(buf + i, from, from_len) == 0) {
+      at = i;
+      found++;
+    }
   }
-  if (nn_save_model_binary(nn, bin) == NN_ERROR_NONE) {
-    m = nn_load_model_binary(bin);
-    CHECK((m != NULL) == want_ok, "%s: nn_load_model_binary() %s", what, verdict);
-    nn_free(m);
-    m = load_buffer(bin, nn_load_model_memory, NULL);
-    CHECK((m != NULL) == want_ok, "%s: nn_load_model_memory() %s", what, verdict);
-    nn_free(m);
-  } else {
-    CHECK(0, "%s: binary save failed", what);
+  bool ok = found == 1;
+  if (ok) {
+    FILE *f = fopen(path, "wb");
+    ok = f && fwrite(buf, 1, at, f) == at && fwrite(to, 1, to_len, f) == to_len &&
+         fwrite(buf + at + from_len, 1, size - at - from_len, f) == size - at - from_len;
+    ok = f && fclose(f) == 0 && ok;
   }
-  if (nn_save_model_inplace(nn, inp) == NN_ERROR_NONE) {
-    unsigned char *buf = NULL;
-    m = load_buffer(inp, nn_load_model_inplace, &buf);
-    CHECK((m != NULL) == want_ok, "%s: nn_load_model_inplace() %s", what, verdict);
-    nn_free(m);
+  free(buf);
+  return ok;
+}
+
+// A value no test model holds, so it can be found in a saved file and
+// replaced there.
+#define SENTINEL 1234.5678f
+
+// For `nn` with the non-finite `bad` at *p: every saver must refuse it and
+// leave the file already at its path as it was. Then, so the loaders'
+// refusal is still tested, the model is saved with SENTINEL at *p, and
+// SENTINEL replaced in each file with `bad`, written as the savers wrote
+// it before they refused: in ascii, "%.9g"; otherwise, its bytes.
+static void check_refused(const char *what, nn_t *nn, float *p, float bad)
+{
+  set_paths();
+  const char *paths[3] = {txt_path, bin_path, inp_path};
+  static const char before[] = "a model saved earlier\n";
+  for (int f = 0; f < 3; f++)
+    test_write_file(paths[f], before);
+  *p = bad;
+  CHECK(nn_save_model_ascii(nn, txt_path) == NN_ERROR_INVALID_ARGUMENT, "%s: nn_save_model_ascii() didn't refuse",
+        what);
+  CHECK(nn_save_model_binary(nn, bin_path) == NN_ERROR_INVALID_ARGUMENT, "%s: nn_save_model_binary() didn't refuse",
+        what);
+  CHECK(nn_save_model_inplace(nn, inp_path) == NN_ERROR_INVALID_ARGUMENT,
+        "%s: nn_save_model_inplace() didn't refuse", what);
+  for (int f = 0; f < 3; f++) {
+    size_t size;
+    unsigned char *buf = test_read_file(paths[f], &size);
+    CHECK(buf && size == strlen(before) && memcmp(buf, before, size) == 0, "%s: a refused save changed %s", what,
+          paths[f]);
     free(buf);
-    m = load_buffer(inp, nn_load_model_inplace_copy, NULL);
-    CHECK((m != NULL) == want_ok, "%s: nn_load_model_inplace_copy() %s", what, verdict);
-    nn_free(m);
-  } else {
-    CHECK(0, "%s: inplace save failed", what);
   }
+
+  *p = SENTINEL;
+  CHECK(nn_save_model_ascii(nn, txt_path) == NN_ERROR_NONE && nn_save_model_binary(nn, bin_path) == NN_ERROR_NONE &&
+            nn_save_model_inplace(nn, inp_path) == NN_ERROR_NONE,
+        "%s: saving with %g in its place failed", what, (double)SENTINEL);
+  char good_text[32], bad_text[32];
+  snprintf(good_text, sizeof(good_text), "%.9g", (double)SENTINEL);
+  snprintf(bad_text, sizeof(bad_text), "%.9g", (double)bad);
+  const float good = SENTINEL;
+  bool patched = replace_once(txt_path, good_text, strlen(good_text), bad_text, strlen(bad_text)) &&
+                 replace_once(bin_path, &good, sizeof(good), &bad, sizeof(bad)) &&
+                 replace_once(inp_path, &good, sizeof(good), &bad, sizeof(bad));
+  CHECK(patched, "%s: couldn't find %g exactly once in each saved file", what, (double)SENTINEL);
+  if (patched)
+    load_all(what, 0);
 }
 
 static int has_params(nn_t *nn, int layer)
@@ -372,13 +454,17 @@ static void check_non_finite(void)
               p = which == 0 ? &nn->weight_scale[layer][0] : &nn->bias_scale[layer];
             else
               p = which == 0 ? &nn->weight[layer][0] : &nn->bias[layer][0];
-            *p = values[v];
             char what[160];
             snprintf(what, sizeof(what), "%s%s layer %d %s = %s", quant ? "quantized " : "", models[mi].name, layer,
                      quant ? (which == 0 ? "weight_scale[0]" : "bias_scale")
                            : (which == 0 ? "weight[0]" : "bias[0]"),
                      value_names[v]);
-            check_loads(what, nn, isfinite(values[v]));
+            if (isfinite(values[v])) {
+              *p = values[v];
+              check_loads(what, nn);
+            } else {
+              check_refused(what, nn, p, values[v]);
+            }
             nn_free(nn);
           }
         }

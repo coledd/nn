@@ -428,6 +428,10 @@ uint32_t nn_version(void);
 nn_t *nn_init(void);
 void nn_free(nn_t *nn);
 nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activation, void *config);
+// Every saver (these two, nn_save_model_inplace(), and nn_save_model())
+// returns NN_ERROR_INVALID_ARGUMENT, without opening `path`, for a model
+// holding a NaN or infinite weight, bias, or quantization scale, which
+// every loader would refuse: a file already at `path` is left as it was.
 nn_error_t nn_save_model_ascii(nn_t *nn, const char *path);
 nn_error_t nn_save_model_binary(nn_t *nn, const char *path);
 // Every loader below returns NULL for a model whose file is malformed, and
