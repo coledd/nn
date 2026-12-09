@@ -236,14 +236,12 @@ int main(int argc, char *argv[]) {
       epochs_since_improvement = 0;
       // Save back in the same format the model was loaded from when
       // resuming, same rationale as examples/character_recognition/train_cnn.c's identical block.
-      if (resuming && existing_format == NN_MODEL_FORMAT_INPLACE) {
-        nn_save_model_inplace(nn, (char *)model_path);
-      } else if (resuming && existing_format == NN_MODEL_FORMAT_BINARY) {
-        nn_save_model_binary(nn, (char *)model_path);
-      } else if (resuming && existing_format == NN_MODEL_FORMAT_ASCII) {
-        nn_save_model_ascii(nn, (char *)model_path);
-      } else {
-        nn_save_model(nn, (char *)model_path);
+      // A model that can't be saved ends the run: training on would only
+      // report progress that never reaches the file.
+      nn_error_t save_err = nn_save_model_format(nn, model_path, resuming ? existing_format : NN_MODEL_FORMAT_UNKNOWN);
+      if (save_err != NN_ERROR_NONE) {
+        fprintf(stderr, "Error: could not save the model to %s (error %d).\n", model_path, (int)save_err);
+        exit(1);
       }
     } else {
       epochs_since_improvement++;

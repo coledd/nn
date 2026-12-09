@@ -73,13 +73,7 @@ int main(int argc, char *argv[]) {
   // the path ends in ".bin", which silently changes the format on a
   // binary-formatted file with some other extension; nn_model_format()
   // instead reports what the file actually is).
-  nn_error_t save_err;
-  switch (format) {
-    case NN_MODEL_FORMAT_ASCII:   save_err = nn_save_model_ascii(nn, temp_path); break;
-    case NN_MODEL_FORMAT_BINARY:  save_err = nn_save_model_binary(nn, temp_path); break;
-    case NN_MODEL_FORMAT_INPLACE: save_err = nn_save_model_inplace(nn, temp_path); break;
-    default:                      save_err = NN_ERROR_INVALID_ARGUMENT; break;
-  }
+  nn_error_t save_err = nn_save_model_format(nn, temp_path, format);
   nn_free(nn);
   if (save_err != NN_ERROR_NONE || rename(temp_path, model_path) != 0) {
     fprintf(stderr, "Error: Failed to save model: %s\n", model_path);

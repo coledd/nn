@@ -30,6 +30,10 @@
 //    optimizer and the hyperparameters that would make training ruin the
 //    weights, without changing the model, and accept the edges of what's
 //    allowed.
+// 6. Saving in a chosen format. nn_save_model_format() must write the
+//    same file the matching saver does, choose by extension for
+//    NN_MODEL_FORMAT_UNKNOWN, and refuse any other format without
+//    creating a file.
 
 #include <float.h>
 #include <math.h>
@@ -622,6 +626,53 @@ static bool train_steps(nn_t *nn, int first, int steps)
   return ok;
 }
 
+static void check_save_format(void)
+{
+  // Every path copied out of test_path()'s rotating buffers.
+  char want[4][600], got[600];
+  snprintf(want[NN_MODEL_FORMAT_ASCII], sizeof(want[0]), "%s", test_path("f_ascii"));
+  snprintf(want[NN_MODEL_FORMAT_BINARY], sizeof(want[0]), "%s", test_path("f_binary"));
+  snprintf(want[NN_MODEL_FORMAT_INPLACE], sizeof(want[0]), "%s", test_path("f_inplace"));
+  srand(1);
+  nn_t *nn = fc_model();
+  CHECK(nn_save_model_ascii(nn, want[NN_MODEL_FORMAT_ASCII]) == NN_ERROR_NONE &&
+            nn_save_model_binary(nn, want[NN_MODEL_FORMAT_BINARY]) == NN_ERROR_NONE &&
+            nn_save_model_inplace(nn, want[NN_MODEL_FORMAT_INPLACE]) == NN_ERROR_NONE,
+        "save format: saving the reference files failed");
+  static const struct {
+    nn_model_format_t format;
+    const char *name;    // file to save to
+    nn_model_format_t as; // the format it must be written in
+  } cases[] = {
+    {NN_MODEL_FORMAT_ASCII, "f.model", NN_MODEL_FORMAT_ASCII},
+    {NN_MODEL_FORMAT_ASCII, "f.bin", NN_MODEL_FORMAT_ASCII}, // the format given wins over the extension
+    {NN_MODEL_FORMAT_BINARY, "f.model", NN_MODEL_FORMAT_BINARY},
+    {NN_MODEL_FORMAT_INPLACE, "f.model", NN_MODEL_FORMAT_INPLACE},
+    {NN_MODEL_FORMAT_UNKNOWN, "f.txt", NN_MODEL_FORMAT_ASCII},
+    {NN_MODEL_FORMAT_UNKNOWN, "f.BIN", NN_MODEL_FORMAT_BINARY},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    snprintf(got, sizeof(got), "%s", test_path(cases[i].name));
+    nn_error_t e = nn_save_model_format(nn, got, cases[i].format);
+    CHECK(e == NN_ERROR_NONE && test_same_file(got, want[cases[i].as]),
+          "save format: format %d to %s returned %d or wrote the wrong file", (int)cases[i].format, cases[i].name,
+          (int)e);
+    remove(got);
+  }
+  const int bad[] = {-1, 4, 100};
+  for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+    snprintf(got, sizeof(got), "%s", test_path("f_bad.txt"));
+    nn_error_t e = nn_save_model_format(nn, got, (nn_model_format_t)bad[i]);
+    FILE *f = fopen(got, "rb");
+    CHECK(e == NN_ERROR_INVALID_ARGUMENT && f == NULL, "save format: format %d returned %d%s", bad[i], (int)e,
+          f ? " and created a file" : "");
+    if (f)
+      fclose(f);
+    remove(got);
+  }
+  nn_free(nn);
+}
+
 static void check_optimizer_args(void)
 {
   // Arguments nn_set_optimizer() must refuse: each would make training
@@ -727,6 +778,7 @@ int main(int argc, char *argv[])
   check_read_only();
   check_training();
   check_optimizer_args();
+  check_save_format();
   test_remove_dir();
   (void)argc;
   return test_finish(argv[0]);

@@ -48,13 +48,7 @@ int main(int argc, char *argv[])
     return 1;
   }
   // Save the dequantized network in the same format the input model was in.
-  nn_error_t save_err;
-  switch (format) {
-    case NN_MODEL_FORMAT_ASCII:   save_err = nn_save_model_ascii(network, output_model); break;
-    case NN_MODEL_FORMAT_BINARY:  save_err = nn_save_model_binary(network, output_model); break;
-    case NN_MODEL_FORMAT_INPLACE: save_err = nn_save_model_inplace(network, output_model); break;
-    default:                      save_err = NN_ERROR_INVALID_ARGUMENT; break;
-  }
+  nn_error_t save_err = nn_save_model_format(network, output_model, format);
   if (save_err != NN_ERROR_NONE) {
     fprintf(stderr, "Failed to save dequantized model: %s\n", output_model);
     nn_free(network);

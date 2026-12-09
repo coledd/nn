@@ -4596,6 +4596,22 @@ nn_error_t nn_save_model(nn_t *nn, const char *path)
   return is_binary ? nn_save_model_binary(nn, path) : nn_save_model_ascii(nn, path);
 }
 
+// See the comment on this in nn.h.
+nn_error_t nn_save_model_format(nn_t *nn, const char *path, nn_model_format_t format)
+{
+  switch (format) {
+    case NN_MODEL_FORMAT_ASCII:
+      return nn_save_model_ascii(nn, path);
+    case NN_MODEL_FORMAT_BINARY:
+      return nn_save_model_binary(nn, path);
+    case NN_MODEL_FORMAT_INPLACE:
+      return nn_save_model_inplace(nn, path);
+    case NN_MODEL_FORMAT_UNKNOWN:
+      return nn_save_model(nn, path);
+  }
+  return NN_ERROR_INVALID_ARGUMENT;
+}
+
 // True for the layer types nn_remove_neuron() can't remove a neuron from,
 // or remove a neuron through when they come next -- see the comment in
 // nn_remove_neuron() for why each one is excluded.

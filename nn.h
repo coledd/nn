@@ -495,6 +495,13 @@ nn_t *nn_load_model(const char *path);
 // Saves a model file, writing binary format if `path` ends in ".bin"
 // (case-insensitive) and ascii format otherwise.
 nn_error_t nn_save_model(nn_t *nn, const char *path);
+// Saves a model file in `format`: one of the three formats, as
+// nn_model_format() reports them, or NN_MODEL_FORMAT_UNKNOWN to choose by
+// extension, as nn_save_model() does. Pair it with nn_model_format() to
+// save a model back in the format it was loaded from. Returns
+// NN_ERROR_INVALID_ARGUMENT for any other `format`, and otherwise what the
+// saver it calls returns.
+nn_error_t nn_save_model_format(nn_t *nn, const char *path, nn_model_format_t format);
 float nn_error(nn_t *nn, float *inputs, float *targets);
 // One training step: see nn_train_checked() in nn.c. Returns
 // NN_ERROR_NONE and stores the error from before the update in *loss

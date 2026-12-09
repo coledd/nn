@@ -92,7 +92,11 @@ static float fitted_accuracy(nn_t *nn, fitting_t *fits, int count, const char *c
 {
   float scratch[EF_FEATURES + INTENT_COUNT];
   float total = 0.0f;
-  nn_save_model_binary(nn, (char *)copy_path);
+  nn_error_t save_err = nn_save_model_binary(nn, copy_path);
+  if (save_err != NN_ERROR_NONE) {
+    fprintf(stderr, "Error: could not save a copy of the model to %s (error %d).\n", copy_path, (int)save_err);
+    exit(1);
+  }
   for (int v = 0; v < count; v++) {
     nn_t *copy = nn_load_model_binary((char *)copy_path);
     nn_error_t err = copy == NULL ? NN_ERROR_FILE_READ
@@ -260,14 +264,12 @@ int main(int argc, char *argv[])
       // Save back in the same format the model was loaded from when
       // resuming, same rationale as ../character_recognition/train_fc.c's
       // identical block.
-      if (resuming && existing_format == NN_MODEL_FORMAT_INPLACE) {
-        nn_save_model_inplace(nn, (char *)model_path);
-      } else if (resuming && existing_format == NN_MODEL_FORMAT_BINARY) {
-        nn_save_model_binary(nn, (char *)model_path);
-      } else if (resuming && existing_format == NN_MODEL_FORMAT_ASCII) {
-        nn_save_model_ascii(nn, (char *)model_path);
-      } else {
-        nn_save_model(nn, (char *)model_path);
+      // A model that can't be saved ends the run: training on would only
+      // report progress that never reaches the file.
+      nn_error_t save_err = nn_save_model_format(nn, model_path, resuming ? existing_format : NN_MODEL_FORMAT_UNKNOWN);
+      if (save_err != NN_ERROR_NONE) {
+        fprintf(stderr, "Error: could not save the model to %s (error %d).\n", model_path, (int)save_err);
+        exit(1);
       }
     } else {
       epochs_since_improvement++;
