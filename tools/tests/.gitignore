@@ -1,5 +1,6 @@
 test_models
 test_models_clang
+test_alloc
 test_data
 test_mnist
 prepare_mnist

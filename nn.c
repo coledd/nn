@@ -2906,6 +2906,14 @@ nn_error_t nn_set_optimizer(nn_t *nn, nn_optimizer_t optimizer, float momentum, 
   }
   for (int layer = 1; layer < (int)nn->depth; layer++) {
     if (!nn_optimizer_alloc_layer(nn, layer)) {
+      // Some layers have this optimizer's buffers and some don't, and
+      // nn_train() would write through the missing ones. Fall back to SGD,
+      // which needs none: freeing every layer's buffers can't fail, and the
+      // model stays trainable. (The previous optimizer's buffers are
+      // already gone, and getting them back could fail too.)
+      nn->optimizer = NN_OPTIMIZER_SGD;
+      for (int l = 1; l < (int)nn->depth; l++)
+        nn_optimizer_alloc_layer(nn, l);
       return NN_ERROR_OUT_OF_MEMORY;
     }
   }

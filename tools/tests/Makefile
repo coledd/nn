@@ -9,7 +9,7 @@ include ../../common.mk
 TEST_CFLAGS = -Wall -Wextra -O2 -g -march=native -flto -I../..
 TEST_LDFLAGS = -lm -lmvec
 
-PROGRAMS = test_models test_data test_mnist prepare_mnist
+PROGRAMS = test_models test_alloc test_data test_mnist prepare_mnist
 
 # With clang installed, test_models runs a second time against an nn.o
 # built by clang: under -Ofast, clang deletes NaN and infinity tests that
@@ -37,6 +37,7 @@ test: $(PROGRAMS)
 	./test_models 2> test_models.log || status=1; \
 	if [ -x test_models_clang ]; then ./test_models_clang 2> test_models_clang.log || status=1; \
 	else echo "test_models_clang: skipped (clang not installed)"; fi; \
+	./test_alloc 2> test_alloc.log || status=1; \
 	./test_data 2> test_data.log || status=1; \
 	./test_mnist ./prepare_mnist 2> test_mnist.log || status=1; \
 	if [ $$status -eq 0 ]; then echo "All tests passed."; else echo "Some tests FAILED."; fi; \
@@ -50,6 +51,15 @@ data_prep.o: ../../data_prep.c ../../data_prep.h
 
 test_models: test_models.c test.h nn.o
 	$(CC) $(TEST_CFLAGS) test_models.c nn.o $(TEST_LDFLAGS) -o $@
+
+# test_alloc replaces calloc() with -Wl,--wrap=calloc, which only reaches
+# calls in ordinary object code, so it gets its own nn.c built with the
+# library's flags minus -flto.
+nn_nolto.o: ../../nn.c ../../nn.h
+	$(CC) $(filter-out -flto,$(CFLAGS)) -c $< -o $@
+
+test_alloc: test_alloc.c test.h nn_nolto.o
+	$(CC) $(filter-out -flto,$(TEST_CFLAGS)) test_alloc.c nn_nolto.o $(TEST_LDFLAGS) -Wl,--wrap=calloc -o $@
 
 test_data: test_data.c test.h data_prep.o
 	$(CC) $(TEST_CFLAGS) test_data.c data_prep.o $(TEST_LDFLAGS) -o $@
@@ -69,4 +79,4 @@ test_models_clang: test_models.c test.h nn_clang.o
 	$(CLANG) -Wall -Wextra -O2 -g -march=native -I../.. test_models.c nn_clang.o $(TEST_LDFLAGS) -o $@
 
 clean:
-	$(RM) $(PROGRAMS) test_models_clang nn.o nn_clang.o data_prep.o *.log
+	$(RM) $(PROGRAMS) test_models_clang nn.o nn_clang.o nn_nolto.o data_prep.o *.log

@@ -126,10 +126,9 @@ nn_error_t intent_decoder_fine_tune(const intent_decoder_t *id, nn_t *nn, const 
     }
   }
   // Back to plain SGD, which frees Adam's two moment buffers (twice the
-  // model's size) for the rest of the session. Needed after a failure too:
-  // if Adam's buffers didn't all fit, nn_set_optimizer() leaves Adam
-  // selected with some of them missing, and training would write through
-  // the missing ones. Switching to SGD can't fail on a writable model.
+  // model's size) for the rest of the session, after a failed step too.
+  // (If Adam's buffers didn't fit at all, nn_set_optimizer() has already
+  // switched to SGD.) Switching to SGD can't fail on a writable model.
   nn_set_optimizer(nn, NN_OPTIMIZER_SGD, 0.0f, 0.0f, 0.0f);
   return err;
 }
