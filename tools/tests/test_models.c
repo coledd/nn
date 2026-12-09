@@ -34,10 +34,19 @@
 //    same file the matching saver does, choose by extension for
 //    NN_MODEL_FORMAT_UNKNOWN, and refuse any other format without
 //    creating a file.
+// 7. Replacing a model file. nn_save_model_replace() must write the same
+//    file as nn_save_model_format(), leave no temporary file, and, when it
+//    fails -- a NaN weight, a bad format, a missing directory, a disk that
+//    fills up partway (simulated with RLIMIT_FSIZE), a rename that can't
+//    happen -- leave the file already at the path as it was. Every saver
+//    must report a full disk (/dev/full, where there is one).
 
 #include <float.h>
 #include <math.h>
+#include <signal.h>
 #include <stdint.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include "nn.h"
 #include "test.h"
 
@@ -673,6 +682,130 @@ static void check_save_format(void)
   nn_free(nn);
 }
 
+// Whether a file or directory exists at `path`.
+static bool exists(const char *path)
+{
+  struct stat st;
+  return stat(path, &st) == 0;
+}
+
+// Whether the file at `path` holds exactly `text`.
+static bool holds(const char *path, const char *text)
+{
+  size_t size;
+  unsigned char *buf = test_read_file(path, &size);
+  bool same = buf && size == strlen(text) && memcmp(buf, text, size) == 0;
+  free(buf);
+  return same;
+}
+
+static void check_save_replace(void)
+{
+  static const char before[] = "a model saved earlier\n";
+  char path[600], temp[620], want[600];
+  srand(1);
+  nn_t *nn = fc_model();
+
+  // Success, over an existing file, in every format.
+  static const struct {
+    nn_model_format_t format;
+    const char *name;
+  } cases[] = {
+    {NN_MODEL_FORMAT_ASCII, "r.model"},   {NN_MODEL_FORMAT_BINARY, "r.model"}, {NN_MODEL_FORMAT_INPLACE, "r.model"},
+    {NN_MODEL_FORMAT_UNKNOWN, "r.txt"},   {NN_MODEL_FORMAT_UNKNOWN, "r.bin"}, // .bin, though the temporary file isn't
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    snprintf(path, sizeof(path), "%s", test_path(cases[i].name));
+    snprintf(temp, sizeof(temp), "%s.tmp", path);
+    snprintf(want, sizeof(want), "%s", test_path("r_want"));
+    test_write_file(path, before);
+    nn_error_t e = nn_save_model_replace(nn, path, cases[i].format);
+    CHECK(e == NN_ERROR_NONE, "replace: format %d to %s returned %d", (int)cases[i].format, cases[i].name, (int)e);
+    CHECK(nn_save_model_format(nn, want, cases[i].format == NN_MODEL_FORMAT_UNKNOWN
+                                             ? (strstr(cases[i].name, ".bin") ? NN_MODEL_FORMAT_BINARY
+                                                                                : NN_MODEL_FORMAT_ASCII)
+                                             : cases[i].format) == NN_ERROR_NONE &&
+              test_same_file(path, want),
+          "replace: format %d to %s wrote the wrong file", (int)cases[i].format, cases[i].name);
+    CHECK(!exists(temp), "replace: format %d to %s left %s behind", (int)cases[i].format, cases[i].name, temp);
+    remove(path);
+    remove(want);
+  }
+
+  // Failures, each leaving the file already at `path` as it was.
+  snprintf(path, sizeof(path), "%s", test_path("r_keep.txt"));
+  snprintf(temp, sizeof(temp), "%s.tmp", path);
+  test_write_file(path, before);
+  CHECK(nn_save_model_replace(nn, path, (nn_model_format_t)7) == NN_ERROR_INVALID_ARGUMENT,
+        "replace: format 7 wasn't refused");
+  CHECK(holds(path, before) && !exists(temp), "replace: refusing format 7 changed the file or left %s", temp);
+
+  const float saved = nn->weight[1][0];
+  volatile float zero = 0.0f;
+  nn->weight[1][0] = zero / zero;
+  CHECK(nn_save_model_replace(nn, path, NN_MODEL_FORMAT_ASCII) == NN_ERROR_INVALID_ARGUMENT,
+        "replace: a NaN weight wasn't refused");
+  CHECK(holds(path, before) && !exists(temp), "replace: refusing a NaN weight changed the file or left %s", temp);
+  nn->weight[1][0] = saved;
+
+  char missing[620];
+  snprintf(missing, sizeof(missing), "%s/no/such/dir/m.txt", test_path(""));
+  CHECK(nn_save_model_replace(nn, missing, NN_MODEL_FORMAT_ASCII) == NN_ERROR_FILE_WRITE,
+        "replace: saving into a missing directory didn't fail with NN_ERROR_FILE_WRITE");
+
+  // A disk that fills up partway: no write may take a file past 64 bytes,
+  // far less than the model. (SIGXFSZ would end the program; ignored, the
+  // write fails with EFBIG instead.)
+  struct rlimit old_limit;
+  void (*old_handler)(int) = signal(SIGXFSZ, SIG_IGN);
+  if (getrlimit(RLIMIT_FSIZE, &old_limit) == 0) {
+    struct rlimit small = old_limit;
+    small.rlim_cur = 64;
+    if (setrlimit(RLIMIT_FSIZE, &small) == 0) {
+      for (int f = NN_MODEL_FORMAT_ASCII; f <= NN_MODEL_FORMAT_INPLACE; f++) {
+        nn_error_t e = nn_save_model_replace(nn, path, (nn_model_format_t)f);
+        CHECK(e == NN_ERROR_FILE_WRITE, "replace: format %d on a full disk returned %d", f, (int)e);
+        CHECK(holds(path, before) && !exists(temp), "replace: format %d on a full disk changed the file or left %s",
+              f, temp);
+      }
+      // What it guards against: saving directly destroys the old file.
+      nn_error_t e = nn_save_model_format(nn, path, NN_MODEL_FORMAT_ASCII);
+      CHECK(e == NN_ERROR_FILE_WRITE && !holds(path, before),
+            "replace: a direct save on a full disk returned %d and kept the old file", (int)e);
+      setrlimit(RLIMIT_FSIZE, &old_limit);
+    } else {
+      CHECK(0, "replace: couldn't lower RLIMIT_FSIZE");
+    }
+  }
+  signal(SIGXFSZ, old_handler);
+  remove(path);
+
+  // A rename that can't happen: `path` is a non-empty directory.
+  snprintf(path, sizeof(path), "%s", test_path("r_dir"));
+  snprintf(temp, sizeof(temp), "%s.tmp", path);
+  char inside[640];
+  snprintf(inside, sizeof(inside), "%s/f", path);
+  if (mkdir(path, 0700) == 0) {
+    test_write_file(inside, before);
+    CHECK(nn_save_model_replace(nn, path, NN_MODEL_FORMAT_ASCII) == NN_ERROR_FILE_WRITE,
+          "replace: renaming over a directory didn't fail with NN_ERROR_FILE_WRITE");
+    CHECK(holds(inside, before) && !exists(temp), "replace: a failed rename changed the directory or left %s", temp);
+    remove(inside);
+    rmdir(path);
+  } else {
+    CHECK(0, "replace: couldn't make %s", path);
+  }
+
+  // Every saver reports a full disk.
+  if (exists("/dev/full")) {
+    CHECK(nn_save_model_ascii(nn, "/dev/full") == NN_ERROR_FILE_WRITE &&
+              nn_save_model_binary(nn, "/dev/full") == NN_ERROR_FILE_WRITE &&
+              nn_save_model_inplace(nn, "/dev/full") == NN_ERROR_FILE_WRITE,
+          "a save to /dev/full didn't fail with NN_ERROR_FILE_WRITE");
+  }
+  nn_free(nn);
+}
+
 static void check_optimizer_args(void)
 {
   // Arguments nn_set_optimizer() must refuse: each would make training
@@ -779,6 +912,7 @@ int main(int argc, char *argv[])
   check_training();
   check_optimizer_args();
   check_save_format();
+  check_save_replace();
   test_remove_dir();
   (void)argc;
   return test_finish(argv[0]);

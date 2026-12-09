@@ -162,8 +162,9 @@ int main(int argc, char *argv[]) {
       // See train_cnn.c's identical block for why only the best-so-far
       // model is persisted, and in what format.
       // A model that can't be saved ends the run: training on would only
-      // report progress that never reaches the file.
-      nn_error_t save_err = nn_save_model_format(nn, model_path, resuming ? existing_format : NN_MODEL_FORMAT_UNKNOWN);
+      // report progress that never reaches the file. Saved through a
+      // temporary file, so a failed save leaves the previous best model.
+      nn_error_t save_err = nn_save_model_replace(nn, model_path, resuming ? existing_format : NN_MODEL_FORMAT_UNKNOWN);
       if (save_err != NN_ERROR_NONE) {
         fprintf(stderr, "Error: could not save the model to %s (error %d).\n", model_path, (int)save_err);
         exit(1);

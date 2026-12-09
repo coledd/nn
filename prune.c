@@ -11,7 +11,6 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include "nn.h"
 
 int main(int argc, char *argv[]) {
@@ -55,33 +54,20 @@ int main(int argc, char *argv[]) {
     nn_free(nn);
     return 1;
   }
-  // Save to a temporary file next to the model, then rename it over the
-  // original: if the save fails partway (e.g. the disk fills up), the
-  // original model is left untouched instead of truncated. rename() within
-  // one directory replaces the original in a single step on POSIX systems.
-  size_t path_len = strlen(model_path);
-  char *temp_path = malloc(path_len + sizeof(".tmp"));
-  if (!temp_path) {
-    fprintf(stderr, "Error: Out of memory\n");
-    nn_free(nn);
-    return 1;
-  }
-  memcpy(temp_path, model_path, path_len);
-  memcpy(temp_path + path_len, ".tmp", sizeof(".tmp"));
   // Save back in the same format the model was actually loaded as -- not
   // by file extension (nn_save_model() picks ascii vs. binary by whether
   // the path ends in ".bin", which silently changes the format on a
   // binary-formatted file with some other extension; nn_model_format()
-  // instead reports what the file actually is).
-  nn_error_t save_err = nn_save_model_format(nn, temp_path, format);
+  // instead reports what the file actually is). nn_save_model_replace()
+  // writes a temporary file and renames it over the original, so if the
+  // save fails partway (e.g. the disk fills up), the original model is
+  // left untouched instead of truncated.
+  nn_error_t save_err = nn_save_model_replace(nn, model_path, format);
   nn_free(nn);
-  if (save_err != NN_ERROR_NONE || rename(temp_path, model_path) != 0) {
+  if (save_err != NN_ERROR_NONE) {
     fprintf(stderr, "Error: Failed to save model: %s\n", model_path);
-    remove(temp_path);
-    free(temp_path);
     return 1;
   }
-  free(temp_path);
   printf("Removed %d neuron%s from %s\n", removed, removed == 1 ? "" : "s", model_path);
   return 0;
 }

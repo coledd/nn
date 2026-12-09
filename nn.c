@@ -4583,9 +4583,9 @@ nn_t *nn_load_model(const char *path)
   }
 }
 
-// Saves a model file, writing binary format if `path` ends in ".bin"
-// (case-insensitive) and ascii format otherwise.
-nn_error_t nn_save_model(nn_t *nn, const char *path)
+// The format nn_save_model() writes to `path`: binary if it ends in ".bin"
+// (case-insensitive), ascii otherwise.
+static nn_model_format_t nn_format_for_path(const char *path)
 {
   size_t path_len = strlen(path);
   static const char ext[] = ".bin";
@@ -4593,7 +4593,15 @@ nn_error_t nn_save_model(nn_t *nn, const char *path)
   bool is_binary = path_len >= ext_len;
   for (size_t i = 0; is_binary && i < ext_len; i++)
     is_binary = tolower((unsigned char)path[path_len - ext_len + i]) == ext[i];
-  return is_binary ? nn_save_model_binary(nn, path) : nn_save_model_ascii(nn, path);
+  return is_binary ? NN_MODEL_FORMAT_BINARY : NN_MODEL_FORMAT_ASCII;
+}
+
+// Saves a model file, writing binary format if `path` ends in ".bin"
+// (case-insensitive) and ascii format otherwise.
+nn_error_t nn_save_model(nn_t *nn, const char *path)
+{
+  return nn_format_for_path(path) == NN_MODEL_FORMAT_BINARY ? nn_save_model_binary(nn, path)
+                                                             : nn_save_model_ascii(nn, path);
 }
 
 // See the comment on this in nn.h.
@@ -4610,6 +4618,34 @@ nn_error_t nn_save_model_format(nn_t *nn, const char *path, nn_model_format_t fo
       return nn_save_model(nn, path);
   }
   return NN_ERROR_INVALID_ARGUMENT;
+}
+
+// See the comment on this in nn.h.
+nn_error_t nn_save_model_replace(nn_t *nn, const char *path, nn_model_format_t format)
+{
+  if (!path)
+    return NN_ERROR_INVALID_ARGUMENT;
+  // Chosen from `path` itself: the temporary file's name doesn't end in
+  // ".bin" even when `path` does.
+  if (format == NN_MODEL_FORMAT_UNKNOWN)
+    format = nn_format_for_path(path);
+  size_t path_len = strlen(path);
+  static const char suffix[] = ".tmp";
+  char *temp_path = malloc(path_len + sizeof(suffix));
+  if (!temp_path)
+    return NN_ERROR_OUT_OF_MEMORY;
+  memcpy(temp_path, path, path_len);
+  memcpy(temp_path + path_len, suffix, sizeof(suffix));
+  nn_error_t err = nn_save_model_format(nn, temp_path, format);
+  // rename() within one directory replaces `path` in a single step on
+  // POSIX systems: a reader sees the old file or the new one, never part
+  // of either.
+  if (err == NN_ERROR_NONE && rename(temp_path, path) != 0)
+    err = NN_ERROR_FILE_WRITE;
+  if (err != NN_ERROR_NONE)
+    remove(temp_path);
+  free(temp_path);
+  return err;
 }
 
 // True for the layer types nn_remove_neuron() can't remove a neuron from,

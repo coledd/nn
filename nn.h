@@ -502,6 +502,18 @@ nn_error_t nn_save_model(nn_t *nn, const char *path);
 // NN_ERROR_INVALID_ARGUMENT for any other `format`, and otherwise what the
 // saver it calls returns.
 nn_error_t nn_save_model_format(nn_t *nn, const char *path, nn_model_format_t format);
+// Like nn_save_model_format(), but `path` is only ever replaced whole:
+// the model is written to `path` with ".tmp" appended, then renamed over
+// `path`. If anything fails -- a full disk, a model with a NaN weight, the
+// process killed partway -- the file at `path`, if any, is left as it was.
+// A call that fails removes the temporary file; a killed process can
+// leave it behind, to be overwritten by the next save. Use it to save over a
+// model worth keeping, such as the best one so far in a training run. For
+// NN_MODEL_FORMAT_UNKNOWN, the format is chosen from `path`'s extension.
+// Needs permission to create and rename files in `path`'s directory, and
+// a rename() that replaces an existing file, as POSIX's does; for a
+// device or other special file, use the savers above.
+nn_error_t nn_save_model_replace(nn_t *nn, const char *path, nn_model_format_t format);
 float nn_error(nn_t *nn, float *inputs, float *targets);
 // One training step: see nn_train_checked() in nn.c. Returns
 // NN_ERROR_NONE and stores the error from before the update in *loss
