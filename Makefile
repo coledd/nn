@@ -1,6 +1,6 @@
 include common.mk
 
-.PHONY: all clean check tags test
+.PHONY: all bench clean check tags test
 
 # The embeddable library (nn.[ch]) and the general-purpose model tools that
 # operate on any saved model regardless of which example produced it.
@@ -93,7 +93,14 @@ check:
 test:
 	$(MAKE) -C tools/tests test
 
+# Times prediction and training on models shaped like the examples'. About
+# 15 seconds; not part of `test`, since timings vary. See
+# tools/bench/README.md.
+bench:
+	$(MAKE) -C tools/bench bench
+
 clean:
 	$(RM) nn.o data_prep.o audio_features.o fft.o wav_reader.o libnn.a libnn.so prune quantize dequantize summary export import tags
 	for d in examples/*/; do [ -f "$$d/Makefile" ] || continue; $(MAKE) -C "$$d" clean || exit 1; done
 	$(MAKE) -C tools/tests clean
+	$(MAKE) -C tools/bench clean
