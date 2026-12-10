@@ -538,6 +538,12 @@ float nn_get_total_neuron_weight(nn_t *nn, int layer, int neuron_index);
 bool nn_prune_lightest_neuron(nn_t *nn);
 void nn_conv2d(nn_t *nn, int layer);
 void nn_pool_forward(nn_t *nn, int layer);
+// Converts the model's weights and biases to 8-bit integers in place: a
+// quarter of the memory. Activations stay float, so nn_predict() converts
+// each weight back to float as it uses it; where the float weights would
+// fit in cache, that makes a quantized model slower to run, not faster
+// (1.2-1.6 times, for the examples' models on an x86 desktop). It's faster
+// only when reading the weights is what limits speed.
 nn_error_t nn_quantize(nn_t *nn);
 nn_error_t nn_dequantize(nn_t *nn);
 // Zeros every RNN/LSTM/GRU layer's persistent state -- nn->neuron[layer]

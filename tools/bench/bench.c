@@ -18,7 +18,13 @@
 //   ./bench --save FILE      also save it, as a baseline
 //   ./bench --compare FILE   print each figure's change from a baseline,
 //                            flagging changes bigger than the noise
-//   ./bench --filter TEXT    only the benchmarks whose names contain TEXT
+//   ./bench --filter TEXT    only the benchmark named TEXT, or if none is,
+//                            those whose names contain it
+//   ./bench --calls N        no timing: just N calls of each benchmark, for
+//                            counting instructions with perf stat, which
+//                            other load on the machine doesn't change (the
+//                            difference between N and 2N calls is the
+//                            cost of N, without the setup)
 //
 // Timings are this machine's: compare runs from the same machine, idle,
 // and the same compiler.
@@ -170,13 +176,24 @@ static void run(const bench_t *b, nn_t *nn, long calls)
   sink += acc;
 }
 
+// Whether benchmark i is one --filter selects.
+static bool selected(int i, const char *filter)
+{
+  if (!filter)
+    return true;
+  for (int j = 0; j < NUM_BENCHES; j++)
+    if (strcmp(benches[j].name, filter) == 0)
+      return i == j;
+  return strstr(benches[i].name, filter) != NULL;
+}
+
 static int compare_doubles(const void *a, const void *b)
 {
   const double x = *(const double *)a, y = *(const double *)b;
   return (x > y) - (x < y);
 }
 
-static result_t measure(const bench_t *b)
+static result_t measure(const bench_t *b, long fixed_calls)
 {
   srand(1);
   nn_t *nn = b->build();
@@ -190,6 +207,11 @@ static result_t measure(const bench_t *b)
   if (!ok) {
     fprintf(stderr, "bench: couldn't set up %s\n", b->name);
     exit(2);
+  }
+  if (fixed_calls > 0) {
+    run(b, nn, fixed_calls);
+    nn_free(nn);
+    return (result_t){.ns = 0.0};
   }
   // Warm up, and find how many calls take about RUN_SECONDS. A multiple
   // of SEQUENCE and of the batch, so every run does whole sequences and
@@ -270,13 +292,14 @@ static const char *cpu_name(void)
 
 static void usage(void)
 {
-  fprintf(stderr, "usage: bench [--save FILE] [--compare FILE] [--filter TEXT]\n");
+  fprintf(stderr, "usage: bench [--save FILE] [--compare FILE] [--filter TEXT] [--calls N]\n");
   exit(2);
 }
 
 int main(int argc, char *argv[])
 {
   const char *save = NULL, *compare = NULL, *filter = NULL;
+  long fixed_calls = 0;
   for (int i = 1; i < argc; i++) {
     if (i + 1 >= argc)
       usage();
@@ -286,6 +309,8 @@ int main(int argc, char *argv[])
       compare = argv[++i];
     else if (strcmp(argv[i], "--filter") == 0)
       filter = argv[++i];
+    else if (strcmp(argv[i], "--calls") == 0 && (fixed_calls = strtol(argv[i + 1], NULL, 10)) > 0)
+      i++;
     else
       usage();
   }
@@ -297,6 +322,12 @@ int main(int argc, char *argv[])
     for (int j = 0; j < 10; j++)
       targets[k][j] = j == k % 10 ? 1.0f : 0.0f;
   }
+  if (fixed_calls > 0) {
+    for (int i = 0; i < NUM_BENCHES; i++)
+      if (selected(i, filter))
+        measure(&benches[i], fixed_calls);
+    return 0;
+  }
   char header[256];
   snprintf(header, sizeof(header), "# %s, %s", cpu_name(), __VERSION__);
   printf("%s\n", header);
@@ -307,9 +338,9 @@ int main(int argc, char *argv[])
   static result_t results[MAX_RESULTS];
   int n = 0, slower = 0, faster = 0;
   for (int i = 0; i < NUM_BENCHES; i++) {
-    if (filter && !strstr(benches[i].name, filter))
+    if (!selected(i, filter))
       continue;
-    const result_t r = results[n++] = measure(&benches[i]);
+    const result_t r = results[n++] = measure(&benches[i], 0);
     printf("%-26s %12.0f %7.1f%%", r.name, r.ns, 100.0 * r.spread);
     for (int j = 0; compare && j < n_base; j++) {
       if (strcmp(base[j].name, r.name) != 0)

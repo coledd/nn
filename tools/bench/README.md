@@ -7,6 +7,7 @@ make bench                                    # print the table
 ./bench_nn --save before.txt                  # save a baseline
 ./bench_nn --compare before.txt               # after the change: each figure's change from it
 ./bench_nn --filter lstm                      # only the benchmarks whose names contain "lstm"
+./bench_nn --filter "lstm predict"            # only that one (an exact name selects just it)
 ```
 
 | Models | Shaped like | Benchmarks |
@@ -16,6 +17,15 @@ make bench                                    # print the table
 | `rnn`, `lstm`, `gru` | `wake_word_detection/train_gru.c`: 20 inputs → 32 units → 3 outputs, over 16-step sequences | predict, float and quantized; train with Adam, one step at a time and with full backpropagation through time over the 16 steps |
 
 Each figure is the time per call (per sample, or per timestep) of the fastest of 21 short runs. Anything else running on the machine can only add time, so the fastest run is the steadiest estimate of the code's own cost. The **spread** beside it is how much slower the median run was. Below a few percent, the machine was quiet; tens of percent means another process was competing for the CPU, and the figures from that run can't be trusted to better than that. `--compare` marks a change **slower** or **faster** only when it's at least 3% and more than twice the two runs' spreads put together, so on a busy machine it flags nothing rather than flagging noise.
+
+On a machine too busy for timings to mean anything, instruction counts still do: other processes don't change how many instructions a call runs. `--calls N` skips the timing and just makes N calls of each selected benchmark, so under `perf stat` the difference between N and 2N calls is the instructions for N calls, without the setup:
+
+```
+perf stat -e instructions:u ./bench_nn --filter "lstm predict" --calls 2000
+perf stat -e instructions:u ./bench_nn --filter "lstm predict" --calls 4000
+```
+
+Fewer instructions usually means faster, but not always (a cache miss costs more than many instructions), so confirm with timings when the machine is quiet. Cycle counts are no better than timings on a busy machine.
 
 For figures worth comparing, run on an idle machine, both runs with the same compiler (the first line of the output records the CPU and compiler). On a CPU with performance and efficiency cores, such as Intel's 12th generation and later, pin it to one performance core, since the scheduler may otherwise move it between the two mid-run: `taskset -c 2 ./bench_nn`.
 
