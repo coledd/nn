@@ -20,3 +20,4 @@ nn.o: ../../nn.c ../../nn.h
 
 clean:
 	$(RM) bench_nn nn.o
+	$(MAKE) -C device clean

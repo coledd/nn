@@ -1,0 +1,6 @@
+make_models
+models.c
+models.c.tmp
+make_models.tmp
+*.elf
+*.map

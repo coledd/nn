@@ -29,4 +29,6 @@ Fewer instructions usually means faster, but not always (a cache miss costs more
 
 For figures worth comparing, run on an idle machine, both runs with the same compiler (the first line of the output records the CPU and compiler). On a CPU with performance and efficiency cores, such as Intel's 12th generation and later, pin it to one performance core, since the scheduler may otherwise move it between the two mid-run: `taskset -c 2 ./bench_nn`.
 
+To time the library on a microcontroller (the STEVAL-STWINBX1), including whether quantized models are faster there and what reading weights from flash costs, see [`device/`](device/README.md).
+
 nn.c and the benchmark are built with the library's usual flags from `common.mk` (`-Ofast -march=native -flto`), the way an application linking nn.c is. The figures are for the machine running them, not for a microcontroller, but the code is the same, so a change that slows it here will usually slow it there.
