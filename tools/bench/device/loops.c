@@ -11,9 +11,8 @@
 // are C, compiled as nn.c is, to see what the compiler makes of a form;
 // some are assembly, to see what the core can do with exactly the
 // instructions given. The int8 x int8 ones are what quantizing the
-// activations too buys (nn.c's quantized FC layers now do), with the
-// cost of quantizing them. See
-// README.md.
+// activations too buys (nn.c's quantized FC and CNN layers now do), with
+// the cost of quantizing them. See README.md.
 
 #include <arm_acle.h>
 #include <math.h>
@@ -187,7 +186,7 @@ __attribute__((noinline)) static float asm_fma_4_wide(const void *x, const void 
   return r;
 }
 
-// --- float inputs, int8 weights (nn.c's quantized CNN and recurrent layers) ---
+// --- float inputs, int8 weights (nn.c's quantized recurrent layers) ---
 
 // As nn.c's quantized FC layer did it before it quantized its inputs too
 // (before the row's scale).

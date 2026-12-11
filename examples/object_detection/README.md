@@ -2,14 +2,14 @@
   <img src="figures/banner.svg" alt="Object Detection: finding and counting red cells, white cells and platelets in a microscope photo of a blood smear." width="100%">
 </p>
 
-> **Abstract.** A complete blood count is, at its core, counting: red cells, white cells and platelets in a known volume of blood. This example trains a 15,763-parameter fully convolutional network to find and count all three in a microscope photo of a stained blood smear, using the public BCCD dataset of 364 labeled photos. Instead of predicting boxes, the network outputs one coarse heatmap per class whose peaks mark cell centers, so detection needs no changes to the library. On BCCD's held-out test photos, averaged over five trained models, it finds every one of the 71 labeled white cells, reaches 77% F1 on red cells with an unbiased total count, and 72% F1 on platelets. Quantized to int8 it fits in 23 KB of flash and about 73 KiB of RAM. The dataset's labels miss many cells, which limits what any score against them can show; the numbers are reported as measured, with that limit quantified.
+> **Abstract.** A complete blood count is, at its core, counting: red cells, white cells and platelets in a known volume of blood. This example trains a 15,763-parameter fully convolutional network to find and count all three in a microscope photo of a stained blood smear, using the public BCCD dataset of 364 labeled photos. Instead of predicting boxes, the network outputs one coarse heatmap per class whose peaks mark cell centers, so detection needs no changes to the library. On BCCD's held-out test photos, averaged over five trained models, it finds every one of the 71 labeled white cells, reaches 77% F1 on red cells with an unbiased total count, and 72% F1 on platelets. Quantized to int8 it fits in 17 KB of flash and about 83 KiB of RAM. The dataset's labels miss many cells, which limits what any score against them can show; the numbers are reported as measured, with that limit quantified.
 
 | | |
 |---|---|
 | **Task** | Object detection and counting: red blood cells, white blood cells and platelets in one photo |
 | **Data** | BCCD (Blood Cell Count and Detection): 364 photos of stained smears with a labeled box around each cell; MIT license; downloaded by the Makefile |
 | **Model** | Fully convolutional network, 64×48 RGB input → three 16×12 center heatmaps (1×1 convolution + sigmoid); 15,763 parameters |
-| **Hardware** | Any microcontroller with ≥256 KiB of RAM and a camera on a microscope; 23,408 bytes of flash for the int8 model |
+| **Hardware** | Any microcontroller with ≥256 KiB of RAM and a camera on a microscope; 16,636 bytes of flash for the int8 model |
 | **Result** | Test-set F1, mean of five models: white cells 97.3% (all 71 found), red cells 77.2%, platelets 72.5% |
 
 ## 1. The problem
@@ -133,8 +133,8 @@ What those numbers mean depends heavily on the labels, so class by class:
 
 | Resource | Cost |
 |---|---|
-| **Flash** | **23,408 bytes**, quantized to int8 and exported with `export --inplace`. Quantization cost no measurable accuracy (one fewer platelet detected on the test set). |
-| **RAM** | About **73 KiB**: a model loaded with `nn_load_model_inplace()` keeps its weights in flash, and its activations in two buffers that every layer shares, each as wide as the widest layer it holds. Plus the caller's 36 KiB input buffer. That fits a 256 KiB-RAM microcontroller. |
+| **Flash** | **16,636 bytes**, quantized to int8 and exported with `export --inplace`. Quantization cost no measurable accuracy (one fewer platelet detected on the test set). |
+| **RAM** | About **83 KiB**: a model loaded with `nn_load_model_inplace()` keeps its weights in flash, and its activations in two buffers that every layer shares, each as wide as the widest layer it holds. Plus the caller's 36 KiB input buffer. That fits a 256 KiB-RAM microcontroller. |
 | **Compute** | About **4.0 million** multiply-adds per photo. |
 
 To build the flash-resident int8 model:

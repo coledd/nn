@@ -2,14 +2,14 @@
   <img src="figures/banner.svg" alt="Wake Word Detection: listening for one spoken word in a second of audio, with log-mel features and a small CNN." width="100%">
 </p>
 
-> **Abstract.** A voice-controlled device has to notice when it's being addressed without streaming its microphone anywhere or keeping a power-hungry speech recognizer awake. This example builds that always-on listener: it turns each second of 16 kHz audio into 49 frames of 20 log-mel energies, normalized per clip, and a 14,818-parameter convolutional network (CNN) reads the whole second as a 49 × 20 image and decides whether it was the wake word, "marvin". It trains and tests on real recordings from Google's Speech Commands dataset, split by speaker with the dataset's own lists, so every test clip is a voice the network never heard. Over five training runs, with the decision threshold set on validation data for at most 1% false accepts, it missed 4.1–6.2% of 195 test "marvin" clips and was falsely triggered by 0.6–1.0% of 10,853 other clips. On a continuous 5.7-hour stream of the same test speech, scanned every 100 ms the way a listener runs, it caught 86–91% of the wake words at 6–8 false wake-ups per hour (four of five runs; the fifth never got down to 10 per hour on the validation stream). That took training on one-second windows cut from runs of words laid end to end; trained on whole clips alone, the same network woke falsely 17 to 55 times an hour even at its strictest threshold. A second-stage check, waking only when the CNN and a small GRU both agree for three windows in a row, brought all five runs under 1 false wake-up per hour on that stream (0.2–0.5) while catching 72–83% of the wake words. A 5,121-parameter GRU that reads the clip one frame at a time, trained with backpropagation through all 49 frames, misses 6–10% at the 1% false-accept point. Quantized to int8 the CNN takes 21 KB of flash and about 78 KiB of RAM, against the GRU's 2 KiB.
+> **Abstract.** A voice-controlled device has to notice when it's being addressed without streaming its microphone anywhere or keeping a power-hungry speech recognizer awake. This example builds that always-on listener: it turns each second of 16 kHz audio into 49 frames of 20 log-mel energies, normalized per clip, and a 14,818-parameter convolutional network (CNN) reads the whole second as a 49 × 20 image and decides whether it was the wake word, "marvin". It trains and tests on real recordings from Google's Speech Commands dataset, split by speaker with the dataset's own lists, so every test clip is a voice the network never heard. Over five training runs, with the decision threshold set on validation data for at most 1% false accepts, it missed 4.1–6.2% of 195 test "marvin" clips and was falsely triggered by 0.6–1.0% of 10,853 other clips. On a continuous 5.7-hour stream of the same test speech, scanned every 100 ms the way a listener runs, it caught 86–91% of the wake words at 6–8 false wake-ups per hour (four of five runs; the fifth never got down to 10 per hour on the validation stream). That took training on one-second windows cut from runs of words laid end to end; trained on whole clips alone, the same network woke falsely 17 to 55 times an hour even at its strictest threshold. A second-stage check, waking only when the CNN and a small GRU both agree for three windows in a row, brought all five runs under 1 false wake-up per hour on that stream (0.2–0.5) while catching 72–83% of the wake words. A 5,121-parameter GRU that reads the clip one frame at a time, trained with backpropagation through all 49 frames, misses 6–10% at the 1% false-accept point. Quantized to int8 the CNN takes 16 KB of flash and about 82 KiB of RAM, against the GRU's 2 KiB.
 
 | | |
 |---|---|
 | **Task** | Binary classification of a 1-second audio clip: the wake word "marvin", or anything else |
 | **Data** | Google Speech Commands v0.02 (CC BY 4.0), downloaded by the Makefile, split by speaker: training on 1,710 "marvin" clips (plus time-shifted copies), 9,274 other-word and background-noise clips, and 20,520 one-second windows cut from runs of training words; testing on 195 "marvin" and 10,853 others from unseen speakers, as clips and as a continuous stream |
 | **Model** | 49 × 20 log-mel image → 3 × (3 × 3 conv + 2 × 2 max pool) → softmax 2; 14,818 parameters. Baseline: GRU 32 → sigmoid, 5,121 parameters, backpropagated through all 49 frames |
-| **Hardware** | An always-on microcontroller with a MEMS microphone, in front of a larger system it wakes; 21 KB of flash and ~78 KiB of RAM for the int8 CNN |
+| **Hardware** | An always-on microcontroller with a MEMS microphone, in front of a larger system it wakes; 16 KB of flash and ~82 KiB of RAM for the int8 CNN |
 | **Result** | Per clip, at a threshold set on validation: 4.1–6.2% false rejects at 0.6–1.0% false accepts (5 runs). On a 5.7-hour test stream at 20 dB SNR: 86–91% of wake words caught at 6–8 false wake-ups per hour (4 of 5 runs); with a CNN + GRU check over three windows, 72–83% at 0.2–0.5 per hour (5 of 5) |
 
 ## 1. The problem
@@ -118,7 +118,7 @@ Five runs of each trainer, each tested on the same 11,048 held-out clips from sp
 | False-reject rate (missed "marvin"), median (range) | **3.6%** (2.6–5.6) | 4.6% (4.1–8.2) |
 | False-accept rate (other audio taken for it), median (range) | **1.1%** (1.0–3.1) | 1.9% (1.1–2.4) |
 
-The CNN is ahead on both, though not by much; the GRU gets close with a third of the parameters and 2 KiB of RAM against the CNN's 78 KiB (section 6). Two training changes got both networks here. The GRU needs backpropagation through the whole clip: trained one frame at a time, the library's default, it missed 11.8% and false-triggered on 9.4% (medians of five runs). And the stream windows of section 3, added for the sake of section 5.3, also helped on clips: trained on whole clips alone, the CNN missed 4.6% at 2.8% false accepts.
+The CNN is ahead on both, though not by much; the GRU gets close with a third of the parameters and 2 KiB of RAM against the CNN's 82 KiB (section 6). Two training changes got both networks here. The GRU needs backpropagation through the whole clip: trained one frame at a time, the library's default, it missed 11.8% and false-triggered on 9.4% (medians of five runs). And the stream windows of section 3, added for the sake of section 5.3, also helped on clips: trained on whole clips alone, the CNN missed 4.6% at 2.8% false accepts.
 
 ### 5.2 Choosing the threshold
 
@@ -189,8 +189,8 @@ On the device, `audio_features.[ch]` and `../../fft.[ch]` run against the microp
 
 | Resource | CNN | GRU |
 |---|---|---|
-| **Flash**, int8, `export --inplace` | **21,528 bytes** | 5,852 bytes |
-| **RAM**, model loaded with `nn_load_model_inplace()` | **~78 KiB** | ~1.8 KiB |
+| **Flash**, int8, `export --inplace` | **15,640 bytes** | 5,852 bytes |
+| **RAM**, model loaded with `nn_load_model_inplace()` | **~82 KiB** | ~1.8 KiB |
 | **Compute** per one-second window | ~1.8 million multiply-adds | ~250,000 multiply-adds, over 49 calls |
 | Accuracy cost of int8 (CNN run 4, GRU run 3; threshold 0.5) | none: 3.6% / 1.08% → 3.6% / 1.08% | 4.6% / 1.52% → 5.1% / 1.47% |
 
@@ -202,13 +202,13 @@ Flash and RAM were measured on the quantized, exported models. To build one:
 ./test wake_word_cnn.inplace
 ```
 
-**RAM is the CNN's larger cost.** A model loaded with `nn_load_model_inplace()` keeps its weights in flash, and its activations in two buffers that every layer shares, each as wide as the widest layer it holds. The first convolution's 49 × 20 × 16 output is four-fifths of the CNN's 78 KiB. That fits a microcontroller with 128 KiB of RAM alongside the audio buffers, though not the smallest always-on parts. Two smaller layouts were measured, five runs each, at the same 1% false-accept operating point. These were trained on the earlier whole-clip data, before the stream windows of section 3, so this example's CNN is shown on that data too:
+**RAM is the CNN's larger cost.** A model loaded with `nn_load_model_inplace()` keeps its weights in flash, and its activations in two buffers that every layer shares, each as wide as the widest layer it holds. The first convolution's 49 × 20 × 16 output is three-quarters of the CNN's 82 KiB. That fits a microcontroller with 128 KiB of RAM alongside the audio buffers, though not the smallest always-on parts. Two smaller layouts were measured, five runs each, at the same 1% false-accept operating point. These were trained on the earlier whole-clip data, before the stream windows of section 3, so this example's CNN is shown on that data too:
 
 | Layout | RAM | Flash | False-reject rate at ~1% false accepts, median (range) |
 |---|---|---|---|
-| This example's CNN, whole-clip data | 78 KiB | 21 KB | **7.7%** (7.2–8.2) |
-| Stride-2 first convolution, 8 → 16 → 32 filters | 25 KiB | 9.5 KB | 13.3% (8.7–14.9) |
-| Stride-2 first convolution, then pooling, 16 → 32 → 32 filters | 21 KiB | 21 KB | 13.3% (7.7–16.4) |
+| This example's CNN, whole-clip data | 82 KiB | 16 KB | **7.7%** (7.2–8.2) |
+| Stride-2 first convolution, 8 → 16 → 32 filters | 28 KiB | 7.3 KB | 13.3% (8.7–14.9) |
+| Stride-2 first convolution, then pooling, 16 → 32 → 32 filters | 23 KiB | 16 KB | 13.3% (7.7–16.4) |
 
 Both cut RAM by two-thirds or more, and both nearly double the missed wake words. Before the library shared activation buffers across layers, the same three layouts needed 251, 77 and 65 KiB.
 

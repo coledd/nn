@@ -9,7 +9,7 @@
 | **Task** | 10-way classification of a 28 × 28 handwritten digit |
 | **Data** | MNIST: 60,000 training digits (54,000 to train, 6,000 to validate) and its standard 10,000-digit test set; 8-bit grayscale scaled to 0–1 |
 | **Model** | CNN: 2 × (5 × 5 conv + GELU + 2 × 2 max pool) → FC 120 → FC 20 → softmax 10 (100,254 parameters). Baseline: FC 128 → FC 64 → softmax 10 (109,386) |
-| **Hardware** | STM32H7 microcontroller (the library's own demonstration); 102,128 bytes of flash for the int8 CNN |
+| **Hardware** | STM32H7 microcontroller (the library's own demonstration); 101,680 bytes of flash for the int8 CNN |
 | **Result** | Test accuracy: CNN 99.41% (reference model; six runs 99.29–99.42%, median 99.39%), fully connected 98.71% (median of five runs, 98.66–98.81%) |
 
 ## 1. The problem
@@ -25,7 +25,7 @@ The question this example answers with numbers is the one every such project fac
 </p>
 <p align="center"><sub><b>Figure 1.</b> A representative device: the handwritten input is scaled and centered to the 28 × 28 grayscale form MNIST digits come in, and the microcontroller classifies it. The digit shown is <code>predict.c</code>'s built-in sample. Schematic, not to scale.</sub></p>
 
-The library has powered exactly this application — a handwritten character recognizer running live on an STM32H7 microcontroller [3]. Quantized to 8-bit integers, the CNN's 100,254 weights take 102,128 bytes of flash; the STM32H743, for example, has 2 MB of flash and 1 MB of RAM. [Section 6](#6-running-on-the-device) covers fitting and running the model.
+The library has powered exactly this application — a handwritten character recognizer running live on an STM32H7 microcontroller [3]. Quantized to 8-bit integers, the CNN's 100,254 weights take 101,680 bytes of flash; the STM32H743, for example, has 2 MB of flash and 1 MB of RAM. [Section 6](#6-running-on-the-device) covers fitting and running the model.
 
 ## 3. The data
 
@@ -105,7 +105,7 @@ Training times are single-threaded on the desktop used for this document. The ti
 
 **What convolution buys.** With slightly fewer parameters, the CNN makes about half the mistakes on digits from writers it never saw: 59 against 129 for the two reference models (61 for the CNN's median run). It also stands up to the published record: LeNet-5, the convolutional network MNIST was introduced with, scored 99.05% on this same test set [1].
 
-**What it costs.** The arithmetic: about eight times as many multiply-adds per digit, and an epoch of training about 38 times longer. For a device reading one digit at a time that is still only milliseconds of work (see section 6), but it's the trade the CNN makes: computation for accuracy, with about the same number of weights. Its working buffers do need more RAM: about 33 KiB, against about 3 KiB (section 6).
+**What it costs.** The arithmetic: about eight times as many multiply-adds per digit, and an epoch of training about 38 times longer. For a device reading one digit at a time that is still only milliseconds of work (see section 6), but it's the trade the CNN makes: computation for accuracy, with about the same number of weights. Its working buffers do need more RAM: about 35 KiB, against about 3 KiB (section 6).
 
 **What each change bought.** An earlier version of this example scored 98.24% (CNN) and 97.26% (fully connected), from one run each. Most of the gap was in how it was measured and trained, not in either network's shape:
 
@@ -149,8 +149,8 @@ The mistakes that remain are the familiar MNIST ones. 9s are the hardest, read a
 
 | Resource | CNN | Fully connected |
 |---|---|---|
-| **Flash**, int8, `export --inplace` | 102,128 bytes | 110,864 bytes |
-| **RAM**, model loaded with `nn_load_model_inplace()` | ~33 KiB | ~3.3 KiB |
+| **Flash**, int8, `export --inplace` | 101,680 bytes | 110,864 bytes |
+| **RAM**, model loaded with `nn_load_model_inplace()` | ~35 KiB | ~3.3 KiB |
 | **Compute** per digit | ~880,000 multiply-adds | ~109,000 multiply-adds |
 | Accuracy cost of int8 (reference models) | none: 99.41% → 99.41% | 98.71% → 98.69% |
 
@@ -162,7 +162,7 @@ To build the flash-resident int8 model:
 ./test model_cnn.inplace
 ```
 
-A model loaded with `nn_load_model_inplace()` keeps its weights in flash, and its activations in two buffers that every layer shares, each as wide as the widest layer it holds. Its fully-connected layers, which multiply 8-bit inputs, add a byte for each input of the widest and four bytes for each neuron. Three-quarters of the CNN's 33 KiB is the first convolution's 28 × 28 × 8 output; the fully-connected network's 3.3 KiB is about half activations and half the 8-bit layers' own. By a multiply-add count, the CNN's ~880,000 per digit come to a few milliseconds on a Cortex-M7 at several hundred megahertz, and the fully-connected network's ~109,000 to well under one — an estimate, not a measurement.
+A model loaded with `nn_load_model_inplace()` keeps its weights in flash, and its activations in two buffers that every layer shares, each as wide as the widest layer it holds. Its 8-bit layers, which are all of them but pooling and dropout, add a byte for each input of the widest (and, for a convolution, one output pixel's receptive field) and four bytes for each neuron or output channel. Over two-thirds of the CNN's 35 KiB is the first convolution's 28 × 28 × 8 output; the fully-connected network's 3.3 KiB is about half activations and half the 8-bit layers' own. By a multiply-add count, the CNN's ~880,000 per digit come to a few milliseconds on a Cortex-M7 at several hundred megahertz, and the fully-connected network's ~109,000 to well under one — an estimate, not a measurement.
 
 ## 7. Limitations
 

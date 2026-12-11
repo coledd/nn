@@ -60,18 +60,20 @@
 //    four-byte enums. Built that way, this program is test_models_short;
 //    with --write DIR, it saves every test model there instead, and
 //    `make test` compares the two builds' files.
-// 10. Quantized inference. Each weight's scale must be its row's largest
-//    magnitude over 127, and every weight within half a step of the
-//    original; biases stay as they were. Each FC and OUTPUT layer must
-//    compute, from the inputs it was given, what nn.h documents: those
-//    inputs quantized to 8 bits, times its int8 weights, summed exactly,
-//    scaled, plus its bias -- checked against an independent
-//    implementation here. Every layer before the first of those (CNN,
-//    POOL, and recurrent layers, which convert each weight to float) must
-//    compute what a float copy does whose weights are its int8 values
-//    times their scales, to float rounding. nn_dequantize() must give
-//    exactly that copy, and the quantized model must still predict close
-//    to the float one.
+// 10. Quantized inference. Each weight's scale must be its group's
+//    largest magnitude over 127 -- a group is a neuron's weights, or all
+//    of a CNN output channel's kernels -- and every weight within half a
+//    step of the original; biases stay as they were. Each FC, OUTPUT, and
+//    CNN layer must compute, from the inputs it was given, what nn.h
+//    documents: those inputs quantized to 8 bits, times its int8 weights,
+//    summed exactly, scaled, plus its bias -- checked against an
+//    independent implementation here, for CNN layers with and without
+//    padding and stride. Every layer before the first of those (POOL and
+//    recurrent layers, which convert each weight to float) must compute
+//    what a float copy does whose weights are its int8 values times their
+//    scales, to float rounding. nn_dequantize() must give exactly that
+//    copy, and the quantized model must still predict close to the float
+//    one.
 
 #include <float.h>
 #include <math.h>
@@ -549,7 +551,7 @@ static void check_non_finite(void)
     }
     float in[4] = {0.5f, bad_inputs[b], -0.25f, 1.0f};
     nn_predict(nn, in);
-    for (int j = 0; j < nn->width[1]; j++)
+    for (int j = 0; j < (int)nn->width[1]; j++)
       CHECK(isnan(nn->preact[1][j]), "input %g: quantized layer 1's preact %d is %g, not NaN", (double)bad_inputs[b],
             j, (double)nn->preact[1][j]);
     nn_free(nn);
@@ -568,7 +570,7 @@ static void check_non_finite(void)
     float in[4];
     memcpy(in, tiny_inputs[t], sizeof(in));
     nn_predict(nn, in);
-    for (int j = 0; j < nn->width[1]; j++)
+    for (int j = 0; j < (int)nn->width[1]; j++)
       CHECK(nn->preact[1][j] == nn->bias[1][j], "tiny inputs %d (%g): layer 1's preact %d is %g, not its bias %g", t,
             (double)in[0], j, (double)nn->preact[1][j], (double)nn->bias[1][j]);
     nn_free(nn);
@@ -1400,6 +1402,25 @@ static bool param_shape(const nn_t *nn, int L, int *rows, int *row_len, int *bia
   }
 }
 
+// How nn_quantize() groups layer L's weights under one scale each, as nn.h
+// documents it: a neuron's (or gate row's) weights, or all of a CNN output
+// channel's kernels. False for a layer without weights.
+static bool scale_shape(const nn_t *nn, int L, int *groups, int *group_len)
+{
+  int rows, row_len, bias_count;
+  if (!param_shape(nn, L, &rows, &row_len, &bias_count))
+    return false;
+  if (nn->layer_type[L] == LAYER_TYPE_CNN) {
+    const cnn_t *c = nn->config[L];
+    *groups = c->out_channels;
+    *group_len = c->in_channels * row_len;
+  } else {
+    *groups = rows;
+    *group_len = row_len;
+  }
+  return true;
+}
+
 // Whether `scale` is what nn_quantize() documents for values whose largest
 // magnitude is `max_abs`, and every value is within half a step of its
 // quantized value -- reporting the first that isn't.
@@ -1429,46 +1450,111 @@ static bool check_scale(const char *what, const float *orig, const int8_t *q, in
   return true;
 }
 
-// What an FC or OUTPUT layer of a quantized model should compute for row
-// `row`, from its n inputs x, as nn.h documents it -- written apart from
-// nn.c's, and summed in 64-bit, to check it by.
-static double int8_reference(const float *x, int n, const int8_t *w, float w_scale, float bias)
+// A quantized layer's n inputs x as nn.h documents them -- written apart
+// from nn.c's -- each as its 8-bit value less the zero point, into d.
+// Returns the scale, 0 for inputs all within 2e-30 of 0 (which nn.c treats
+// as 0, so d is all 0 too).
+static float reference_inputs(const float *x, int n, long *d)
 {
   float lo = 0.0f, hi = 0.0f;
   for (int k = 0; k < n; k++) {
     lo = x[k] < lo ? x[k] : lo;
     hi = x[k] > hi ? x[k] : hi;
   }
-  if (!(hi - lo >= 2e-30f))
-    return bias; // inputs all within 2e-30 of 0, as nn.c treats them
+  if (!(hi - lo >= 2e-30f)) {
+    for (int k = 0; k < n; k++)
+      d[k] = 0;
+    return 0.0f;
+  }
   const float inv = 255.0f / (hi - lo);
   const long zero = lrintf(-lo * inv);
-  int64_t acc = 0;
   for (int k = 0; k < n; k++) {
     long q = lrintf(x[k] * inv) + zero;
     q = q < 0 ? 0 : q > 255 ? 255 : q;
-    acc += (int64_t)(q - zero) * w[k];
+    d[k] = q - zero;
   }
-  return (double)acc * ((hi - lo) / 255.0f) * w_scale + bias;
+  return (hi - lo) / 255.0f;
+}
+
+// What an FC or OUTPUT layer of a quantized model should compute for one
+// neuron, from its n inputs x, its int8 weights w, and its scale: summed
+// in 64-bit, to check nn.c's by.
+static double int8_reference(const float *x, int n, const int8_t *w, float w_scale, float bias)
+{
+  long *d = malloc((size_t)n * sizeof(long));
+  const float in_scale = reference_inputs(x, n, d);
+  int64_t acc = 0;
+  for (int k = 0; k < n; k++)
+    acc += (int64_t)d[k] * w[k];
+  free(d);
+  return (double)acc * in_scale * w_scale + bias;
+}
+
+// The same for a CNN layer L of a quantized model, from its actual inputs:
+// the largest difference, relative to 1 + |value|, of any of its preacts
+// from what nn.h says. The convolution is written out directly, with
+// padding taps skipped (they stand for 0), rather than nn.c's way.
+static float cnn_int8_error(const nn_t *nn, int L)
+{
+  const cnn_t *c = nn->config[L];
+  const int n = (int)nn->width[L - 1], k = c->kernel_size;
+  long *d = malloc((size_t)n * sizeof(long));
+  const float in_scale = reference_inputs(nn->neuron[L - 1], n, d);
+  float worst = 0.0f;
+  for (int oc = 0; oc < c->out_channels; oc++)
+    for (int oy = 0; oy < c->out_h; oy++)
+      for (int ox = 0; ox < c->out_w; ox++) {
+        int64_t acc = 0;
+        for (int ic = 0; ic < c->in_channels; ic++)
+          for (int ky = 0; ky < k; ky++)
+            for (int kx = 0; kx < k; kx++) {
+              const int iy = oy * c->stride - c->padding + ky, ix = ox * c->stride - c->padding + kx;
+              if (iy < 0 || iy >= c->in_h || ix < 0 || ix >= c->in_w)
+                continue;
+              const int8_t w = nn->weight_quantized[L][((oc * c->in_channels + ic) * k + ky) * k + kx];
+              acc += (int64_t)d[(ic * c->in_h + iy) * c->in_w + ix] * w;
+            }
+        const double want = (double)acc * in_scale * nn->weight_scale[L][oc] + nn->bias[L][oc];
+        const double got = nn->preact[L][(oc * c->out_h + oy) * c->out_w + ox];
+        const float err = (float)(fabs(got - want) / (1.0 + fabs(want)));
+        worst = err > worst || err != err ? err : worst;
+      }
+  free(d);
+  return worst;
+}
+
+// A CNN layer with stride 2 and padding over two input channels, whose
+// windows are clipped differently at each edge, for check_quantized().
+static nn_t *cnn_stride_model(void)
+{
+  nn_t *nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 2 * 7 * 7, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  cnn_t cnn = {7, 7, 2, 3, 3, 2, 1, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_RELU, &cnn);
+  cnn_t cnn2 = {4, 4, 3, 2, 3, 2, 2, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_GELU, &cnn2);
+  add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  return nn;
 }
 
 static void check_quantized(void)
 {
-  for (int mi = 0; mi < NUM_MODELS; mi++) {
-    const char *name = models[mi].name;
+  for (int mi = 0; mi <= NUM_MODELS; mi++) {
+    const char *name = mi < NUM_MODELS ? models[mi].name : "cnn stride 2";
     srand(1);
-    nn_t *nn = models[mi].build();
-    // Biases that aren't 0, and in the first layer with weights, a row of
-    // zeros, which nn_quantize() gives a scale of 1e-8 rather than 0.
+    nn_t *nn = mi < NUM_MODELS ? models[mi].build() : cnn_stride_model();
+    // Biases that aren't 0, and in the first layer with weights, a scale
+    // group of zeros, which nn_quantize() gives a scale of 1e-8 rather
+    // than 0.
     bool zeroed = false;
     for (int L = 1; L < (int)nn->depth; L++) {
-      int rows, row_len, bias_count;
-      if (!param_shape(nn, L, &rows, &row_len, &bias_count))
+      int rows, row_len, bias_count, groups, group_len;
+      if (!param_shape(nn, L, &rows, &row_len, &bias_count) || !scale_shape(nn, L, &groups, &group_len))
         continue;
       for (int i = 0; i < bias_count; i++)
         nn->bias[L][i] = 0.4f * sinf(0.9f * (float)(i + 3 * L));
       if (!zeroed)
-        memset(nn->weight[L], 0, (size_t)row_len * sizeof(float));
+        memset(nn->weight[L], 0, (size_t)group_len * sizeof(float));
       zeroed = true;
     }
     nn_t *orig = clone_model(nn), *ref = clone_model(nn);
@@ -1483,18 +1569,21 @@ static void check_quantized(void)
     bool rule = true;
     int first_int8 = (int)nn->depth;
     for (int L = 1; L < (int)nn->depth && rule; L++) {
-      if ((nn->layer_type[L] == LAYER_TYPE_FC || nn->layer_type[L] == LAYER_TYPE_OUTPUT) && L < first_int8)
+      if ((nn->layer_type[L] == LAYER_TYPE_FC || nn->layer_type[L] == LAYER_TYPE_OUTPUT ||
+           nn->layer_type[L] == LAYER_TYPE_CNN) &&
+          L < first_int8)
         first_int8 = L;
-      int rows, row_len, bias_count;
-      if (!param_shape(nn, L, &rows, &row_len, &bias_count))
+      int rows, row_len, bias_count, groups, group_len;
+      if (!param_shape(nn, L, &rows, &row_len, &bias_count) || !scale_shape(nn, L, &groups, &group_len))
         continue;
       char what[96];
-      for (int r = 0; r < rows && rule; r++) {
-        snprintf(what, sizeof(what), "quantized %s: layer %d row %d", name, L, r);
-        rule = check_scale(what, orig->weight[L] + r * row_len, nn->weight_quantized[L] + r * row_len, row_len,
-                           nn->weight_scale[L][r]);
-        for (int c = 0; c < row_len; c++)
-          ref->weight[L][r * row_len + c] = (float)nn->weight_quantized[L][r * row_len + c] * nn->weight_scale[L][r];
+      for (int g = 0; g < groups && rule; g++) {
+        snprintf(what, sizeof(what), "quantized %s: layer %d scale group %d", name, L, g);
+        const size_t at = (size_t)g * group_len;
+        rule = check_scale(what, orig->weight[L] + at, nn->weight_quantized[L] + at, group_len,
+                           nn->weight_scale[L][g]);
+        for (int c = 0; c < group_len; c++)
+          ref->weight[L][at + c] = (float)nn->weight_quantized[L][at + c] * nn->weight_scale[L][g];
       }
       if (memcmp(nn->bias[L], orig->bias[L], (size_t)bias_count * sizeof(float)) != 0) {
         CHECK(0, "quantized %s: layer %d's biases changed", name, L);
@@ -1525,6 +1614,9 @@ static void check_quantized(void)
             const float err = (float)(fabs(nn->preact[L][j] - want) / (1.0 + fabs(want)));
             int8_err = err > int8_err || err != err ? err : int8_err;
           }
+        } else if (nn->layer_type[L] == LAYER_TYPE_CNN) {
+          const float err = cnn_int8_error(nn, L);
+          int8_err = err > int8_err || err != err ? err : int8_err;
         }
       }
     }

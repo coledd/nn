@@ -20,6 +20,16 @@
 #endif
 #include "nn.h"
 
+// Inlines a small function into every caller, where a compiler would call
+// it instead: the 8-bit layers' helpers, which run once per neuron (or per
+// output channel and pixel), and whose loops compile better in place. On
+// a Cortex-M33, calling them made a quantized FC model 10% slower.
+#if defined(__GNUC__) || defined(__clang__)
+#define NN_ALWAYS_INLINE __attribute__((always_inline)) inline
+#else
+#define NN_ALWAYS_INLINE inline
+#endif
+
 // Private functions
 
 // First 4 bytes of every binary model file, so nn_load_model() can tell a
@@ -504,8 +514,7 @@ static uint64_t nn_layer_param_count(const nn_t *nn, uint32_t layer_type, int64_
   return rows * row_len + bias_count;
 }
 
-// Quantization/dequantization treat each layer as a set of "rows" that share
-// a single layer-wide bias scale: for a CNN layer a row is a kernel
+// A layer's weights, as a set of "rows": for a CNN layer a row is a kernel
 // (out_channels * in_channels of them, row_len = kernel_size^2 wide), with
 // bias_count = out_channels; for FC/OUTPUT layers a row is a neuron
 // (width[L] of them, row_len = width[L-1] wide), with bias_count =
@@ -528,6 +537,26 @@ static void quantized_layer_shape(nn_t *nn, int L, int *rows, int *row_len, int 
   *rows = (int)r;
   *row_len = (int)len;
   *bias_count = (int)b;
+}
+
+// How a quantized model groups layer L's int8 weights under its scales:
+// `groups` scales, each for `group_len` consecutive weights. The rows of
+// quantized_layer_shape(), except in a CNN layer, where one scale covers
+// an output channel's kernels, for every input channel (in_channels *
+// kernel_size^2 weights, already consecutive), so that a convolution can
+// sum across input channels in integers.
+static void quantized_scale_shape(nn_t *nn, int L, int *groups, int *group_len)
+{
+  int rows, row_len, bias_count;
+  quantized_layer_shape(nn, L, &rows, &row_len, &bias_count);
+  if (nn->layer_type[L] == LAYER_TYPE_CNN) {
+    const cnn_t *c = (const cnn_t *)nn->config[L];
+    *groups = c->out_channels;
+    *group_len = c->in_channels * row_len;
+  } else {
+    *groups = rows;
+    *group_len = row_len;
+  }
 }
 
 // (Re)allocates layer `layer`'s four optimizer moment buffers
@@ -597,10 +626,20 @@ static void free_int8_arrays(int8_t **arrays, int depth)
 }
 
 // Whether layer L of a quantized model runs on 8-bit inputs (see
-// nn_quantize() in nn.h): FC and OUTPUT layers do.
+// nn_quantize() in nn.h): FC, OUTPUT, and CNN layers do.
 static bool nn_int8_layer_type(uint8_t layer_type)
 {
-  return layer_type == LAYER_TYPE_FC || layer_type == LAYER_TYPE_OUTPUT;
+  return layer_type == LAYER_TYPE_FC || layer_type == LAYER_TYPE_OUTPUT || layer_type == LAYER_TYPE_CNN;
+}
+
+// The bytes of nn->input_quantized an 8-bit layer L uses: its inputs, and
+// for a CNN layer, after them, one output pixel's receptive field (see
+// nn_conv2d()).
+static size_t nn_int8_buffer_size(nn_t *nn, int L)
+{
+  int groups, group_len;
+  quantized_scale_shape(nn, L, &groups, &group_len);
+  return (size_t)nn->width[L - 1] + (nn->layer_type[L] == LAYER_TYPE_CNN ? (size_t)group_len : 0);
 }
 
 static void nn_free_int8_state(int32_t **weight_sum, uint8_t *input_quantized, int depth)
@@ -613,16 +652,17 @@ static void nn_free_int8_state(int32_t **weight_sum, uint8_t *input_quantized, i
   free(input_quantized);
 }
 
-// Each row's sum of int8 weights, for layer L of a quantized model, into
-// weight_sum[L].
-static void nn_sum_weight_rows(const nn_t *nn, int8_t *const *weight_quantized, int32_t **weight_sum, int L)
+// The sum of each scale group's int8 weights (see quantized_scale_shape()),
+// for 8-bit layer L of a quantized model, into weight_sum[L].
+static void nn_sum_weight_rows(nn_t *nn, int8_t *const *weight_quantized, int32_t **weight_sum, int L)
 {
-  const int rows = (int)nn->width[L], row_len = (int)nn->width[L - 1];
-  for (int r = 0; r < rows; r++) {
+  int groups, group_len;
+  quantized_scale_shape(nn, L, &groups, &group_len);
+  for (int g = 0; g < groups; g++) {
     int32_t sum = 0;
-    for (int k = 0; k < row_len; k++)
-      sum += weight_quantized[L][(size_t)r * row_len + k];
-    weight_sum[L][r] = sum;
+    for (int k = 0; k < group_len; k++)
+      sum += weight_quantized[L][(size_t)g * group_len + k];
+    weight_sum[L][g] = sum;
   }
 }
 
@@ -631,7 +671,7 @@ static void nn_sum_weight_rows(const nn_t *nn, int8_t *const *weight_quantized, 
 // `weight_quantized`, into *weight_sum and *input_quantized -- on the side,
 // so nn_quantize() can fail without changing the model. Returns false if
 // out of memory, having allocated nothing.
-static bool nn_build_int8_state(const nn_t *nn, int8_t *const *weight_quantized, int32_t ***weight_sum,
+static bool nn_build_int8_state(nn_t *nn, int8_t *const *weight_quantized, int32_t ***weight_sum,
                                 uint8_t **input_quantized)
 {
   const int depth = (int)nn->depth;
@@ -641,12 +681,14 @@ static bool nn_build_int8_state(const nn_t *nn, int8_t *const *weight_quantized,
   for (int L = 1; ok && L < depth; L++) {
     if (!nn_int8_layer_type(nn->layer_type[L]))
       continue;
-    sums[L] = malloc((size_t)nn->width[L] * sizeof(int32_t));
+    int groups, group_len;
+    quantized_scale_shape(nn, L, &groups, &group_len);
+    sums[L] = malloc((size_t)groups * sizeof(int32_t));
     ok = sums[L] != NULL;
     if (ok)
       nn_sum_weight_rows(nn, weight_quantized, sums, L);
-    if (nn->width[L - 1] > widest)
-      widest = nn->width[L - 1];
+    if (nn_int8_buffer_size(nn, L) > widest)
+      widest = nn_int8_buffer_size(nn, L);
   }
   uint8_t *buffer = ok ? malloc(widest) : NULL;
   if (!buffer) {
@@ -1429,7 +1471,7 @@ static const float *nn_bptt_bias_grad(nn_t *nn, int layer, const float *grad, in
 // that is NaN or infinite gives a scale of NaN, so that the layer's
 // outputs are NaN, as in a float model, instead of converting a NaN to an
 // integer, which is undefined.
-static float nn_quantize_inputs(const float *x, int n, uint8_t *q, int32_t *zero_point)
+static NN_ALWAYS_INLINE float nn_quantize_inputs(const float *x, int n, uint8_t *q, int32_t *zero_point)
 {
   const unsigned char *bytes = (const unsigned char *)x;
   float lo = 0.0f, hi = 0.0f;
@@ -1474,7 +1516,7 @@ static float nn_quantize_inputs(const float *x, int n, uint8_t *q, int32_t *zero
 
 // The sum of q[k] * w[k]: unsigned 8-bit inputs by signed 8-bit weights,
 // exact in 32 bits for any row under 66,000 long.
-static int32_t nn_dot_u8_s8(const uint8_t *q, const int8_t *w, int n)
+static NN_ALWAYS_INLINE int32_t nn_dot_u8_s8(const uint8_t *q, const int8_t *w, int n)
 {
   int32_t s0 = 0, s1 = 0;
   int k = 0;
@@ -3213,11 +3255,12 @@ static bool nn_params_finite(nn_t *nn, const char *who)
   for (int L = 1; L < (int)nn->depth; L++) {
     if (nn->layer_type[L] == LAYER_TYPE_POOL || nn->layer_type[L] == LAYER_TYPE_DROPOUT)
       continue;
-    int rows, row_len, bias_count;
+    int rows, row_len, bias_count, groups, group_len;
     quantized_layer_shape(nn, L, &rows, &row_len, &bias_count);
+    quantized_scale_shape(nn, L, &groups, &group_len);
     bool ok;
     if (nn->quantized)
-      ok = nn_floats_finite(nn->weight_scale[L], rows) && nn_floats_finite(nn->bias[L], bias_count);
+      ok = nn_floats_finite(nn->weight_scale[L], groups) && nn_floats_finite(nn->bias[L], bias_count);
     else
       ok = nn_floats_finite(nn->weight[L], (size_t)rows * row_len) && nn_floats_finite(nn->bias[L], bias_count);
     if (!ok) {
@@ -3429,20 +3472,23 @@ nn_t *nn_load_model_ascii(const char *path)
   for (int layer = 1; layer < (int)nn->depth; layer++) {
     if (nn->layer_type[layer] == LAYER_TYPE_POOL || nn->layer_type[layer] == LAYER_TYPE_DROPOUT)
       continue; // no weights or biases
-    int rows, row_len, bias_count;
+    int rows, row_len, bias_count, groups, group_len;
     quantized_layer_shape(nn, layer, &rows, &row_len, &bias_count);
+    quantized_scale_shape(nn, layer, &groups, &group_len);
     nn->weight_quantized[layer] = (int8_t *)malloc((size_t)rows * row_len * sizeof(int8_t));
     if (!nn->weight_quantized[layer])
       goto cleanup_quant;
-    // For each row (neuron or kernel): its scale, then its int8 weights.
-    for (int row = 0; row < rows; row++) {
-      if (fscanf(file, "%f\n", &nn->weight_scale[layer][row]) != 1)
+    // For each scale group (a neuron, or a CNN output channel): its scale,
+    // then its int8 weights. The per-row weight_scale array nn_add_layer()
+    // built has room: a CNN layer has fewer groups than rows.
+    for (int g = 0; g < groups; g++) {
+      if (fscanf(file, "%f\n", &nn->weight_scale[layer][g]) != 1)
         goto cleanup_quant;
-      for (int w = 0; w < row_len; w++) {
+      for (int w = 0; w < group_len; w++) {
         int int_w;
         if (fscanf(file, "%d\n", &int_w) != 1 || int_w < -128 || int_w > 127)
           goto cleanup_quant;
-        nn->weight_quantized[layer][row * row_len + w] = (int8_t)int_w;
+        nn->weight_quantized[layer][(size_t)g * group_len + w] = (int8_t)int_w;
       }
     }
     // Then its biases, in float (one per output channel for CNN, one per
@@ -3807,16 +3853,18 @@ static nn_t *nn_load_model_binary_impl(nn_reader_t *r)
     for (int L = 1; L < (int)depth; L++) {
       if (nn->layer_type[L] == LAYER_TYPE_POOL || nn->layer_type[L] == LAYER_TYPE_DROPOUT)
         continue; // no weights or biases
-      int rows, row_len, bias_count;
+      int rows, row_len, bias_count, groups, group_len;
       quantized_layer_shape(nn, L, &rows, &row_len, &bias_count);
+      quantized_scale_shape(nn, L, &groups, &group_len);
       nn->weight_quantized[L] = malloc((size_t)rows * row_len * sizeof(int8_t));
       if (!nn->weight_quantized[L])
         goto fail;
-      // Each row's (neuron or kernel) scale and int8 weights.
-      for (int i = 0; i < rows; i++) {
-        if (!nn_reader_read(r, &nn->weight_scale[L][i], sizeof(float)))
+      // Each scale group's (a neuron, or a CNN output channel) scale and
+      // int8 weights.
+      for (int g = 0; g < groups; g++) {
+        if (!nn_reader_read(r, &nn->weight_scale[L][g], sizeof(float)))
           goto fail;
-        if (!nn_reader_read(r, nn->weight_quantized[L] + i * row_len, sizeof(int8_t) * (size_t)row_len))
+        if (!nn_reader_read(r, nn->weight_quantized[L] + (size_t)g * group_len, sizeof(int8_t) * (size_t)group_len))
           goto fail;
       }
       // Then its biases, in float (one per output channel for CNN, one per
@@ -3923,14 +3971,15 @@ static nn_error_t nn_close_written_file(FILE *file)
 //   -- per layer L in [1, depth), skipped entirely for LAYER_TYPE_POOL and
 //      LAYER_TYPE_DROPOUT (neither has weights/bias): --
 //     if quantized:
-//       float weight_scale[rows]
+//       float weight_scale[groups]
 //       int8_t weight_quantized[rows * row_len]
 //       float bias[bias_count]
 //     else:
 //       float weight[rows * row_len]
 //       float bias[bias_count]
 // (every field above is individually 4-byte-padded; rows/row_len/bias_count
-// per layer are exactly quantized_layer_shape()'s output)
+// per layer are exactly quantized_layer_shape()'s output, and groups
+// quantized_scale_shape()'s)
 nn_error_t nn_save_model_inplace(nn_t *nn, const char *path)
 {
   // See nn_save_model_ascii() for why this comes before fopen().
@@ -3973,10 +4022,11 @@ nn_error_t nn_save_model_inplace(nn_t *nn, const char *path)
   for (uint32_t L = 1; L < depth; L++) {
     if (nn->layer_type[L] == LAYER_TYPE_POOL || nn->layer_type[L] == LAYER_TYPE_DROPOUT)
       continue;
-    int rows, row_len, bias_count;
+    int rows, row_len, bias_count, groups, group_len;
     quantized_layer_shape(nn, (int)L, &rows, &row_len, &bias_count);
+    quantized_scale_shape(nn, (int)L, &groups, &group_len);
     if (nn->quantized) {
-      if (!nn_write_padded(file, nn->weight_scale[L], sizeof(float) * (size_t)rows) ||
+      if (!nn_write_padded(file, nn->weight_scale[L], sizeof(float) * (size_t)groups) ||
           !nn_write_padded(file, nn->weight_quantized[L], sizeof(int8_t) * (size_t)rows * row_len) ||
           !nn_write_padded(file, nn->bias[L], sizeof(float) * (size_t)bias_count))
         goto fail;
@@ -4373,11 +4423,12 @@ static nn_t *nn_load_model_inplace_impl(const uint8_t *data, size_t size, bool c
       }
       continue;
     }
-    int rows, row_len, bias_count;
+    int rows, row_len, bias_count, groups, group_len;
     quantized_layer_shape(nn, (int)L, &rows, &row_len, &bias_count);
+    quantized_scale_shape(nn, (int)L, &groups, &group_len);
     void *block;
     if (nn->quantized) {
-      if (!nn_reader_obtain(&r, &block, sizeof(float) * (size_t)rows, copy))
+      if (!nn_reader_obtain(&r, &block, sizeof(float) * (size_t)groups, copy))
         goto fail;
       nn->weight_scale[L] = (float *)block;
       if (!nn_reader_obtain(&r, &block, sizeof(int8_t) * (size_t)rows * row_len, copy))
@@ -4517,11 +4568,10 @@ nn_error_t nn_save_model_ascii(nn_t *nn, const char *path)
         cnn_t *c = nn->config[layer];
         int kernels = c->out_channels * c->in_channels;
         int k_elems = c->kernel_size * c->kernel_size;
-        // One scale + k² weights per kernel
-        // Bias scale placeholder
+        // A second placeholder, then each kernel's placeholder and its k²
+        // weights
         fprintf(file, "0\n");
         for (int k = 0; k < kernels; ++k) {
-          // Weight scale
           fprintf(file, "0\n");
           for (int e = 0; e < k_elems; ++e)
             fprintf(file, "%.9g\n", nn->weight[layer][k * k_elems + e]);
@@ -4555,12 +4605,13 @@ nn_error_t nn_save_model_ascii(nn_t *nn, const char *path)
         // Pooling and dropout both have no weights/bias to write
         continue;
       }
-      int rows, row_len, bias_count;
+      int rows, row_len, bias_count, groups, group_len;
       quantized_layer_shape(nn, layer, &rows, &row_len, &bias_count);
-      for (int row = 0; row < rows; row++) {
-        fprintf(file, "%.9g\n", nn->weight_scale[layer][row]);
-        for (int w = 0; w < row_len; w++) {
-          fprintf(file, "%d\n", (int)nn->weight_quantized[layer][row * row_len + w]);
+      quantized_scale_shape(nn, layer, &groups, &group_len);
+      for (int g = 0; g < groups; g++) {
+        fprintf(file, "%.9g\n", nn->weight_scale[layer][g]);
+        for (int w = 0; w < group_len; w++) {
+          fprintf(file, "%d\n", (int)nn->weight_quantized[layer][(size_t)g * group_len + w]);
         }
       }
       for (int b = 0; b < bias_count; b++)
@@ -4658,13 +4709,14 @@ nn_error_t nn_save_model_binary(nn_t *nn, const char *path)
         // Pooling and dropout both have no weights/bias to write
         continue;
       }
-      int rows, row_len, bias_count;
+      int rows, row_len, bias_count, groups, group_len;
       quantized_layer_shape(nn, L, &rows, &row_len, &bias_count);
-      for (int i = 0; i < rows; i++) {
-        // Per-row (neuron or kernel) weight scale
-        fwrite(&nn->weight_scale[L][i], sizeof(float), 1, file);
+      quantized_scale_shape(nn, L, &groups, &group_len);
+      for (int g = 0; g < groups; g++) {
+        // The scale group's (a neuron, or a CNN output channel) scale
+        fwrite(&nn->weight_scale[L][g], sizeof(float), 1, file);
         // Quantized weights
-        fwrite(nn->weight_quantized[L] + i * row_len, sizeof(int8_t), row_len, file);
+        fwrite(nn->weight_quantized[L] + (size_t)g * group_len, sizeof(int8_t), group_len, file);
       }
       // Float biases (one per output channel for CNN, one per row for the rest)
       fwrite(nn->bias[L], sizeof(float), bias_count, file);
@@ -5109,9 +5161,7 @@ void nn_conv2d(nn_t *nn, int layer)
     }
     // Perform the convolution. The quantized/float branch is hoisted out to
     // once per layer call (instead of once per output-channel/pixel/input-
-    // channel), and in the quantized case the per-input-channel weight_scale
-    // multiply happens once after accumulating that channel's raw kernel_size^2
-    // int8*float products, instead of once per kernel tap.
+    // channel).
     //
     // Padding is handled without ever allocating a padded copy of the input:
     // for a given output position, (in_y0, in_x0) is where the kernel window
@@ -5124,36 +5174,48 @@ void nn_conv2d(nn_t *nn, int layer)
     // always the full [0, kernel_size), so the loop bodies below are
     // identical to the pre-padding behavior in that case.
     if (nn->quantized) {
-        for (int oc = 0; oc < out_c; ++oc) {
-            const float bias = nn->bias[layer][oc];
-            float *dst = nn->neuron[layer] + oc * plane_out;
-            float *pre = nn->preact[layer] + oc * plane_out;
-            for (int oy = 0; oy < y_out; ++oy) {
-                const int in_y0 = oy * cnn->stride - cnn->padding;
-                const int ky_start = in_y0 < 0 ? -in_y0 : 0;
-                const int ky_end = (in_y0 + cnn->kernel_size > cnn->in_h) ? (cnn->in_h - in_y0) : cnn->kernel_size;
-                for (int ox = 0; ox < x_out; ++ox) {
-                    const int in_x0 = ox * cnn->stride - cnn->padding;
-                    const int kx_start = in_x0 < 0 ? -in_x0 : 0;
-                    const int kx_end = (in_x0 + cnn->kernel_size > cnn->in_w) ? (cnn->in_w - in_x0) : cnn->kernel_size;
-                    float sum = 0.0f;
+        // 8-bit inputs by 8-bit weights (see nn_quantize() in nn.h): the
+        // layer's inputs are quantized once, with one scale and zero point.
+        // Then, for each output pixel, its receptive field -- every input
+        // channel's kernel_size^2 window, in the weights' own order -- is
+        // copied into `field`, contiguous, so that each output channel is
+        // one integer dot product over in_c * kernel_size^2 bytes. A
+        // padding tap gets the zero point, which stands for 0, so the zero
+        // point correction below, by the full weight sum, holds there too.
+        const int n_in = in_c * cnn->in_h * cnn->in_w;
+        const int k = cnn->kernel_size;
+        const int field_len = in_c * row_len;
+        uint8_t *q = nn->input_quantized;
+        uint8_t *field = q + n_in; // nn_int8_buffer_size() makes room
+        int32_t zero_point;
+        const float in_scale = nn_quantize_inputs(nn->neuron[layer - 1], n_in, q, &zero_point);
+        const uint8_t pad = (uint8_t)zero_point;
+        for (int oy = 0; oy < y_out; ++oy) {
+            const int in_y0 = oy * cnn->stride - cnn->padding;
+            const int ky_start = in_y0 < 0 ? -in_y0 : 0;
+            const int ky_end = (in_y0 + k > cnn->in_h) ? (cnn->in_h - in_y0) : k;
+            for (int ox = 0; ox < x_out; ++ox) {
+                const int in_x0 = ox * cnn->stride - cnn->padding;
+                const int kx_start = in_x0 < 0 ? -in_x0 : 0;
+                const int kx_end = (in_x0 + k > cnn->in_w) ? (cnn->in_w - in_x0) : k;
+                if (ky_start > 0 || kx_start > 0 || ky_end < k || kx_end < k)
+                    memset(field, pad, (size_t)field_len);
+                if (kx_end > kx_start) {
                     for (int ic = 0; ic < in_c; ++ic) {
-                        const float *base = nn->neuron[layer - 1] + ic * cnn->in_h * cnn->in_w;
-                        const int8_t *kptr = nn->weight_quantized[layer] + (oc * in_c + ic) * row_len;
-                        const float wsc = nn->weight_scale[layer][oc * in_c + ic];
-                        float raw = 0.0f;
-                        for (int ky = ky_start; ky < ky_end; ++ky) {
-                            const float *sptr = base + (in_y0 + ky) * cnn->in_w + in_x0;
-                            const int8_t *wrow = kptr + ky * cnn->kernel_size;
-                            for (int kx = kx_start; kx < kx_end; ++kx)
-                                raw += sptr[kx] * (float)wrow[kx];
-                        }
-                        sum += raw * wsc;
+                        const uint8_t *src = q + ic * cnn->in_h * cnn->in_w;
+                        uint8_t *dst = field + ic * row_len;
+                        for (int ky = ky_start; ky < ky_end; ++ky)
+                            memcpy(dst + ky * k + kx_start, src + (in_y0 + ky) * cnn->in_w + in_x0 + kx_start,
+                                   (size_t)(kx_end - kx_start));
                     }
-                    const int oidx = oy * x_out + ox;
-                    sum += bias;
-                    pre[oidx] = sum;
-                    dst[oidx] = activation_function[nn->activation[layer]](sum, false);
+                }
+                const int oidx = oy * x_out + ox;
+                for (int oc = 0; oc < out_c; ++oc) {
+                    const int32_t acc = nn_dot_u8_s8(field, nn->weight_quantized[layer] + (size_t)oc * field_len, field_len) -
+                                        zero_point * nn->weight_sum[layer][oc];
+                    const float sum = (float)acc * (in_scale * nn->weight_scale[layer][oc]) + nn->bias[layer][oc];
+                    nn->preact[layer][oc * plane_out + oidx] = sum;
+                    nn->neuron[layer][oc * plane_out + oidx] = activation_function[nn->activation[layer]](sum, false);
                 }
             }
         }
@@ -5236,21 +5298,22 @@ nn_error_t nn_quantize(nn_t *nn)
       // Pooling and dropout both have no weights to quantize
       continue;
     }
-    int rows, row_len, bias_count;
-    quantized_layer_shape(nn, L, &rows, &row_len, &bias_count);
-    // One flat, row-major buffer for the weights, and a scale per row.
-    weight_quantized[L] = malloc((size_t)rows * row_len * sizeof(int8_t));
-    weight_scale[L] = malloc(rows * sizeof(float));
+    int groups, group_len;
+    quantized_scale_shape(nn, L, &groups, &group_len);
+    // One flat, row-major buffer for the weights, and a scale per group.
+    weight_quantized[L] = malloc((size_t)groups * group_len * sizeof(int8_t));
+    weight_scale[L] = malloc(groups * sizeof(float));
     if (!weight_quantized[L] || !weight_scale[L]) {
       goto out_of_memory;
     }
-    // For each row (neuron or kernel): the scale that makes its largest
-    // weight 127 or -127, then each weight to the nearest step.
-    for (int n = 0; n < rows; n++) {
-      float *wrow = nn->weight[L] + n * row_len;
-      int8_t *qrow = weight_quantized[L] + n * row_len;
+    // For each group (a neuron, or a CNN output channel): the scale that
+    // makes its largest weight 127 or -127, then each weight to the
+    // nearest step.
+    for (int g = 0; g < groups; g++) {
+      float *wrow = nn->weight[L] + (size_t)g * group_len;
+      int8_t *qrow = weight_quantized[L] + (size_t)g * group_len;
       float min_w = wrow[0], max_w = min_w;
-      for (int k = 1; k < row_len; k++) {
+      for (int k = 1; k < group_len; k++) {
         if (wrow[k] < min_w)
           min_w = wrow[k];
         if (wrow[k] > max_w)
@@ -5259,8 +5322,8 @@ nn_error_t nn_quantize(nn_t *nn)
       float row_scale = fmaxf(fabsf(min_w), fabsf(max_w)) / 127.0f;
       if (row_scale == 0.0f)
         row_scale = 1e-8f;
-      weight_scale[L][n] = row_scale;
-      for (int k = 0; k < row_len; k++) {
+      weight_scale[L][g] = row_scale;
+      for (int k = 0; k < group_len; k++) {
         qrow[k] = quantize_to_int8(wrow[k] / row_scale);
       }
     }
@@ -5357,11 +5420,13 @@ nn_error_t nn_dequantize(nn_t *nn)
     if (!weight[L] || !weight_adj[L] || !weight_scale[L]) {
       goto out_of_memory;
     }
-    // Dequantize each weight
-    for (int r = 0; r < rows; r++) {
-      float wscale = nn->weight_scale[L][r];
-      for (int c = 0; c < row_len; c++) {
-        int idx = r * row_len + c;
+    // Dequantize each weight, by its group's scale.
+    int groups, group_len;
+    quantized_scale_shape(nn, L, &groups, &group_len);
+    for (int g = 0; g < groups; g++) {
+      float wscale = nn->weight_scale[L][g];
+      for (int c = 0; c < group_len; c++) {
+        size_t idx = (size_t)g * group_len + c;
         weight[L][idx] = nn->weight_quantized[L][idx] * wscale;
       }
     }
