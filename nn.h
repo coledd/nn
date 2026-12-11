@@ -139,9 +139,8 @@ typedef enum {
   // the comment above forward_propagation()'s LAYER_TYPE_RNN case in nn.c
   // for the weight layout and full rationale.
   LAYER_TYPE_RNN,
-  LAYER_TYPE_ATTENTION,  // Attention Layer - Not yet implemented
-  LAYER_TYPE_TRANSFORMER,// Transformer Layer - Not yet implemented
-  LAYER_TYPE_INPUT,      // Input Layer
+  // 7 and 8 are unused: saved models store layer types as these numbers.
+  LAYER_TYPE_INPUT = 9,  // Input Layer
   LAYER_TYPE_OUTPUT,     // Output Layer
   LAYER_TYPE_DROPOUT     // Dropout Layer (training-only regularization; a no-op pass-through at inference)
 } layer_type_t;

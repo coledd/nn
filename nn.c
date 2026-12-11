@@ -285,8 +285,8 @@ static activation_function_t activation_function[] = {
 // narrowing it (a negative int converts to a huge value and is rejected).
 // Also enforces that SOFTMAX appears only on LAYER_TYPE_OUTPUT (see the
 // comment on ACTIVATION_FUNCTION_TYPE_SOFTMAX in nn.h), and rejects
-// LAYER_TYPE_NONE and the declared-but-unimplemented ATTENTION/TRANSFORMER
-// types, which forward propagation would silently skip.
+// LAYER_TYPE_NONE and unused numbers, which forward propagation would
+// silently skip.
 static nn_error_t nn_check_layer_types(uint32_t layer_type, uint32_t activation)
 {
   switch (layer_type) {
@@ -1925,14 +1925,6 @@ static void forward_propagation(nn_t *nn, bool training)
             }
           }
         }
-        break;
-      case LAYER_TYPE_ATTENTION:
-        // Attention Layer
-        // TODO
-        break;
-      case LAYER_TYPE_TRANSFORMER:
-        // Transformer Layer
-        // TODO
         break;
       case LAYER_TYPE_INPUT:
       case LAYER_TYPE_NONE:

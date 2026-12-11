@@ -462,6 +462,49 @@ static void check_refused(const char *what, nn_t *nn, float *p, float bad)
     load_all(what, 0);
 }
 
+// Layer types 7 and 8 are unused (they were placeholders for attention and
+// transformer layers): nn_add_layer() and every loader must refuse them.
+// The files are fc_model() saved, with its dropout layer, which has no
+// weights, relabeled as each in its header (type, width, activation).
+static void check_unused_layer_types(void)
+{
+  srand(1);
+  nn_t *nn = fc_model();
+  const int L = 2;
+  CHECK(nn->layer_type[L] == LAYER_TYPE_DROPOUT, "fc_model()'s layer %d isn't dropout", L);
+  const uint32_t width = nn->width[L], act = (uint32_t)nn->activation[L];
+  for (int type = 7; type <= 8; type++) {
+    char what[48];
+    snprintf(what, sizeof(what), "layer type %d", type);
+    nn_t *probe = nn_init();
+    add(probe, LAYER_TYPE_INPUT, 4, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+    CHECK(nn_add_layer(probe, (layer_type_t)type, 4, ACTIVATION_FUNCTION_TYPE_RELU, NULL) ==
+              NN_ERROR_UNSUPPORTED_LAYER,
+          "%s: nn_add_layer() accepted it", what);
+    nn_free(probe);
+
+    set_paths();
+    CHECK(nn_save_model_ascii(nn, txt_path) == NN_ERROR_NONE && nn_save_model_binary(nn, bin_path) == NN_ERROR_NONE &&
+              nn_save_model_inplace(nn, inp_path) == NN_ERROR_NONE,
+          "%s: saving fc_model() failed", what);
+    char from_text[48], to_text[48];
+    snprintf(from_text, sizeof(from_text), "\n%d %u %u ", (int)LAYER_TYPE_DROPOUT, (unsigned)width, (unsigned)act);
+    snprintf(to_text, sizeof(to_text), "\n%d %u %u ", type, (unsigned)width, (unsigned)act);
+    unsigned char from_bin[6] = {LAYER_TYPE_DROPOUT}, to_bin[6] = {(unsigned char)type};
+    memcpy(from_bin + 1, &width, 4);
+    memcpy(to_bin + 1, &width, 4);
+    from_bin[5] = to_bin[5] = (unsigned char)act;
+    const uint32_t from_inp[3] = {LAYER_TYPE_DROPOUT, width, act}, to_inp[3] = {(uint32_t)type, width, act};
+    bool patched = replace_once(txt_path, from_text, strlen(from_text), to_text, strlen(to_text)) &&
+                   replace_once(bin_path, from_bin, sizeof(from_bin), to_bin, sizeof(to_bin)) &&
+                   replace_once(inp_path, from_inp, sizeof(from_inp), to_inp, sizeof(to_inp));
+    CHECK(patched, "%s: couldn't find the dropout layer's header exactly once in each saved file", what);
+    if (patched)
+      load_all(what, 0);
+  }
+  nn_free(nn);
+}
+
 static int has_params(nn_t *nn, int layer)
 {
   return layer > 0 && nn->layer_type[layer] != LAYER_TYPE_POOL && nn->layer_type[layer] != LAYER_TYPE_DROPOUT;
@@ -1714,6 +1757,7 @@ int main(int argc, char *argv[])
     }
   }
   check_non_finite();
+  check_unused_layer_types();
   check_read_only();
   check_training();
   check_optimizer_args();

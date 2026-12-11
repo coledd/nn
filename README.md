@@ -92,7 +92,7 @@ The following layer types are supported (added one at a time, in order, via `nn_
 * **Long Short-Term Memory (LSTM)** - like Recurrent (RNN) above (one timestep per call, `nn_reset_state()` between sequences, truncated BPTT of depth 1 by default, width set directly, no config struct), but with a second persistent state vector (the cell state, alongside the hidden state) and four internal gates (input, forget, cell-candidate, output) with fixed nonlinearities, more resistant than a plain RNN to vanishing gradients over longer sequences. Should not be used as the network's final layer -- follow it with a normal FC/OUTPUT layer, the same way `examples/fall_detection/train_lstm.c`'s LSTM layer is followed by an OUTPUT layer.
 * **Output** - the network's final layer; computed the same way as Fully Connected, with support for Softmax (see Features above) in addition to the other activation functions.
 
-`layer_type_t` also declares `LAYER_TYPE_ATTENTION`/`LAYER_TYPE_TRANSFORMER` placeholders, but they're not implemented and not currently planned: attention needs to weight multiple past states at once (and full self-attention is O(n²) in sequence length), which conflicts with the flat, O(1)-per-timestep memory model every layer type above is built around.
+Attention and transformer layers aren't supported, and aren't planned: attention needs to weight multiple past states at once (and full self-attention is O(n²) in sequence length), which conflicts with the flat, O(1)-per-timestep memory model every layer type above is built around.
 
 ## Why this library
 
@@ -104,7 +104,7 @@ There are other embedded neural network options out there -- TensorFlow Lite for
 
 * **Zero-copy, flash-resident deployment as a first-class format.** `nn_load_model_inplace()` aliases a model's weights directly out of a flash-resident buffer -- no RAM copy, no parse step. A small GRU keyword-spotting model (20 inputs, 32 hidden units) quantized to int8 and exported with `export --inplace` comes to 5,852 bytes, loaded straight out of `.rodata` with zero additional RAM for weights. The RAM that remains, the activations, comes to two buffers shared by the whole network instead of two per layer, since inference only ever needs the layer being computed and the one below it: the character recognition CNN's activations take 32 KiB instead of 96, and the wake word CNN's 78 KiB instead of 251, with bit-identical outputs. See [Model File Format](#model-file-format) below for the full format and `export`'s `--inplace` flag, just below.
 
-What this library is deliberately not: a place to run attention or transformer-based models (`LAYER_TYPE_ATTENTION`/`LAYER_TYPE_TRANSFORMER` are placeholders with no implementation planned -- see the Features section above for why), and not an attempt to match TFLite Micro's model zoo, vendor board support, or CMSIS-NN-level kernel optimization. The target is small, classic on-device models that need to keep learning after deployment, on whatever MCU toolchain you already have -- not the broadest possible model support.
+What this library is deliberately not: a place to run attention or transformer-based models (see the Features section above for why), and not an attempt to match TFLite Micro's model zoo, vendor board support, or CMSIS-NN-level kernel optimization. The target is small, classic on-device models that need to keep learning after deployment, on whatever MCU toolchain you already have -- not the broadest possible model support.
 
 ## Instructions
 

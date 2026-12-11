@@ -17,9 +17,11 @@ static const char *activation_names[] = {
     "GELU",      "SILU",    "SOFTMAX"};
 
 static const char *layer_types[] = {
-    "NONE",        "FC",         "CNN",        "POOL",       "LSTM",
-    "GRU",         "RNN",        "ATTENTION",  "TRANSFORMER", "INPUT",
-    "OUTPUT",      "DROPOUT"};
+    [LAYER_TYPE_NONE] = "NONE",       [LAYER_TYPE_FC] = "FC",
+    [LAYER_TYPE_CNN] = "CNN",         [LAYER_TYPE_POOL] = "POOL",
+    [LAYER_TYPE_LSTM] = "LSTM",       [LAYER_TYPE_GRU] = "GRU",
+    [LAYER_TYPE_RNN] = "RNN",         [LAYER_TYPE_INPUT] = "INPUT",
+    [LAYER_TYPE_OUTPUT] = "OUTPUT",   [LAYER_TYPE_DROPOUT] = "DROPOUT"};
 
 int main(int argc, char *argv[]) {
   if (argc != 2) {
@@ -66,7 +68,7 @@ int main(int argc, char *argv[]) {
     }
     const char *type_name = "UNKNOWN";
     uint8_t type_code = network->layer_type[i];
-    if (type_code < (sizeof(layer_types) / sizeof(layer_types[0]))) {
+    if (type_code < (sizeof(layer_types) / sizeof(layer_types[0])) && layer_types[type_code]) {
       type_name = layer_types[type_code];
     }
     printf("%d\t%s\t%u\t%s\n", i, type_name, network->width[i], act_name);
