@@ -7,8 +7,3 @@ make_models.tmp
 make_loop_data
 loop_data.c
 loop_data.c.tmp
-make_int8_data
-int8_data.c
-int8_data.c.tmp
-make_int8_data.tmp
-int8_fc_accuracy

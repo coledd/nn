@@ -11,7 +11,8 @@
 // are C, compiled as nn.c is, to see what the compiler makes of a form;
 // some are assembly, to see what the core can do with exactly the
 // instructions given. The int8 x int8 ones are what quantizing the
-// activations too would buy, with the cost of quantizing them. See
+// activations too buys (nn.c's quantized FC layers now do), with the
+// cost of quantizing them. See
 // README.md.
 
 #include <arm_acle.h>
@@ -186,9 +187,10 @@ __attribute__((noinline)) static float asm_fma_4_wide(const void *x, const void 
   return r;
 }
 
-// --- float inputs, int8 weights (nn.c's quantized models) ---
+// --- float inputs, int8 weights (nn.c's quantized CNN and recurrent layers) ---
 
-// As nn.c's quantized FC layer does it (before the row's scale).
+// As nn.c's quantized FC layer did it before it quantized its inputs too
+// (before the row's scale).
 __attribute__((noinline)) static float c_int8w_1(const void *xv, const void *wv, int n)
 {
   const float *x = xv;
@@ -314,7 +316,7 @@ static const loop_t loops[] = {
   {"float: asm, fma, 4 sums", asm_fma_4, FLOAT_FLOAT, 1},
   {"float: asm, mul+add, 4 sums", asm_mul_add_4, FLOAT_FLOAT, 1},
   {"float: asm, fma, 4 sums, 8-wide", asm_fma_4_wide, FLOAT_FLOAT, 1},
-  {"int8 w: C, 1 sum (as nn.c)", c_int8w_1, FLOAT_INT8, 1},
+  {"int8 w: C, 1 sum (nn.c before)", c_int8w_1, FLOAT_INT8, 1},
   {"int8 w: C, 4 sums", c_int8w_4, FLOAT_INT8, 1},
   {"int8 x int8: C, 1 sum", c_int8_1, INT8_INT8, 1},
   {"int8 x int8: C, SMLAD", c_smlad_4, INT8_INT8, 1},

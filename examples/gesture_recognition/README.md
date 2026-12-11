@@ -85,7 +85,7 @@ Shake is recognized almost from the first sample — it starts at a random point
 
 The firmware loop is the test loop: call `nn_reset_state()` when a gesture begins, `nn_predict()` with each new (x, y, z) sample as the accelerometer delivers it, and act on the output when the gesture window ends — or as soon as the winning class is confident enough. Nothing is buffered: the hidden state *is* the memory of the gesture so far, 16 floats.
 
-Exported in the zero-copy inplace format that `nn_load_model_inplace()` runs straight out of flash (`../../export ... --inplace`; see the top-level README), the model is 1,604 bytes. Quantized to 8 bits first with `../../quantize`, it is 528 bytes, and still classified all 200 test windows correctly.
+Exported in the zero-copy inplace format that `nn_load_model_inplace()` runs straight out of flash (`../../export ... --inplace`; see the top-level README), the model is 1,604 bytes. Quantized to 8 bits first with `../../quantize`, it is 580 bytes, and still classified all 200 test windows correctly.
 
 ## 7. Limitations
 

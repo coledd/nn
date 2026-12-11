@@ -15,6 +15,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
+#include <arm_acle.h> // __smlad() and friends, for nn_dot_u8_s8()
+#endif
 #include "nn.h"
 
 // Private functions
@@ -591,6 +594,74 @@ static void free_int8_arrays(int8_t **arrays, int depth)
   for (int layer = 1; layer < depth; layer++)
     free(arrays[layer]);
   free(arrays);
+}
+
+// Whether layer L of a quantized model runs on 8-bit inputs (see
+// nn_quantize() in nn.h): FC and OUTPUT layers do.
+static bool nn_int8_layer_type(uint8_t layer_type)
+{
+  return layer_type == LAYER_TYPE_FC || layer_type == LAYER_TYPE_OUTPUT;
+}
+
+static void nn_free_int8_state(int32_t **weight_sum, uint8_t *input_quantized, int depth)
+{
+  if (weight_sum) {
+    for (int layer = 1; layer < depth; layer++)
+      free(weight_sum[layer]);
+    free(weight_sum);
+  }
+  free(input_quantized);
+}
+
+// Each row's sum of int8 weights, for layer L of a quantized model, into
+// weight_sum[L].
+static void nn_sum_weight_rows(const nn_t *nn, int8_t *const *weight_quantized, int32_t **weight_sum, int L)
+{
+  const int rows = (int)nn->width[L], row_len = (int)nn->width[L - 1];
+  for (int r = 0; r < rows; r++) {
+    int32_t sum = 0;
+    for (int k = 0; k < row_len; k++)
+      sum += weight_quantized[L][(size_t)r * row_len + k];
+    weight_sum[L][r] = sum;
+  }
+}
+
+// Builds what a quantized model's 8-bit layers need besides their weights
+// (nn->weight_sum and nn->input_quantized; see nn.h) from
+// `weight_quantized`, into *weight_sum and *input_quantized -- on the side,
+// so nn_quantize() can fail without changing the model. Returns false if
+// out of memory, having allocated nothing.
+static bool nn_build_int8_state(const nn_t *nn, int8_t *const *weight_quantized, int32_t ***weight_sum,
+                                uint8_t **input_quantized)
+{
+  const int depth = (int)nn->depth;
+  int32_t **sums = calloc(depth, sizeof(*sums));
+  size_t widest = 1;
+  bool ok = sums != NULL;
+  for (int L = 1; ok && L < depth; L++) {
+    if (!nn_int8_layer_type(nn->layer_type[L]))
+      continue;
+    sums[L] = malloc((size_t)nn->width[L] * sizeof(int32_t));
+    ok = sums[L] != NULL;
+    if (ok)
+      nn_sum_weight_rows(nn, weight_quantized, sums, L);
+    if (nn->width[L - 1] > widest)
+      widest = nn->width[L - 1];
+  }
+  uint8_t *buffer = ok ? malloc(widest) : NULL;
+  if (!buffer) {
+    nn_free_int8_state(sums, NULL, depth);
+    return false;
+  }
+  *weight_sum = sums;
+  *input_quantized = buffer;
+  return true;
+}
+
+// The same, for a quantized model just loaded: into nn itself.
+static bool nn_attach_int8_state(nn_t *nn)
+{
+  return nn_build_int8_state(nn, nn->weight_quantized, &nn->weight_sum, &nn->input_quantized);
 }
 
 // Applies one optimizer step to `total` contiguous elements of a weight or
@@ -1346,6 +1417,90 @@ static const float *nn_bptt_bias_grad(nn_t *nn, int layer, const float *grad, in
   return b->bias_grad;
 }
 
+// A quantized model's 8-bit layers (see nn_quantize() in nn.h). First,
+// the layer's n inputs to unsigned 8-bit, into q: the range from the
+// smallest to the largest, widened to include 0, in 255 equal steps, so
+// that each input is about (q - zero point) * scale. The zero point is
+// where 0 falls, so 0 itself is exact, as ReLU's many are. Returns the
+// scale, and the zero point in *zero_point. Inputs all within 2e-30 of 0
+// (all zero, as a rule) give a scale of 0 and all-zero q, so that the
+// layer's outputs are its biases: an error of at most 2e-30 times the
+// weights, where 255 steps of a range that small could overflow. An input
+// that is NaN or infinite gives a scale of NaN, so that the layer's
+// outputs are NaN, as in a float model, instead of converting a NaN to an
+// integer, which is undefined.
+static float nn_quantize_inputs(const float *x, int n, uint8_t *q, int32_t *zero_point)
+{
+  const unsigned char *bytes = (const unsigned char *)x;
+  float lo = 0.0f, hi = 0.0f;
+  uint32_t bad = 0;
+  for (int k = 0; k < n; k++) {
+    // The bits, as nn_floats_finite() reads them: -ffinite-math-only
+    // would delete a floating-point test for NaN.
+    uint32_t u;
+    memcpy(&u, bytes + (size_t)k * sizeof(u), sizeof(u));
+    bad |= (u & 0x7f800000u) == 0x7f800000u;
+    lo = fminf(lo, x[k]);
+    hi = fmaxf(hi, x[k]);
+  }
+  *zero_point = 0;
+  if (bad) {
+    memset(q, 0, (size_t)n);
+    return nn_nan();
+  }
+  // Half the range, which can't overflow as hi - lo can when the inputs
+  // span more than FLT_MAX. Halving is exact for all but subnormals, so
+  // inv and the scale returned are 255 / (hi - lo) and its inverse. Through
+  // a volatile, so that -ffast-math can't factor it back into
+  // 0.5f * (hi - lo).
+  volatile float half_hi = 0.5f * hi;
+  const float half = half_hi - 0.5f * lo;
+  if (!(half >= 1e-30f)) {
+    memset(q, 0, (size_t)n);
+    return 0.0f;
+  }
+  const float inv = 127.5f / half;
+  // rintf() is one instruction on a Cortex-M33's FPU, as on x86, where
+  // lrintf() is a call. lo * inv is within [-255, 0], so z is a valid
+  // zero point, and each x * inv + z within [0, 255] up to rounding.
+  const int32_t z = (int32_t)rintf(-lo * inv);
+  for (int k = 0; k < n; k++) {
+    const int32_t v = (int32_t)rintf(x[k] * inv) + z;
+    q[k] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+  }
+  *zero_point = z;
+  return half / 127.5f;
+}
+
+// The sum of q[k] * w[k]: unsigned 8-bit inputs by signed 8-bit weights,
+// exact in 32 bits for any row under 66,000 long.
+static int32_t nn_dot_u8_s8(const uint8_t *q, const int8_t *w, int n)
+{
+  int32_t s0 = 0, s1 = 0;
+  int k = 0;
+#if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
+  // Four at a time from a 32-bit word of each: UXTB16 (SXTB16, for the
+  // weights) widens bytes 0 and 2 to two 16-bit halves, and, of the word
+  // rotated by 8, bytes 1 and 3. SMLAD multiplies both pairs and adds
+  // them. Inputs and weights are split alike, so the pairs line up. Two
+  // words of each per pass, into two sums.
+  for (; k + 8 <= n; k += 8) {
+    uint32_t a, b, c, d;
+    memcpy(&a, q + k, 4);
+    memcpy(&b, w + k, 4);
+    memcpy(&c, q + k + 4, 4);
+    memcpy(&d, w + k + 4, 4);
+    s0 = __smlad(__uxtb16(a), __sxtb16(b), s0);
+    s0 = __smlad(__uxtb16(__ror(a, 8)), __sxtb16(__ror(b, 8)), s0);
+    s1 = __smlad(__uxtb16(c), __sxtb16(d), s1);
+    s1 = __smlad(__uxtb16(__ror(c, 8)), __sxtb16(__ror(d, 8)), s1);
+  }
+#endif
+  for (; k < n; k++)
+    s0 += (int32_t)q[k] * w[k];
+  return s0 + s1;
+}
+
 // `training` selects DROPOUT layer behavior: true (only from nn_train())
 // randomly zeroes units (inverted-dropout scaling on the survivors) and
 // caches the per-neuron scale used in nn->dropout_scale for the backward
@@ -1376,13 +1531,16 @@ static void forward_propagation(nn_t *nn, bool training)
           // preact already computed before it can normalize any one of
           // them -- see the comment on ACTIVATION_FUNCTION_TYPE_SOFTMAX in nn.h.
           if (nn->quantized) {
+            // 8-bit inputs by 8-bit weights (see nn_quantize() in nn.h):
+            // each input is (q - zero point) * input scale, and each weight
+            // w * its row's scale, so the dot product is
+            // (sum(q * w) - zero point * sum(w)) * both scales.
+            int32_t zero_point;
+            const float in_scale = nn_quantize_inputs(nn->neuron[i - 1], row_len, nn->input_quantized, &zero_point);
             for (j = 0; j < width_i; j++) {
-              sum = 0.0f;
-              const int8_t *wrow = nn->weight_quantized[i] + j * row_len;
-              for (k = 0; k < row_len; k++) {
-                sum += nn->neuron[i - 1][k] * (float)wrow[k];
-              }
-              nn->preact[i][j] = sum * nn->weight_scale[i][j] + (float)nn->bias_quantized[i][j] * nn->bias_scale[i];
+              const int32_t acc = nn_dot_u8_s8(nn->input_quantized, nn->weight_quantized[i] + j * row_len, row_len) -
+                                  zero_point * nn->weight_sum[i][j];
+              nn->preact[i][j] = (float)acc * (in_scale * nn->weight_scale[i][j]) + nn->bias[i][j];
             }
           } else {
             for (j = 0; j < width_i; j++) {
@@ -1466,7 +1624,7 @@ static void forward_propagation(nn_t *nn, bool training)
                 sum += nn->neuron[i - 1][k] * (float)wrow[k];
               for (k = 0; k < hidden; k++)
                 sum += prev[k] * (float)wrow[row_len_in + k];
-              nn->preact[i][j] = sum * nn->weight_scale[i][j] + (float)nn->bias_quantized[i][j] * nn->bias_scale[i];
+              nn->preact[i][j] = sum * nn->weight_scale[i][j] + nn->bias[i][j];
             }
           } else {
             for (j = 0; j < hidden; j++) {
@@ -1548,10 +1706,10 @@ static void forward_propagation(nn_t *nn, bool training)
                 pre_g += hp * (float)w_g[row_len_in + k];
                 pre_o += hp * (float)w_o[row_len_in + k];
               }
-              pre_i = pre_i * nn->weight_scale[i][0 * hidden + j] + (float)nn->bias_quantized[i][0 * hidden + j] * nn->bias_scale[i];
-              pre_f = pre_f * nn->weight_scale[i][1 * hidden + j] + (float)nn->bias_quantized[i][1 * hidden + j] * nn->bias_scale[i];
-              pre_g = pre_g * nn->weight_scale[i][2 * hidden + j] + (float)nn->bias_quantized[i][2 * hidden + j] * nn->bias_scale[i];
-              pre_o = pre_o * nn->weight_scale[i][3 * hidden + j] + (float)nn->bias_quantized[i][3 * hidden + j] * nn->bias_scale[i];
+              pre_i = pre_i * nn->weight_scale[i][0 * hidden + j] + nn->bias[i][0 * hidden + j];
+              pre_f = pre_f * nn->weight_scale[i][1 * hidden + j] + nn->bias[i][1 * hidden + j];
+              pre_g = pre_g * nn->weight_scale[i][2 * hidden + j] + nn->bias[i][2 * hidden + j];
+              pre_o = pre_o * nn->weight_scale[i][3 * hidden + j] + nn->bias[i][3 * hidden + j];
               gate_i[j] = activation_function_sigmoid(pre_i, false);
               gate_f[j] = activation_function_sigmoid(pre_f, false);
               gate_g[j] = activation_function_tanh(pre_g, false);
@@ -1659,13 +1817,13 @@ static void forward_propagation(nn_t *nn, bool training)
                 pre_z += hp * (float)w_z[row_len_in + k];
                 n_recur += hp * (float)w_n[row_len_in + k];
               }
-              pre_r = pre_r * nn->weight_scale[i][0 * hidden + j] + (float)nn->bias_quantized[i][0 * hidden + j] * nn->bias_scale[i];
-              pre_z = pre_z * nn->weight_scale[i][1 * hidden + j] + (float)nn->bias_quantized[i][1 * hidden + j] * nn->bias_scale[i];
+              pre_r = pre_r * nn->weight_scale[i][0 * hidden + j] + nn->bias[i][0 * hidden + j];
+              pre_z = pre_z * nn->weight_scale[i][1 * hidden + j] + nn->bias[i][1 * hidden + j];
               n_recur = n_recur * nn->weight_scale[i][2 * hidden + j];
               gate_r[j] = activation_function_sigmoid(pre_r, false);
               gate_z[j] = activation_function_sigmoid(pre_z, false);
               n_recur_raw[j] = n_recur;
-              pre_n = pre_n * nn->weight_scale[i][2 * hidden + j] + gate_r[j] * n_recur + (float)nn->bias_quantized[i][2 * hidden + j] * nn->bias_scale[i];
+              pre_n = pre_n * nn->weight_scale[i][2 * hidden + j] + gate_r[j] * n_recur + nn->bias[i][2 * hidden + j];
               gate_n[j] = activation_function_tanh(pre_n, false);
               float h_new = (1.0f - gate_z[j]) * h_prev[j] + gate_z[j] * gate_n[j];
               nn->neuron[i][j] = h_new;
@@ -1757,8 +1915,8 @@ nn_t *nn_init(void)
   // Quantization-related pointers start NULL
   nn->weight_quantized = NULL;
   nn->weight_scale = NULL;
-  nn->bias_quantized = NULL;
-  nn->bias_scale = NULL;
+  nn->weight_sum = NULL;
+  nn->input_quantized = NULL;
   nn->pool_argmax = NULL;
   nn->dropout_scale = NULL;
   nn->dropout_mask_valid = NULL;
@@ -1841,7 +1999,6 @@ void nn_free(nn_t *nn)
     free(nn->weight_moment1);
     free(nn->weight_moment2);
     free(nn->bias);
-    free(nn->bias_scale);
     free(nn->bias_moment1);
     free(nn->bias_moment2);
     free(nn->neuron);
@@ -1866,12 +2023,15 @@ void nn_free(nn_t *nn)
       // its siblings) already torn down and NULLed by the caller, in which
       // case there's nothing left here to index into.
       // As above (float-side comment), weight_quantized[layer]/
-      // weight_scale[layer]/bias_quantized[layer] alias the caller's buffer
-      // for a model loaded with nn_load_model_inplace() and must not be freed.
-      if (nn->weight_quantized && !nn->immutable) {
-        free(nn->weight_quantized[layer]);
-        free(nn->weight_scale[layer]);
-        free(nn->bias_quantized[layer]);
+      // weight_scale[layer]/bias[layer] alias the caller's buffer for a
+      // model loaded with nn_load_model_inplace() and must not be freed.
+      if (!nn->immutable) {
+        if (nn->weight_quantized)
+          free(nn->weight_quantized[layer]);
+        if (nn->weight_scale)
+          free(nn->weight_scale[layer]);
+        if (nn->bias)
+          free(nn->bias[layer]);
       }
       free(nn->config[layer]);
       if (nn_owns_activations(nn, layer)) {
@@ -1882,8 +2042,7 @@ void nn_free(nn_t *nn)
     }
     free(nn->weight_quantized);
     free(nn->weight_scale);
-    free(nn->bias_quantized);
-    free(nn->bias_scale);
+    free(nn->bias);
     // A quantized model has no optimizer moment buffers (nn_quantize()
     // frees them), but one loaded from a file still has the per-layer
     // arrays nn_add_layer() allocated for them, every entry NULL.
@@ -1903,6 +2062,7 @@ void nn_free(nn_t *nn)
       free(nn->config[0]);
     free(nn->config);
   }
+  nn_free_int8_state(nn->weight_sum, nn->input_quantized, (int)nn->depth);
   // Free the pooling argmax cache (independent of quantized state)
   if (nn->pool_argmax) {
     for (int layer = 1; layer < (int)nn->depth; layer++)
@@ -1916,8 +2076,8 @@ void nn_free(nn_t *nn)
       free(nn->dropout_scale[layer]);
     free(nn->dropout_scale);
   }
-  // Flat, one-bool-per-layer (not nested like dropout_scale above), same
-  // convention as bias_scale -- a single free, no per-layer loop.
+  // Flat, one-bool-per-layer (not nested like dropout_scale above) -- a
+  // single free, no per-layer loop.
   free(nn->dropout_mask_valid);
   // Free the RNN previous-hidden-state cache (independent of quantized
   // state, same as pool_argmax/dropout_scale above)
@@ -2025,7 +2185,6 @@ nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activa
   NN_GROW_LAYER_ARRAY(nn->weight_adj, new_depth);
   NN_GROW_LAYER_ARRAY(nn->weight_scale, new_depth);
   NN_GROW_LAYER_ARRAY(nn->bias, new_depth);
-  NN_GROW_LAYER_ARRAY(nn->bias_scale, new_depth);
   NN_GROW_LAYER_ARRAY(nn->pool_argmax, new_depth);
   NN_GROW_LAYER_ARRAY(nn->dropout_scale, new_depth);
   NN_GROW_LAYER_ARRAY(nn->dropout_mask_valid, new_depth);
@@ -3044,7 +3203,7 @@ static bool nn_floats_finite(const float *v, size_t n)
 }
 
 // Whether every weight and bias a just-loaded model holds is finite -- in a
-// quantized model, every scale (its int8 values always are). Every loader
+// quantized model, every scale and bias (its int8 values always are). Every loader
 // checks this last and rejects the model otherwise: a single NaN or
 // infinity spreads through the forward pass and makes every prediction
 // NaN, with nothing to say why. Reads the weights where they are, so an
@@ -3058,11 +3217,11 @@ static bool nn_params_finite(nn_t *nn, const char *who)
     quantized_layer_shape(nn, L, &rows, &row_len, &bias_count);
     bool ok;
     if (nn->quantized)
-      ok = nn_floats_finite(nn->weight_scale[L], rows) && nn_floats_finite(&nn->bias_scale[L], 1);
+      ok = nn_floats_finite(nn->weight_scale[L], rows) && nn_floats_finite(nn->bias[L], bias_count);
     else
       ok = nn_floats_finite(nn->weight[L], (size_t)rows * row_len) && nn_floats_finite(nn->bias[L], bias_count);
     if (!ok) {
-      fprintf(stderr, "%s: layer %d has a NaN or infinite %s\n", who, L, nn->quantized ? "scale" : "weight or bias");
+      fprintf(stderr, "%s: layer %d has a NaN or infinite %s\n", who, L, nn->quantized ? "scale or bias" : "weight or bias");
       return false;
     }
   }
@@ -3190,7 +3349,7 @@ nn_t *nn_load_model_ascii(const char *path)
   if (!quantized) {
     for (int layer = 1; layer < (int)nn->depth; layer++) {
       float dummy_scale;
-      // Skip bias_scale (0)
+      // Skip the layer's placeholder (0; see the README's Model File Format)
       if (fscanf(file, "%f\n", &dummy_scale) != 1) {
         goto cleanup_float;
       }
@@ -3254,129 +3413,53 @@ nn_t *nn_load_model_ascii(const char *path)
     nn_free(nn);
     return NULL;
   }
-  // Otherwise: quantized == true
-  // Free all float-side allocations made by nn_add_layer (weight, weight_adj, bias)
-  for (int layer = 1; layer < (int)nn->depth; layer++) {
-    // weight/weight_adj are each one flat buffer per layer (or NULL for
-    // POOL); free(NULL) is a no-op.
-    free(nn->weight[layer]);
-    free(nn->weight_adj[layer]);
-    free(nn->bias[layer]);
-  }
-  free(nn->weight);
-  free(nn->weight_adj);
-  free(nn->bias);
-  // Note: we keep nn->neuron/loss/preact (allocated above) for use in nn_predict
-  // Null out float-side pointers that won't be used for weights/biases
+  // Otherwise, quantized. nn_add_layer() built a float model: its biases
+  // stay (a quantized model's are float too), and so do its weight_scale
+  // arrays, one float per row, which the scales are read into. Only the
+  // float weights give way to int8 ones. Converting first means that from
+  // here on, nn_free()'s quantized branch can tear down whatever is there.
+  free_float_arrays(nn->weight, (int)nn->depth);
+  free_float_arrays(nn->weight_adj, (int)nn->depth);
   nn->weight = NULL;
   nn->weight_adj = NULL;
-  nn->bias = NULL;
-  // weight_scale and bias_scale will be replaced by quantized arrays
-  for (int layer = 1; layer < (int)nn->depth; layer++)
-    free(nn->weight_scale[layer]);
-  free(nn->weight_scale);
-  free(nn->bias_scale);
-  nn->weight_scale = NULL;
-  nn->bias_scale = NULL;
-  // The float side is gone; from here on nn_free() must take its quantized
-  // branch (which copes with arrays not allocated yet).
   nn->quantized = true;
-  // Allocate top-level arrays for quantized model
-  nn->weight_quantized = (int8_t **)malloc(sizeof(int8_t *) * nn->depth);
-  nn->weight_scale = (float **)malloc(sizeof(float *) * nn->depth);
-  nn->bias_quantized = (int8_t **)malloc(sizeof(int8_t *) * nn->depth);
-  nn->bias_scale = (float *)malloc(sizeof(float) * nn->depth);
-  if (!nn->weight_quantized || !nn->weight_scale || !nn->bias_quantized || !nn->bias_scale) {
-    goto cleanup_quant_top;
-  }
-  // Initialize layer 0 entries
-  nn->weight_quantized[0] = NULL;
-  nn->weight_scale[0] = NULL;
-  nn->bias_quantized[0] = NULL;
-  nn->bias_scale[0] = 0.0f;
-  // Read quantized data, layer by layer. Each layer's weight_quantized is
-  // now one flat, row-major buffer (not an array of per-row pointers), so
-  // there is no per-row allocation bookkeeping to unwind on failure --
-  // every layer's fields are either NULL or one single valid allocation.
-  int layer = 0;
-  for (layer = 1; layer < (int)nn->depth; layer++) {
-    if (nn->layer_type[layer] == LAYER_TYPE_POOL || nn->layer_type[layer] == LAYER_TYPE_DROPOUT) {
-      // Pooling and dropout both have no weights/bias to read
-      nn->weight_quantized[layer] = NULL;
-      nn->weight_scale[layer] = NULL;
-      nn->bias_quantized[layer] = NULL;
-      nn->bias_scale[layer] = 0.0f;
-      continue;
-    }
+  nn->weight_quantized = (int8_t **)calloc(nn->depth, sizeof(int8_t *));
+  if (!nn->weight_quantized)
+    goto cleanup_quant;
+  for (int layer = 1; layer < (int)nn->depth; layer++) {
+    if (nn->layer_type[layer] == LAYER_TYPE_POOL || nn->layer_type[layer] == LAYER_TYPE_DROPOUT)
+      continue; // no weights or biases
     int rows, row_len, bias_count;
     quantized_layer_shape(nn, layer, &rows, &row_len, &bias_count);
     nn->weight_quantized[layer] = (int8_t *)malloc((size_t)rows * row_len * sizeof(int8_t));
-    nn->weight_scale[layer] = (float *)malloc(sizeof(float) * rows);
-    nn->bias_quantized[layer] = (int8_t *)malloc(sizeof(int8_t) * bias_count);
-    if (!nn->weight_quantized[layer] || !nn->weight_scale[layer] || !nn->bias_quantized[layer]) {
-      goto cleanup_quant_per_layer;
-    }
-    // For each row (neuron or kernel), read weight_scale + quantized weights
+    if (!nn->weight_quantized[layer])
+      goto cleanup_quant;
+    // For each row (neuron or kernel): its scale, then its int8 weights.
     for (int row = 0; row < rows; row++) {
-      if (fscanf(file, "%f\n", &nn->weight_scale[layer][row]) != 1) {
-        goto cleanup_quant_per_layer;
-      }
+      if (fscanf(file, "%f\n", &nn->weight_scale[layer][row]) != 1)
+        goto cleanup_quant;
       for (int w = 0; w < row_len; w++) {
         int int_w;
-        if (fscanf(file, "%d\n", &int_w) != 1) {
-          goto cleanup_quant_per_layer;
-        }
+        if (fscanf(file, "%d\n", &int_w) != 1 || int_w < -128 || int_w > 127)
+          goto cleanup_quant;
         nn->weight_quantized[layer][row * row_len + w] = (int8_t)int_w;
       }
     }
-    // Read bias_scale[layer]
-    if (fscanf(file, "%f\n", &nn->bias_scale[layer]) != 1) {
-      goto cleanup_quant_per_layer;
-    }
-    // Read each bias (one per output channel for CNN, one per neuron for FC/OUTPUT)
+    // Then its biases, in float (one per output channel for CNN, one per
+    // row for the rest).
     for (int b = 0; b < bias_count; b++) {
-      int int_b;
-      if (fscanf(file, "%d\n", &int_b) != 1) {
-        goto cleanup_quant_per_layer;
-      }
-      nn->bias_quantized[layer][b] = (int8_t)int_b;
+      if (fscanf(file, "%f\n", &nn->bias[layer][b]) != 1)
+        goto cleanup_quant;
     }
   }
-  if (!nn_params_finite(nn, "nn_load_model_ascii")) {
-    // Every layer's arrays are allocated; nn_free() takes them from here.
-    fclose(file);
-    nn_free(nn);
-    return NULL;
-  }
+  if (!nn_params_finite(nn, "nn_load_model_ascii") || !nn_attach_int8_state(nn))
+    goto cleanup_quant;
   fclose(file);
   return nn;
-  // If we failed before allocating the top-level quantized arrays:
-cleanup_quant_top:
-  free(nn->weight_quantized);
-  free(nn->weight_scale);
-  free(nn->bias_quantized);
-  free(nn->bias_scale);
-  // NULL these out before nn_free(): nn_free()'s quantized branch would
-  // otherwise index through these same (now-freed) top-level pointers
-  // again, since it doesn't know we already tore them down here.
-  nn->weight_quantized = NULL;
-  nn->weight_scale = NULL;
-  nn->bias_quantized = NULL;
-  nn->bias_scale = NULL;
+cleanup_quant:
   fclose(file);
   nn_free(nn);
   return NULL;
-  // If we failed partway through allocating/reading layer `layer` (or an
-  // earlier layer had already been fully read): every layer 1..layer is
-  // either NULL or a single valid flat allocation, so a plain free() over
-  // each (safe as a no-op on NULL) is enough -- no per-row unwinding needed.
-cleanup_quant_per_layer:
-  for (int L = 1; L <= layer && L < (int)nn->depth; L++) {
-    free(nn->weight_quantized[L]);
-    free(nn->weight_scale[L]);
-    free(nn->bias_quantized[L]);
-  }
-  goto cleanup_quant_top;
 }
 
 // Minimal reader abstraction so the binary model format only needs to be
@@ -3667,7 +3750,7 @@ static nn_t *nn_load_model_binary_impl(nn_reader_t *r)
     // Float-mode: read dummy scales + real floats
     for (int L = 1; L < (int)depth; L++) {
       float dummy;
-      // bias_scale placeholder
+      // The layer's placeholder (0)
       if (!nn_reader_read(r, &dummy, sizeof(dummy)))
         goto fail;
       if (nn->layer_type[L] == LAYER_TYPE_CNN) {
@@ -3710,75 +3793,39 @@ static nn_t *nn_load_model_binary_impl(nn_reader_t *r)
       }
     }
   } else {
-    // Quantized-mode: free float-side, allocate quantized arrays
-    for (int L = 1; L < (int)depth; L++) {
-      // weight/weight_adj are each one flat buffer per layer (or NULL for
-      // POOL); free(NULL) is a no-op.
-      free(nn->weight[L]);
-      free(nn->weight_adj[L]);
-      free(nn->bias[L]);
-    }
-    free(nn->weight);
+    // Quantized: as in nn_load_model_ascii(), the float model
+    // nn_add_layer() built keeps its biases and per-row weight_scale
+    // arrays, and only its float weights give way to int8 ones.
+    free_float_arrays(nn->weight, (int)depth);
+    free_float_arrays(nn->weight_adj, (int)depth);
     nn->weight = NULL;
-    free(nn->weight_adj);
     nn->weight_adj = NULL;
-    free(nn->bias);
-    nn->bias = NULL;
-    for (int L = 1; L < (int)depth; L++)
-      free(nn->weight_scale[L]);
-    free(nn->weight_scale);
-    nn->weight_scale = NULL;
-    free(nn->bias_scale);
-    nn->bias_scale = NULL;
-    // The float side is gone; from here on nn_free() must take its
-    // quantized branch (which copes with arrays not allocated yet).
     nn->quantized = true;
-    // Top-level quant arrays
-    nn->weight_quantized = malloc(depth * sizeof(int8_t *));
-    nn->weight_scale = malloc(depth * sizeof(float *));
-    nn->bias_quantized = malloc(depth * sizeof(int8_t *));
-    nn->bias_scale = malloc(depth * sizeof(float));
-    if (!nn->weight_quantized || !nn->weight_scale || !nn->bias_quantized ||
-        !nn->bias_scale)
+    nn->weight_quantized = calloc(depth, sizeof(int8_t *));
+    if (!nn->weight_quantized)
       goto fail;
-    // Zero every layer's slot up front so that if a `goto fail` below
-    // fires partway through the per-layer read loop, nn_free() can safely
-    // free every layer -- including ones not reached yet -- instead of
-    // indexing uninitialized garbage left over from this malloc.
-    memset(nn->weight_quantized, 0, depth * sizeof(int8_t *));
-    memset(nn->weight_scale, 0, depth * sizeof(float *));
-    memset(nn->bias_quantized, 0, depth * sizeof(int8_t *));
-    nn->bias_scale[0] = 0.0f;
-    // Read per-layer quant data
     for (int L = 1; L < (int)depth; L++) {
-      if (nn->layer_type[L] == LAYER_TYPE_POOL || nn->layer_type[L] == LAYER_TYPE_DROPOUT) {
-        // Pooling and dropout both have no weights/bias to read (already NULL from the memsets above)
-        nn->bias_scale[L] = 0.0f;
-        continue;
-      }
+      if (nn->layer_type[L] == LAYER_TYPE_POOL || nn->layer_type[L] == LAYER_TYPE_DROPOUT)
+        continue; // no weights or biases
       int rows, row_len, bias_count;
       quantized_layer_shape(nn, L, &rows, &row_len, &bias_count);
-      // Allocate one flat, row-major buffer per layer
       nn->weight_quantized[L] = malloc((size_t)rows * row_len * sizeof(int8_t));
-      nn->weight_scale[L] = malloc(rows * sizeof(float));
-      nn->bias_quantized[L] = malloc(bias_count * sizeof(int8_t));
-      if (!nn->weight_quantized[L] || !nn->weight_scale[L] ||
-          !nn->bias_quantized[L])
+      if (!nn->weight_quantized[L])
         goto fail;
-      // Read each row's (neuron or kernel) weight_scale and weights
+      // Each row's (neuron or kernel) scale and int8 weights.
       for (int i = 0; i < rows; i++) {
         if (!nn_reader_read(r, &nn->weight_scale[L][i], sizeof(float)))
           goto fail;
         if (!nn_reader_read(r, nn->weight_quantized[L] + i * row_len, sizeof(int8_t) * (size_t)row_len))
           goto fail;
       }
-      // Read bias_scale[L]
-      if (!nn_reader_read(r, &nn->bias_scale[L], sizeof(float)))
-        goto fail;
-      // Read quantized biases (one per output channel for CNN, one per neuron for FC/OUTPUT)
-      if (!nn_reader_read(r, nn->bias_quantized[L], sizeof(int8_t) * (size_t)bias_count))
+      // Then its biases, in float (one per output channel for CNN, one per
+      // row for the rest).
+      if (!nn_reader_read(r, nn->bias[L], sizeof(float) * (size_t)bias_count))
         goto fail;
     }
+    if (!nn_attach_int8_state(nn))
+      goto fail;
   }
   if (!nn_params_finite(nn, "nn_load_model_binary"))
     goto fail;
@@ -3854,9 +3901,9 @@ static nn_error_t nn_close_written_file(FILE *file)
 // always a multiple of 4 bytes; the variable-length int8 arrays in a
 // quantized model are zero-padded up to the next 4-byte boundary
 // immediately after being written), and each layer's weight/bias data (or
-// weight_scale/weight_quantized/bias_scale/bias_quantized data, for a
-// quantized model) is written out contiguously, exactly matching the
-// in-memory layout nn->weight[layer]/nn->bias[layer] (etc.) already use --
+// weight_scale/weight_quantized/bias data, for a quantized model) is
+// written out contiguously, exactly matching the in-memory layout
+// nn->weight[layer]/nn->bias[layer] (etc.) already use --
 // see the comment on those fields in nn.h. That lets nn_load_model_inplace()
 // simply alias a pointer into the middle of its input buffer for each of
 // those arrays instead of parsing/copying them.
@@ -3878,8 +3925,7 @@ static nn_error_t nn_close_written_file(FILE *file)
 //     if quantized:
 //       float weight_scale[rows]
 //       int8_t weight_quantized[rows * row_len]
-//       float bias_scale                          (one scale for the whole layer)
-//       int8_t bias_quantized[bias_count]
+//       float bias[bias_count]
 //     else:
 //       float weight[rows * row_len]
 //       float bias[bias_count]
@@ -3932,8 +3978,7 @@ nn_error_t nn_save_model_inplace(nn_t *nn, const char *path)
     if (nn->quantized) {
       if (!nn_write_padded(file, nn->weight_scale[L], sizeof(float) * (size_t)rows) ||
           !nn_write_padded(file, nn->weight_quantized[L], sizeof(int8_t) * (size_t)rows * row_len) ||
-          !nn_write_padded(file, &nn->bias_scale[L], sizeof(float)) ||
-          !nn_write_padded(file, nn->bias_quantized[L], sizeof(int8_t) * (size_t)bias_count))
+          !nn_write_padded(file, nn->bias[L], sizeof(float) * (size_t)bias_count))
         goto fail;
     } else {
       if (!nn_write_padded(file, nn->weight[L], sizeof(float) * (size_t)rows * row_len) ||
@@ -3988,7 +4033,7 @@ static nn_t *nn_load_model_inplace_impl(const uint8_t *data, size_t size, bool c
   nn->neuron = NULL; nn->loss = NULL; nn->preact = NULL;
   nn->weight = NULL; nn->weight_adj = NULL; nn->bias = NULL;
   nn->weight_quantized = NULL; nn->weight_scale = NULL;
-  nn->bias_quantized = NULL; nn->bias_scale = NULL;
+  nn->weight_sum = NULL; nn->input_quantized = NULL;
   nn->pool_argmax = NULL;
   nn->dropout_scale = NULL;
   nn->dropout_mask_valid = NULL;
@@ -4021,13 +4066,13 @@ static nn_t *nn_load_model_inplace_impl(const uint8_t *data, size_t size, bool c
   // nn_free(nn) call sees a fully consistent "empty" (depth still 0) model
   // instead of a depth that outruns arrays it hasn't allocated yet.
   //
-  // weight/weight_adj/bias and weight_quantized/bias_quantized are each
-  // allocated on ONE side only, matching nn->quantized -- exactly the
-  // invariant nn_free() (and nn_quantize()/nn_dequantize()) already rely on
-  // elsewhere in this file: a float model never has weight_quantized/
-  // bias_quantized allocated, and a quantized model never has weight/
-  // weight_adj/bias allocated. Allocating both unconditionally would leave
-  // whichever side nn_free()'s matching branch doesn't look at leaked.
+  // weight/weight_adj and weight_quantized are each allocated on ONE side
+  // only, matching nn->quantized -- exactly the invariant nn_free() (and
+  // nn_quantize()/nn_dequantize()) already rely on elsewhere in this file:
+  // a float model never has weight_quantized allocated, and a quantized
+  // model never has weight/weight_adj. Allocating both unconditionally
+  // would leave whichever side nn_free()'s matching branch doesn't look at
+  // leaked. Both have float biases.
   nn->layer_type = (uint8_t *)calloc(depth, sizeof(*nn->layer_type));
   nn->width = (uint32_t *)calloc(depth, sizeof(*nn->width));
   nn->activation = (uint8_t *)calloc(depth, sizeof(*nn->activation));
@@ -4036,7 +4081,7 @@ static nn_t *nn_load_model_inplace_impl(const uint8_t *data, size_t size, bool c
   nn->loss = (float **)calloc(depth, sizeof(*nn->loss));
   nn->preact = (float **)calloc(depth, sizeof(*nn->preact));
   nn->weight_scale = (float **)calloc(depth, sizeof(*nn->weight_scale));
-  nn->bias_scale = (float *)calloc(depth, sizeof(*nn->bias_scale));
+  nn->bias = (float **)calloc(depth, sizeof(*nn->bias));
   nn->pool_argmax = (int **)calloc(depth, sizeof(*nn->pool_argmax));
   // dropout_scale is training-only scratch (see its field comment in nn.h)
   // that an inplace-loaded (inference-only) model never populates or reads;
@@ -4065,18 +4110,16 @@ static nn_t *nn_load_model_inplace_impl(const uint8_t *data, size_t size, bool c
   nn->gru_cache = (float **)calloc(depth, sizeof(*nn->gru_cache));
   nn->gru_gate_grad = (float **)calloc(depth, sizeof(*nn->gru_gate_grad));
   bool top_level_ok = nn->layer_type && nn->width && nn->activation && nn->config &&
-      nn->neuron && nn->loss && nn->preact && nn->weight_scale && nn->bias_scale &&
+      nn->neuron && nn->loss && nn->preact && nn->weight_scale && nn->bias &&
       nn->pool_argmax && nn->dropout_scale && nn->dropout_mask_valid && nn->rnn_hidden_prev &&
       nn->lstm_cell && nn->lstm_cache && nn->lstm_gate_grad &&
       nn->gru_cache && nn->gru_gate_grad;
   if (nn->quantized) {
     nn->weight_quantized = (int8_t **)calloc(depth, sizeof(*nn->weight_quantized));
-    nn->bias_quantized = (int8_t **)calloc(depth, sizeof(*nn->bias_quantized));
-    top_level_ok = top_level_ok && nn->weight_quantized && nn->bias_quantized;
+    top_level_ok = top_level_ok && nn->weight_quantized;
   } else {
     nn->weight = (float **)calloc(depth, sizeof(*nn->weight));
     nn->weight_adj = (float **)calloc(depth, sizeof(*nn->weight_adj));
-    nn->bias = (float **)calloc(depth, sizeof(*nn->bias));
     // Optimizer moment buffers, same top-level-only allocation as
     // weight_adj: every entry starts NULL (nn->optimizer is NN_OPTIMIZER_SGD
     // by default, set below), and stays that way unless/until a caller
@@ -4213,7 +4256,7 @@ static nn_t *nn_load_model_inplace_impl(const uint8_t *data, size_t size, bool c
   // aliased directly into `data` when copy == false, or allocated fresh and
   // copied out of it when copy == true (see nn_reader_obtain()) -- either
   // way, this loop never calls malloc() for weight/weight_quantized/
-  // weight_scale/bias/bias_quantized itself.
+  // weight_scale/bias itself.
   int side = 0;
   for (uint32_t L = 1; L < depth; L++) {
     if (nn_owns_activations(nn, (int)L)) {
@@ -4340,13 +4383,9 @@ static nn_t *nn_load_model_inplace_impl(const uint8_t *data, size_t size, bool c
       if (!nn_reader_obtain(&r, &block, sizeof(int8_t) * (size_t)rows * row_len, copy))
         goto fail;
       nn->weight_quantized[L] = (int8_t *)block;
-      float bias_scale;
-      if (!nn_reader_read_padded(&r, &bias_scale, sizeof(bias_scale)))
+      if (!nn_reader_obtain(&r, &block, sizeof(float) * (size_t)bias_count, copy))
         goto fail;
-      nn->bias_scale[L] = bias_scale;
-      if (!nn_reader_obtain(&r, &block, sizeof(int8_t) * (size_t)bias_count, copy))
-        goto fail;
-      nn->bias_quantized[L] = (int8_t *)block;
+      nn->bias[L] = (float *)block;
     } else {
       if (!nn_reader_obtain(&r, &block, sizeof(float) * (size_t)rows * row_len, copy))
         goto fail;
@@ -4365,7 +4404,7 @@ static nn_t *nn_load_model_inplace_impl(const uint8_t *data, size_t size, bool c
       }
     }
   }
-  if (!nn_params_finite(nn, "nn_load_model_inplace"))
+  if (!nn_params_finite(nn, "nn_load_model_inplace") || (nn->quantized && !nn_attach_int8_state(nn)))
     goto fail;
   return nn;
 fail:
@@ -4376,7 +4415,7 @@ fail:
 // Loads a neural-net model from an "inplace"-format buffer (magic "NNP1",
 // written by nn_save_model_inplace()) with zero-copy weight/bias aliasing:
 // nn->weight/nn->bias (float models) or nn->weight_quantized/nn->weight_scale/
-// nn->bias_quantized (quantized models) point directly into `data` instead
+// nn->bias (quantized models) point directly into `data` instead
 // of being copied into freshly malloc'd RAM. This is the entry point meant
 // for microcontroller targets where the model lives in flash and RAM is
 // tight: the dominant cost -- the weight matrices -- never gets duplicated
@@ -4472,7 +4511,7 @@ nn_error_t nn_save_model_ascii(nn_t *nn, const char *path)
   if (!nn->quantized) {
     // Float mode: write weight_scale (0), weights, and bias
     for (int layer = 1; layer < (int)nn->depth; layer++) {
-      // bias_scale placeholder
+      // The layer's placeholder
       fprintf(file, "0\n");
       if (nn->layer_type[layer] == LAYER_TYPE_CNN) {
         cnn_t *c = nn->config[layer];
@@ -4510,7 +4549,7 @@ nn_error_t nn_save_model_ascii(nn_t *nn, const char *path)
       }
     }
   } else {
-    // Quantized mode: write weight_scale, quantized weights, bias_scale, quantized bias
+    // Quantized mode: each row's scale and int8 weights, then the biases
     for (int layer = 1; layer < (int)nn->depth; layer++) {
       if (nn->layer_type[layer] == LAYER_TYPE_POOL || nn->layer_type[layer] == LAYER_TYPE_DROPOUT) {
         // Pooling and dropout both have no weights/bias to write
@@ -4524,10 +4563,8 @@ nn_error_t nn_save_model_ascii(nn_t *nn, const char *path)
           fprintf(file, "%d\n", (int)nn->weight_quantized[layer][row * row_len + w]);
         }
       }
-      fprintf(file, "%.9g\n", nn->bias_scale[layer]);
-      for (int b = 0; b < bias_count; b++) {
-        fprintf(file, "%d\n", (int)nn->bias_quantized[layer][b]);
-      }
+      for (int b = 0; b < bias_count; b++)
+        fprintf(file, "%.9g\n", nn->bias[layer][b]);
     }
   }
   return nn_close_written_file(file);
@@ -4583,8 +4620,8 @@ nn_error_t nn_save_model_binary(nn_t *nn, const char *path)
   if (!nn->quantized) {
     // Float mode: placeholders for scales and actual floats
     for (uint32_t L = 1; L < depth; L++) {
-      float bias_scale = 0.0f;
-      fwrite(&bias_scale, sizeof(bias_scale), 1, file);
+      const float placeholder = 0.0f; // the layer's
+      fwrite(&placeholder, sizeof(placeholder), 1, file);
       if (nn->layer_type[L] == LAYER_TYPE_CNN) {
         cnn_t *c = nn->config[L];
         int kernels = c->out_channels * c->in_channels;
@@ -4629,10 +4666,8 @@ nn_error_t nn_save_model_binary(nn_t *nn, const char *path)
         // Quantized weights
         fwrite(nn->weight_quantized[L] + i * row_len, sizeof(int8_t), row_len, file);
       }
-      // Bias scale (one per layer)
-      fwrite(&nn->bias_scale[L], sizeof(float), 1, file);
-      // Quantized biases (one per output channel for CNN, one per neuron for FC/OUTPUT)
-      fwrite(nn->bias_quantized[L], sizeof(int8_t), bias_count, file);
+      // Float biases (one per output channel for CNN, one per row for the rest)
+      fwrite(nn->bias[L], sizeof(float), bias_count, file);
     }
   }
   return nn_close_written_file(file);
@@ -4871,15 +4906,11 @@ nn_error_t nn_remove_neuron(nn_t *nn, int layer, int neuron_index)
     memmove(wq + neuron_index * in_row_len, wq + (neuron_index + 1) * in_row_len,
             sizeof(int8_t) * (size_t)(old_width - neuron_index - 1) * in_row_len);
     nn->weight_quantized[layer] = (int8_t *)nn_shrink(wq, sizeof(int8_t) * (size_t)(old_width - 1) * in_row_len);
-    // Shift the single byte biases in bias_quantized[layer]
-    memmove(&nn->bias_quantized[layer][neuron_index], &nn->bias_quantized[layer][neuron_index + 1], sizeof(int8_t) * (old_width - neuron_index - 1));
-    nn->bias_quantized[layer] = (int8_t *)nn_shrink(nn->bias_quantized[layer], sizeof(int8_t) * (old_width - 1));
     // Each row has its own scale, so the row's scale goes with it.
     // Otherwise every later row would be dequantized with the next row's.
     memmove(&nn->weight_scale[layer][neuron_index], &nn->weight_scale[layer][neuron_index + 1], sizeof(float) * (old_width - neuron_index - 1));
     nn->weight_scale[layer] = (float *)nn_shrink(nn->weight_scale[layer], sizeof(float) * (old_width - 1));
-    // Leave bias_scale[layer] alone (it's a single float per layer).
-    // The float side arrays (weight[layer], weight_adj[layer], bias[layer]) are NULL here, so we must NOT touch them in quantized mode.
+    // The float side arrays (weight[layer], weight_adj[layer]) are NULL here, so we must NOT touch them in quantized mode.
   } else {
     float *w = nn->weight[layer];
     memmove(w + neuron_index * in_row_len, w + (neuron_index + 1) * in_row_len,
@@ -4890,10 +4921,10 @@ nn_error_t nn_remove_neuron(nn_t *nn, int layer, int neuron_index)
     // every element every call), so it only needs to end up the right
     // *size* -- no need to shift its (disposable) contents first.
     nn->weight_adj[layer] = (float *)nn_shrink(nn->weight_adj[layer], sizeof(float) * (size_t)(old_width - 1) * in_row_len);
-    // Shift the float biases in bias[layer]
-    memmove(&nn->bias[layer][neuron_index], &nn->bias[layer][neuron_index + 1], sizeof(float) * (old_width - neuron_index - 1));
-    nn->bias[layer] = (float *)nn_shrink(nn->bias[layer], sizeof(float) * (old_width - 1));
   }
+  // Shift the biases in bias[layer], float in either mode.
+  memmove(&nn->bias[layer][neuron_index], &nn->bias[layer][neuron_index + 1], sizeof(float) * (old_width - neuron_index - 1));
+  nn->bias[layer] = (float *)nn_shrink(nn->bias[layer], sizeof(float) * (old_width - 1));
   // Update next layer's weights to remove the input connection from this
   // neuron: every row of layer+1's weight matrix must have column
   // `neuron_index` removed, shrinking its stride from old_width to
@@ -4933,6 +4964,16 @@ nn_error_t nn_remove_neuron(nn_t *nn, int layer, int neuron_index)
   }
   // Decrement the width of this layer
   nn->width[layer] = old_width - 1;
+  // A quantized model's row sums (see weight_sum in nn.h): this layer has
+  // a row fewer, and each of the next layer's rows a weight fewer. Summed
+  // again, into the arrays they already have, which are big enough: no
+  // layer got wider. (Nor did any layer's inputs, so input_quantized is
+  // still big enough too.)
+  if (nn->quantized) {
+    for (int l = layer; l <= layer + (has_next ? 1 : 0); l++)
+      if (nn->weight_sum[l])
+        nn_sum_weight_rows(nn, nn->weight_quantized, nn->weight_sum, l);
+  }
   // Reset (not migrate) this layer's and layer+1's optimizer moment
   // buffers to match their new shape, swapping in the zeroed ones
   // allocated above: unlike weight/bias themselves, this state has no
@@ -5084,7 +5125,7 @@ void nn_conv2d(nn_t *nn, int layer)
     // identical to the pre-padding behavior in that case.
     if (nn->quantized) {
         for (int oc = 0; oc < out_c; ++oc) {
-            const float bias = (float)nn->bias_quantized[layer][oc] * nn->bias_scale[layer];
+            const float bias = nn->bias[layer][oc];
             float *dst = nn->neuron[layer] + oc * plane_out;
             float *pre = nn->preact[layer] + oc * plane_out;
             for (int oy = 0; oy < y_out; ++oy) {
@@ -5164,9 +5205,9 @@ static int8_t quantize_to_int8(float v)
   return (int8_t)lroundf(v);
 }
 
-// In-place quantization of nn_t. The quantized arrays are built on the side
-// and swapped in only once every allocation has succeeded, so on
-// NN_ERROR_OUT_OF_MEMORY the network is left exactly as it was: still a
+// In-place quantization of nn_t (see nn.h). The quantized arrays are built
+// on the side and swapped in only once every allocation has succeeded, so
+// on NN_ERROR_OUT_OF_MEMORY the network is left exactly as it was: still a
 // valid float model, safe to use or nn_free().
 nn_error_t nn_quantize(nn_t *nn)
 {
@@ -5174,56 +5215,40 @@ nn_error_t nn_quantize(nn_t *nn)
     return NN_ERROR_INVALID_ARGUMENT;
   }
   if (nn->immutable) {
-    // Quantizing rewrites weight_scale/bias_scale/weight_quantized/bias_quantized
-    // in place, which would require freeing/reallocating buffers aliased
-    // into the caller's (read-only) buffer for a model loaded with
-    // nn_load_model_inplace().
+    // Quantizing replaces weight/weight_scale in place, which would require
+    // freeing/reallocating buffers aliased into the caller's (read-only)
+    // buffer for a model loaded with nn_load_model_inplace().
     return NN_ERROR_READ_ONLY_MODEL;
   }
   const int depth = (int)nn->depth;
-  // calloc (not malloc) so every per-layer slot starts NULL (and every
-  // bias_scale 0.0f, which is what layer 0 and POOL/DROPOUT layers keep) --
-  // a partially built set can then be freed uniformly on failure.
+  // calloc (not malloc) so every per-layer slot starts NULL, which is what
+  // layer 0 and POOL/DROPOUT layers keep -- a partially built set can then
+  // be freed uniformly on failure.
   int8_t **weight_quantized = calloc(depth, sizeof(*weight_quantized));
   float **weight_scale = calloc(depth, sizeof(*weight_scale));
-  int8_t **bias_quantized = calloc(depth, sizeof(*bias_quantized));
-  float *bias_scale = calloc(depth, sizeof(*bias_scale));
-  if (!weight_quantized || !weight_scale || !bias_quantized || !bias_scale) {
+  int32_t **weight_sum = NULL;
+  uint8_t *input_quantized = NULL;
+  if (!weight_quantized || !weight_scale) {
     goto out_of_memory;
   }
-  // Quantize each layer > 1
   for (int L = 1; L < depth; L++) {
     if (nn->layer_type[L] == LAYER_TYPE_POOL || nn->layer_type[L] == LAYER_TYPE_DROPOUT) {
-      // Pooling and dropout both have no weights/bias to quantize
+      // Pooling and dropout both have no weights to quantize
       continue;
     }
     int rows, row_len, bias_count;
     quantized_layer_shape(nn, L, &rows, &row_len, &bias_count);
-    // Allocate per-layer arrays (one flat, row-major buffer for the weights)
+    // One flat, row-major buffer for the weights, and a scale per row.
     weight_quantized[L] = malloc((size_t)rows * row_len * sizeof(int8_t));
     weight_scale[L] = malloc(rows * sizeof(float));
-    bias_quantized[L] = malloc(bias_count * sizeof(int8_t));
-    if (!weight_quantized[L] || !weight_scale[L] || !bias_quantized[L]) {
+    if (!weight_quantized[L] || !weight_scale[L]) {
       goto out_of_memory;
     }
-    // Compute one bias_scale for this layer
-    float min_b = nn->bias[L][0], max_b = min_b;
-    for (int i = 1; i < bias_count; i++) {
-      float v = nn->bias[L][i];
-      if (v < min_b)
-        min_b = v;
-      if (v > max_b)
-        max_b = v;
-    }
-    float layer_bias_scale = fmaxf(fabsf(min_b), fabsf(max_b)) / 127.0f;
-    if (layer_bias_scale == 0.0f)
-      layer_bias_scale = 1e-8f;
-    bias_scale[L] = layer_bias_scale;
-    // For each row (neuron or kernel) in this layer:
+    // For each row (neuron or kernel): the scale that makes its largest
+    // weight 127 or -127, then each weight to the nearest step.
     for (int n = 0; n < rows; n++) {
       float *wrow = nn->weight[L] + n * row_len;
       int8_t *qrow = weight_quantized[L] + n * row_len;
-      // Compute per-row weight scale
       float min_w = wrow[0], max_w = min_w;
       for (int k = 1; k < row_len; k++) {
         if (wrow[k] < min_w)
@@ -5235,101 +5260,90 @@ nn_error_t nn_quantize(nn_t *nn)
       if (row_scale == 0.0f)
         row_scale = 1e-8f;
       weight_scale[L][n] = row_scale;
-      // Quantize each weight
       for (int k = 0; k < row_len; k++) {
         qrow[k] = quantize_to_int8(wrow[k] / row_scale);
       }
     }
-    // Quantize the biases (bias_count of them, using the shared layer scale)
-    for (int n = 0; n < bias_count; n++) {
-      float borig = nn->bias[L][n];
-      bias_quantized[L][n] = quantize_to_int8(borig / layer_bias_scale);
-    }
   }
+  // What the 8-bit layers need besides their weights.
+  if (!nn_build_int8_state(nn, weight_quantized, &weight_sum, &input_quantized))
+    goto out_of_memory;
   // Everything is allocated; nothing below can fail. A quantized model
   // can't train, so a partial mini-batch or BPTT history has nowhere to go.
   nn_batch_free(nn);
   nn_bptt_free(nn);
-  // Free all of the original float-side storage. weight/weight_adj are each
-  // one flat buffer per layer (or NULL for POOL/DROPOUT, where they were
-  // never allocated). Optimizer moment buffers go too: a quantized model
-  // can't train (nn_train() dequantizes first), so there's nothing left to
-  // hold this state for. nn_dequantize() reallocates fresh, zeroed buffers
-  // if `optimizer` still calls for them. weight_scale/bias_scale are the
-  // float-mode placeholders (allocated by nn_add_layer), replaced below by
-  // the real quantized-mode arrays.
+  // Free the float weights and what training needs: weight/weight_adj are
+  // each one flat buffer per layer (or NULL for POOL/DROPOUT, where they
+  // were never allocated). Optimizer moment buffers go too: a quantized
+  // model can't train (nn_train() dequantizes first), so there's nothing
+  // left to hold this state for. nn_dequantize() reallocates fresh, zeroed
+  // buffers if `optimizer` still calls for them. weight_scale is the
+  // float-mode placeholder (allocated by nn_add_layer), replaced below by
+  // the real scales. The biases stay as they are.
   free_float_arrays(nn->weight, depth);
   free_float_arrays(nn->weight_adj, depth);
-  free_float_arrays(nn->bias, depth);
   free_float_arrays(nn->weight_moment1, depth);
   free_float_arrays(nn->weight_moment2, depth);
   free_float_arrays(nn->bias_moment1, depth);
   free_float_arrays(nn->bias_moment2, depth);
   free_float_arrays(nn->weight_scale, depth);
-  free(nn->bias_scale);
   nn->weight = NULL;
   nn->weight_adj = NULL;
-  nn->bias = NULL;
   nn->weight_moment1 = NULL;
   nn->weight_moment2 = NULL;
   nn->bias_moment1 = NULL;
   nn->bias_moment2 = NULL;
   nn->weight_quantized = weight_quantized;
   nn->weight_scale = weight_scale;
-  nn->bias_quantized = bias_quantized;
-  nn->bias_scale = bias_scale;
+  nn->weight_sum = weight_sum;
+  nn->input_quantized = input_quantized;
   nn->quantized = true;
   return NN_ERROR_NONE;
 out_of_memory:
   free_int8_arrays(weight_quantized, depth);
   free_float_arrays(weight_scale, depth);
-  free_int8_arrays(bias_quantized, depth);
-  free(bias_scale);
   return NN_ERROR_OUT_OF_MEMORY;
 }
 
-// Dequantize in-place: rebuild float weights/biases from the fixed-point
-// model. As in nn_quantize(), the float arrays are built on the side and
-// swapped in only once every allocation has succeeded, so on
-// NN_ERROR_OUT_OF_MEMORY the network is left exactly as it was: still a
-// valid quantized model, safe to use or nn_free().
+// Dequantize in-place: rebuild float weights from the fixed-point model
+// (its biases are float already). As in nn_quantize(), the float arrays
+// are built on the side and swapped in only once every allocation has
+// succeeded, so on NN_ERROR_OUT_OF_MEMORY the network is left exactly as
+// it was: still a valid quantized model, safe to use or nn_free().
 nn_error_t nn_dequantize(nn_t *nn)
 {
   if (!nn || !nn->quantized) {
     return NN_ERROR_INVALID_ARGUMENT;
   }
   if (nn->immutable) {
-    // As in nn_quantize(): dequantizing rewrites weight/weight_adj/bias and
+    // As in nn_quantize(): dequantizing rewrites weight/weight_adj and
     // frees the quantized-side buffers, which are aliased into the caller's
     // (read-only) buffer for a model loaded with nn_load_model_inplace().
     return NN_ERROR_READ_ONLY_MODEL;
   }
   const int depth = (int)nn->depth;
-  // calloc (not malloc) so every per-layer slot starts NULL (and every
-  // bias_scale 0.0f) -- a partially built set can then be freed uniformly
-  // on failure. weight_scale/bias_scale here are the float-mode
-  // placeholders, matching what nn_add_layer sets up when a layer is first
-  // constructed. The optimizer moment buffers stay NULL unless
-  // nn_optimizer_alloc_layer_into() below finds `optimizer` calls for them,
-  // same as a freshly-added layer.
+  // calloc (not malloc) so every per-layer slot starts NULL -- a partially
+  // built set can then be freed uniformly on failure. weight_scale here is
+  // the float-mode placeholder, matching what nn_add_layer sets up when a
+  // layer is first constructed. The optimizer moment buffers stay NULL
+  // unless nn_optimizer_alloc_layer_into() below finds `optimizer` calls
+  // for them, same as a freshly-added layer.
   float **weight = calloc(depth, sizeof(*weight));
   float **weight_adj = calloc(depth, sizeof(*weight_adj));
-  float **bias = calloc(depth, sizeof(*bias));
   float **weight_scale = calloc(depth, sizeof(*weight_scale));
-  float *bias_scale = calloc(depth, sizeof(*bias_scale));
   float **weight_moment1 = calloc(depth, sizeof(*weight_moment1));
   float **weight_moment2 = calloc(depth, sizeof(*weight_moment2));
   float **bias_moment1 = calloc(depth, sizeof(*bias_moment1));
   float **bias_moment2 = calloc(depth, sizeof(*bias_moment2));
-  if (!weight || !weight_adj || !bias || !weight_scale || !bias_scale ||
-      !weight_moment1 || !weight_moment2 || !bias_moment1 || !bias_moment2) {
+  if (!weight || !weight_adj || !weight_scale || !weight_moment1 || !weight_moment2 || !bias_moment1 ||
+      !bias_moment2) {
     goto out_of_memory;
   }
-  // For each layer >=1, rebuild float weight, weight_adj, bias
+  // For each layer >=1, rebuild float weight and weight_adj
   for (int L = 1; L < depth; L++) {
     if (nn->layer_type[L] == LAYER_TYPE_POOL || nn->layer_type[L] == LAYER_TYPE_DROPOUT) {
-      // Pooling and dropout both have no weights/bias; nothing was
-      // quantized for either.
+      // Pooling and dropout both have no weights; nothing was quantized
+      // for either.
       continue;
     }
     int rows, row_len, bias_count;
@@ -5339,9 +5353,8 @@ nn_error_t nn_dequantize(nn_t *nn)
     // is unused in float mode, so calloc both to zero.
     weight[L] = malloc((size_t)rows * row_len * sizeof(*weight[L]));
     weight_adj[L] = calloc((size_t)rows * row_len, sizeof(*weight_adj[L]));
-    bias[L] = malloc(bias_count * sizeof(*bias[L]));
     weight_scale[L] = calloc(rows, sizeof(*weight_scale[L]));
-    if (!weight[L] || !weight_adj[L] || !bias[L] || !weight_scale[L]) {
+    if (!weight[L] || !weight_adj[L] || !weight_scale[L]) {
       goto out_of_memory;
     }
     // Dequantize each weight
@@ -5351,10 +5364,6 @@ nn_error_t nn_dequantize(nn_t *nn)
         int idx = r * row_len + c;
         weight[L][idx] = nn->weight_quantized[L][idx] * wscale;
       }
-    }
-    // Dequantize the biases (bias_count of them, using the shared layer scale)
-    for (int i = 0; i < bias_count; i++) {
-      bias[L][i] = nn->bias_quantized[L][i] * nn->bias_scale[L];
     }
     // Give this layer fresh, zeroed optimizer moment buffers if `optimizer`
     // still calls for them -- a no-op under NN_OPTIMIZER_SGD.
@@ -5367,19 +5376,17 @@ nn_error_t nn_dequantize(nn_t *nn)
   // NULL; one from nn_quantize() has none).
   free_int8_arrays(nn->weight_quantized, depth);
   free_float_arrays(nn->weight_scale, depth);
-  free_int8_arrays(nn->bias_quantized, depth);
-  free(nn->bias_scale);
+  nn_free_int8_state(nn->weight_sum, nn->input_quantized, depth);
   free_float_arrays(nn->weight_moment1, depth);
   free_float_arrays(nn->weight_moment2, depth);
   free_float_arrays(nn->bias_moment1, depth);
   free_float_arrays(nn->bias_moment2, depth);
   nn->weight_quantized = NULL;
-  nn->bias_quantized = NULL;
+  nn->weight_sum = NULL;
+  nn->input_quantized = NULL;
   nn->weight = weight;
   nn->weight_adj = weight_adj;
-  nn->bias = bias;
   nn->weight_scale = weight_scale;
-  nn->bias_scale = bias_scale;
   nn->weight_moment1 = weight_moment1;
   nn->weight_moment2 = weight_moment2;
   nn->bias_moment1 = bias_moment1;
@@ -5389,9 +5396,7 @@ nn_error_t nn_dequantize(nn_t *nn)
 out_of_memory:
   free_float_arrays(weight, depth);
   free_float_arrays(weight_adj, depth);
-  free_float_arrays(bias, depth);
   free_float_arrays(weight_scale, depth);
-  free(bias_scale);
   free_float_arrays(weight_moment1, depth);
   free_float_arrays(weight_moment2, depth);
   free_float_arrays(bias_moment1, depth);

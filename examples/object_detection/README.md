@@ -9,7 +9,7 @@
 | **Task** | Object detection and counting: red blood cells, white blood cells and platelets in one photo |
 | **Data** | BCCD (Blood Cell Count and Detection): 364 photos of stained smears with a labeled box around each cell; MIT license; downloaded by the Makefile |
 | **Model** | Fully convolutional network, 64×48 RGB input → three 16×12 center heatmaps (1×1 convolution + sigmoid); 15,763 parameters |
-| **Hardware** | Any microcontroller with ≥256 KiB of RAM and a camera on a microscope; 23,156 bytes of flash for the int8 model |
+| **Hardware** | Any microcontroller with ≥256 KiB of RAM and a camera on a microscope; 23,408 bytes of flash for the int8 model |
 | **Result** | Test-set F1, mean of five models: white cells 97.3% (all 71 found), red cells 77.2%, platelets 72.5% |
 
 ## 1. The problem
@@ -133,7 +133,7 @@ What those numbers mean depends heavily on the labels, so class by class:
 
 | Resource | Cost |
 |---|---|
-| **Flash** | **23,156 bytes**, quantized to int8 and exported with `export --inplace`. Quantization cost no measurable accuracy (one fewer platelet detected on the test set). |
+| **Flash** | **23,408 bytes**, quantized to int8 and exported with `export --inplace`. Quantization cost no measurable accuracy (one fewer platelet detected on the test set). |
 | **RAM** | About **73 KiB**: a model loaded with `nn_load_model_inplace()` keeps its weights in flash, and its activations in two buffers that every layer shares, each as wide as the widest layer it holds. Plus the caller's 36 KiB input buffer. That fits a 256 KiB-RAM microcontroller. |
 | **Compute** | About **4.0 million** multiply-adds per photo. |
 

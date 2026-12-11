@@ -9,7 +9,7 @@
 | **Task** | Binary image classification: cat or dog, one photo at a time |
 | **Data** | Kaggle Cats and Dogs (25,000 photos) and Oxford-IIIT Pet (~7,400 photos of 37 breeds), downloaded by the Makefile |
 | **Model** | 4-stage CNN (5×5 and 3×3 convolutions, GELU, max pooling) → global average pooling → softmax 2; 25,042 parameters |
-| **Hardware** | Any microcontroller with ≥256 KiB of RAM and a camera; 36,244 bytes of flash for the int8 model |
+| **Hardware** | Any microcontroller with ≥256 KiB of RAM and a camera; 36,588 bytes of flash for the int8 model |
 | **Result** | 86.2% average accuracy on the balanced Kaggle test set, 84.4% on the Oxford test set (five runs) |
 
 ## 1. The problem
@@ -122,7 +122,7 @@ The hardest breeds are the plausible ones:
 
 | Resource | Cost |
 |---|---|
-| **Flash** | **36,244 bytes**, quantized to int8 and exported with `export --inplace`. Quantization cost no measurable accuracy: 86.28% / 84.11% on the two test sets vs. the float model's 86.36% / 84.22%. |
+| **Flash** | **36,588 bytes**, quantized to int8 and exported with `export --inplace`. Quantization cost no measurable accuracy: 86.28% / 84.11% on the two test sets vs. the float model's 86.36% / 84.22%. |
 | **RAM** | About **92 KiB**: a model loaded with `nn_load_model_inplace()` keeps its weights in flash, and its activations in two buffers that every layer shares, each as wide as the widest layer it holds; most of it is the first convolution's 48×48×8 output. Plus the caller's 27 KiB input buffer. That fits a 256 KiB-RAM microcontroller, but not a 128 KiB one. |
 | **Compute** | About **3.4 million** multiply-adds per image. |
 

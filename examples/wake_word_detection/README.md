@@ -189,8 +189,8 @@ On the device, `audio_features.[ch]` and `../../fft.[ch]` run against the microp
 
 | Resource | CNN | GRU |
 |---|---|---|
-| **Flash**, int8, `export --inplace` | **21,300 bytes** | 5,572 bytes |
-| **RAM**, model loaded with `nn_load_model_inplace()` | **~78 KiB** | ~1.7 KiB |
+| **Flash**, int8, `export --inplace` | **21,528 bytes** | 5,852 bytes |
+| **RAM**, model loaded with `nn_load_model_inplace()` | **~78 KiB** | ~1.8 KiB |
 | **Compute** per one-second window | ~1.8 million multiply-adds | ~250,000 multiply-adds, over 49 calls |
 | Accuracy cost of int8 (CNN run 4, GRU run 3; threshold 0.5) | none: 3.6% / 1.08% → 3.6% / 1.08% | 4.6% / 1.52% → 5.1% / 1.47% |
 
