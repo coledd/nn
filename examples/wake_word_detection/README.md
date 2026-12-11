@@ -192,7 +192,7 @@ On the device, `audio_features.[ch]` and `../../fft.[ch]` run against the microp
 | **Flash**, int8, `export --inplace` | **15,640 bytes** | 5,852 bytes |
 | **RAM**, model loaded with `nn_load_model_inplace()` | **~82 KiB** | ~2.8 KiB |
 | **Compute** per one-second window | ~1.8 million multiply-adds | ~250,000 multiply-adds, over 49 calls |
-| Accuracy cost of int8 (CNN run 4, GRU run 3; threshold 0.5) | none: 3.6% / 1.08% → 3.6% / 1.08% | 4.6% / 1.52% → 5.1% / 1.47% |
+| Accuracy cost of int8 (CNN run 4, GRU run 3; threshold 0.5) | almost none: 3.6% / 1.08% → 3.6% / 1.11% | 4.6% / 1.52% → 5.1% / 1.51% |
 
 Flash and RAM were measured on the quantized, exported models. To build one:
 

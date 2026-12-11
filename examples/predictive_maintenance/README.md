@@ -163,7 +163,7 @@ Those are object sizes; linking with `--gc-sections` drops the parts of `nn.c` a
 ../../export model_q.txt model_q.inplace --inplace
 xxd -i model_q.inplace > model_q_inplace.h
 ```
-That's **5,248 bytes** (19,232 as float32), and `nn_load_model_inplace()` runs it straight out of flash with no RAM copy of the weights. Quantization cost nothing measurable here: `test model_q.inplace` gave 99.81% snapshot accuracy (vs. 99.75% for the float model on a different random draw of test machines), median warnings of 69-85 days, and still no false alarms.
+That's **5,248 bytes** (19,232 as float32), and `nn_load_model_inplace()` runs it straight out of flash with no RAM copy of the weights. Quantization cost nothing measurable here. On a freshly trained model, scored on the same random draw of test machines as float (`test` seeds that draw from the clock, so for this comparison it was fixed), `model_q.inplace` gave the same 99.31% snapshot accuracy, median warnings of 69-81 days against float's 70-81 (no fault's median moved by more than 2 days), and still no false alarms.
 
 **RAM.** One `health_monitor_t` is about 67KB, almost all of it `vibration_features_t`'s FFT buffers and the two accumulated spectra (4,096 x 3 + 2,049 x 2 floats). Add one frame of samples per DMA buffer (16KB; double-buffered, 32KB) and the network's activations (under 1KB). That's around 100KB of the U585's 786KB. A smaller part would need a smaller FFT (2,048 points halves it, at 3.3Hz resolution) or fixed-point buffers.
 

@@ -152,7 +152,7 @@ The mistakes that remain are the familiar MNIST ones. 9s are the hardest, read a
 | **Flash**, int8, `export --inplace` | 101,680 bytes | 110,864 bytes |
 | **RAM**, model loaded with `nn_load_model_inplace()` | ~35 KiB | ~3.3 KiB |
 | **Compute** per digit | ~880,000 multiply-adds | ~109,000 multiply-adds |
-| Accuracy cost of int8 (reference models) | none: 99.41% → 99.41% | 98.71% → 98.69% |
+| Accuracy cost of int8 (five runs each) | none: each run within 0.02 points (99.29–99.42% → 99.30–99.41%) | none: each run within 0.03 points (98.66–98.81% → 98.67–98.80%) |
 
 To build the flash-resident int8 model:
 

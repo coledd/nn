@@ -133,7 +133,7 @@ What those numbers mean depends heavily on the labels, so class by class:
 
 | Resource | Cost |
 |---|---|
-| **Flash** | **16,636 bytes**, quantized to int8 and exported with `export --inplace`. Quantization cost no measurable accuracy (one fewer platelet detected on the test set). |
+| **Flash** | **16,636 bytes**, quantized to int8 and exported with `export --inplace`. Quantization cost no measurable accuracy: on a freshly trained model, test-set F1 was the same for every class, and int8 found the same white cells and platelets and 5 more red cells (850 against 845, of 805 labeled). |
 | **RAM** | About **83 KiB**: a model loaded with `nn_load_model_inplace()` keeps its weights in flash, and its activations in two buffers that every layer shares, each as wide as the widest layer it holds. Plus the caller's 36 KiB input buffer. That fits a 256 KiB-RAM microcontroller. |
 | **Compute** | About **4.0 million** multiply-adds per photo. |
 
