@@ -4,3 +4,6 @@ models.c.tmp
 make_models.tmp
 *.elf
 *.map
+make_loop_data
+loop_data.c
+loop_data.c.tmp

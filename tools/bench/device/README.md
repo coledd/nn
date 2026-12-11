@@ -28,6 +28,16 @@ Each line is one model, with its weights in flash or in RAM: the fastest of 5 ti
 
 The device is deterministic, so a second run gives the same figures, give or take a few cycles. To compare a change to `nn.c`, run before and after. `OPT=-Os` (or `-O2`) builds `nn.c` with that optimization instead of `-Ofast`, the desktop's: `make clean && make OPT=-Os flash`.
 
+## Inner loops
+
+`make flash-loops` flashes a second program, `loops.c`, which times one dot product's inner loop written several ways, over the same 32 × 784 weight matrix in flash and in RAM, in cycles per weight:
+
+- **The loops `nn.c` uses now:** float × float, and float × int8 for quantized models.
+- **Variations on the float loop:** C with four running sums; assembly with one or four sums, fused or separate multiply-adds, and 4- or 8-wide loads; and a loop that only loads, the floor for any loop that reads every weight.
+- **int8 × int8, which would need the activations quantized too:** C with one sum, and the DSP extension's `SMLAD` (two 16-bit multiply-adds in one instruction) from C and from assembly. Quantizing the inputs, which int8 × int8 would add once per layer, is timed per input.
+
+The C loops are compiled as `nn.c` is, so they show what the compiler makes of each form; the assembly ones show what the core does with exactly those instructions. Each loop's sum is checked against one computed in double (exact, for int8 × int8), and a wrong one is printed as `WRONG`. `make qemu-loops` checks them on QEMU, without timings.
+
 ## If something goes wrong
 
 - **Nothing on the console**: check the STLINK's ribbon cable is on CN4, and `SERIAL` names its port (`ls /dev/ttyACM*`). The first line, `# switching to 160 MHz`, is printed at the reset clock, before anything else is set up.
