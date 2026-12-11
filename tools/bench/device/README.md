@@ -38,6 +38,19 @@ The device is deterministic, so a second run gives the same figures, give or tak
 
 The C loops are compiled as `nn.c` is, so they show what the compiler makes of each form; the assembly ones show what the core does with exactly those instructions. Each loop's sum is checked against one computed in double (exact, for int8 × int8), and a wrong one is printed as `WRONG`. `make qemu-loops` checks them on QEMU, without timings.
 
+## int8 × int8 prototype
+
+`int8_fc.h` is a prototype, not part of the library. It predicts with a fully-connected model's activations quantized to 8 bits as well as its weights, so each dot product is int8 × int8, which the Cortex-M33's `SMLAD` does two at a time. Its weights, row scales and biases are `nn_quantize()`'s. What's new is quantizing each layer's inputs once per call, with one scale for the layer, in one of two ways:
+
+- **Symmetric:** int8, zero at 0.
+- **Asymmetric:** uint8 with a zero point, so inputs that are never or barely negative, like pixels and GELU outputs, get all 256 levels.
+
+It runs on `INT8_MODEL`, a float MNIST model from the character_recognition example (by default its `runs/F_fc_5.txt`; set `INT8_MODEL=` to use another, such as one `train_fc` wrote).
+
+- `make int8-accuracy` scores it on the desktop on MNIST's 10,000 test digits, against `nn.c`'s float and quantized predictions. It needs the example's `test.csv`, which it makes.
+- `make flash-int8` times it on the board, with the model's weights in flash, against `nn.c`'s float and quantized models. Each line is checked against the desktop's outputs first; speedups are over `nn.c`'s quantized model.
+- `make qemu-int8` runs the same checks on QEMU, without timings.
+
 ## If something goes wrong
 
 - **Nothing on the console**: check the STLINK's ribbon cable is on CN4, and `SERIAL` names its port (`ls /dev/ttyACM*`). The first line, `# switching to 160 MHz`, is printed at the reset clock, before anything else is set up.
