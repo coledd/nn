@@ -63,17 +63,15 @@
 // 10. Quantized inference. Each weight's scale must be its group's
 //    largest magnitude over 127 -- a group is a neuron's weights, or all
 //    of a CNN output channel's kernels -- and every weight within half a
-//    step of the original; biases stay as they were. Each FC, OUTPUT, and
-//    CNN layer must compute, from the inputs it was given, what nn.h
-//    documents: those inputs quantized to 8 bits, times its int8 weights,
-//    summed exactly, scaled, plus its bias -- checked against an
-//    independent implementation here, for CNN layers with and without
-//    padding and stride. Every layer before the first of those (POOL and
-//    recurrent layers, which convert each weight to float) must compute
-//    what a float copy does whose weights are its int8 values times their
-//    scales, to float rounding. nn_dequantize() must give exactly that
-//    copy, and the quantized model must still predict close to the float
-//    one.
+//    step of the original; biases stay as they were. Each layer with
+//    weights must compute, from the inputs it was given (and a recurrent
+//    layer, from its previous state), what nn.h documents: those inputs
+//    quantized to 8 bits (a recurrent layer's state apart), times its int8
+//    weights, summed exactly, scaled, plus its bias, and for a recurrent
+//    layer, its step -- checked against an independent implementation
+//    here, for CNN layers with and without padding and stride.
+//    nn_dequantize() must give exactly the int8 values times their scales,
+//    and the quantized model must still predict close to the float one.
 
 #include <float.h>
 #include <math.h>
@@ -1523,6 +1521,65 @@ static float cnn_int8_error(const nn_t *nn, int L)
   return worst;
 }
 
+// The same for a recurrent layer L of a quantized model, from its actual
+// inputs and the previous state its cache kept: its inputs and its state
+// quantized apart, each row's two halves summed in 64-bit, scaled, plus
+// its bias, then the layer's own step, in double. Compares an RNN's
+// preacts, an LSTM's new state and cell, and a GRU's new state.
+static float recurrent_int8_error(const nn_t *nn, int L)
+{
+  const int nx = (int)nn->width[L - 1], nh = (int)nn->width[L], row_len = nx + nh;
+  const uint8_t type = nn->layer_type[L];
+  const int gates = type == LAYER_TYPE_LSTM ? 4 : type == LAYER_TYPE_GRU ? 3 : 1;
+  const float *h_prev = type == LAYER_TYPE_RNN    ? nn->rnn_hidden_prev[L]
+                        : type == LAYER_TYPE_LSTM ? nn->lstm_cache[L] + nh
+                                                  : nn->gru_cache[L];
+  long *dx = malloc((size_t)nx * sizeof(long)), *dh = malloc((size_t)nh * sizeof(long));
+  const float sx = reference_inputs(nn->neuron[L - 1], nx, dx), sh = reference_inputs(h_prev, nh, dh);
+  // Each row's x part and h part, scaled by the row's scale.
+  double *xp = malloc((size_t)gates * nh * sizeof(double)), *hp = malloc((size_t)gates * nh * sizeof(double));
+  for (int r = 0; r < gates * nh; r++) {
+    const int8_t *w = nn->weight_quantized[L] + (size_t)r * row_len;
+    int64_t ax = 0, ah = 0;
+    for (int k = 0; k < nx; k++)
+      ax += (int64_t)dx[k] * w[k];
+    for (int k = 0; k < nh; k++)
+      ah += (int64_t)dh[k] * w[nx + k];
+    xp[r] = (double)ax * sx * nn->weight_scale[L][r];
+    hp[r] = (double)ah * sh * nn->weight_scale[L][r];
+  }
+  float worst = 0.0f;
+  for (int j = 0; j < nh; j++) {
+    const float *b = nn->bias[L];
+    double want, got = nn->neuron[L][j];
+    if (type == LAYER_TYPE_RNN) {
+      want = xp[j] + hp[j] + b[j];
+      got = nn->preact[L][j];
+    } else if (type == LAYER_TYPE_LSTM) {
+      const double gi = 1.0 / (1.0 + exp(-(xp[j] + hp[j] + b[j])));
+      const double gf = 1.0 / (1.0 + exp(-(xp[nh + j] + hp[nh + j] + b[nh + j])));
+      const double gg = tanh(xp[2 * nh + j] + hp[2 * nh + j] + b[2 * nh + j]);
+      const double go = 1.0 / (1.0 + exp(-(xp[3 * nh + j] + hp[3 * nh + j] + b[3 * nh + j])));
+      const double c = gf * nn->lstm_cache[L][j] + gi * gg;
+      const float cell_err = (float)(fabs(nn->lstm_cell[L][j] - c) / (1.0 + fabs(c)));
+      worst = cell_err > worst || cell_err != cell_err ? cell_err : worst;
+      want = go * tanh(c);
+    } else {
+      const double gr = 1.0 / (1.0 + exp(-(xp[j] + hp[j] + b[j])));
+      const double gz = 1.0 / (1.0 + exp(-(xp[nh + j] + hp[nh + j] + b[nh + j])));
+      const double gn = tanh(xp[2 * nh + j] + b[2 * nh + j] + gr * hp[2 * nh + j]);
+      want = (1.0 - gz) * h_prev[j] + gz * gn;
+    }
+    const float err = (float)(fabs(got - want) / (1.0 + fabs(want)));
+    worst = err > worst || err != err ? err : worst;
+  }
+  free(dx);
+  free(dh);
+  free(xp);
+  free(hp);
+  return worst;
+}
+
 // A CNN layer with stride 2 and padding over two input channels, whose
 // windows are clipped differently at each edge, for check_quantized().
 static nn_t *cnn_stride_model(void)
@@ -1567,12 +1624,7 @@ static void check_quantized(void)
     }
     // The quantization, and the float copy it stands for. Biases stay.
     bool rule = true;
-    int first_int8 = (int)nn->depth;
     for (int L = 1; L < (int)nn->depth && rule; L++) {
-      if ((nn->layer_type[L] == LAYER_TYPE_FC || nn->layer_type[L] == LAYER_TYPE_OUTPUT ||
-           nn->layer_type[L] == LAYER_TYPE_CNN) &&
-          L < first_int8)
-        first_int8 = L;
       int rows, row_len, bias_count, groups, group_len;
       if (!param_shape(nn, L, &rows, &row_len, &bias_count) || !scale_shape(nn, L, &groups, &group_len))
         continue;
@@ -1591,38 +1643,33 @@ static void check_quantized(void)
       }
     }
     CHECK(rule, "quantized %s: nn_quantize() didn't follow its rule", name);
-    // Layer by layer, a step at a time: before the first 8-bit layer, the
-    // float copy's values; from it on, each 8-bit layer's from its inputs.
-    float kernel = 0.0f, int8_err = 0.0f;
+    // Layer by layer, a step at a time: each layer with weights, from its
+    // inputs (and state).
+    float int8_err = 0.0f;
     float *in = malloc(nn->width[0] * sizeof(float));
     nn_reset_state(nn);
-    nn_reset_state(ref);
     for (int step = 0; step < STEPS; step++) {
       for (int i = 0; i < (int)nn->width[0]; i++)
         in[i] = sinf(1.3f * (float)i + 0.7f * (float)step);
       nn_predict(nn, in);
-      nn_predict(ref, in);
       for (int L = 1; L < (int)nn->depth; L++) {
         const int w = (int)nn->width[L], n = (int)nn->width[L - 1];
-        if (L < first_int8) {
-          for (int j = 0; j < w; j++)
-            kernel = fmaxf(kernel, fabsf(nn->neuron[L][j] - ref->neuron[L][j]));
-        } else if (nn->layer_type[L] == LAYER_TYPE_FC || nn->layer_type[L] == LAYER_TYPE_OUTPUT) {
+        if (nn->layer_type[L] == LAYER_TYPE_FC || nn->layer_type[L] == LAYER_TYPE_OUTPUT) {
           for (int j = 0; j < w; j++) {
             const double want = int8_reference(nn->neuron[L - 1], n, nn->weight_quantized[L] + (size_t)j * n,
                                                nn->weight_scale[L][j], nn->bias[L][j]);
             const float err = (float)(fabs(nn->preact[L][j] - want) / (1.0 + fabs(want)));
             int8_err = err > int8_err || err != err ? err : int8_err;
           }
-        } else if (nn->layer_type[L] == LAYER_TYPE_CNN) {
-          const float err = cnn_int8_error(nn, L);
+        } else if (nn->layer_type[L] == LAYER_TYPE_CNN || nn->layer_type[L] == LAYER_TYPE_RNN ||
+                   nn->layer_type[L] == LAYER_TYPE_LSTM || nn->layer_type[L] == LAYER_TYPE_GRU) {
+          const float err =
+              nn->layer_type[L] == LAYER_TYPE_CNN ? cnn_int8_error(nn, L) : recurrent_int8_error(nn, L);
           int8_err = err > int8_err || err != err ? err : int8_err;
         }
       }
     }
     free(in);
-    CHECK(kernel <= 1e-5f, "quantized %s: a layer before the first 8-bit one is %g away from its float equivalent",
-          name, (double)kernel);
     CHECK(int8_err <= 1e-5f, "quantized %s: an 8-bit layer is %g away from what nn.h says it computes", name,
           (double)int8_err);
     // nn_dequantize() gives exactly the float copy.

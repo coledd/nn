@@ -32,9 +32,9 @@ The device is deterministic, so a second run gives the same figures, give or tak
 
 `make flash-loops` flashes a second program, `loops.c`, which times one dot product's inner loop written several ways, over the same 32 × 784 weight matrix in flash and in RAM, in cycles per weight:
 
-- **`nn.c`'s float loop**, and float × int8, which quantized models used before they quantized their FC and CNN layers' inputs too (recurrent layers still do).
+- **`nn.c`'s float loop**, and float × int8, which quantized models used before they quantized their layers' inputs too.
 - **Variations on the float loop:** C with four running sums; assembly with one or four sums, fused or separate multiply-adds, and 4- or 8-wide loads; and a loop that only loads, the floor for any loop that reads every weight.
-- **int8 × int8, which quantized FC, OUTPUT, and CNN layers now use:** C with one sum, and the DSP extension's `SMLAD` (two 16-bit multiply-adds in one instruction) from C and from assembly. Quantizing the inputs, which int8 × int8 would add once per layer, is timed per input.
+- **int8 × int8, which quantized models now use:** C with one sum, and the DSP extension's `SMLAD` (two 16-bit multiply-adds in one instruction) from C and from assembly. Quantizing the inputs, which int8 × int8 would add once per layer, is timed per input.
 
 The C loops are compiled as `nn.c` is, so they show what the compiler makes of each form; the assembly ones show what the core does with exactly those instructions. Each loop's sum is checked against one computed in double (exact, for int8 × int8), and a wrong one is printed as `WRONG`. `make qemu-loops` checks them on QEMU, without timings.
 

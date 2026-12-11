@@ -625,21 +625,41 @@ static void free_int8_arrays(int8_t **arrays, int depth)
   free(arrays);
 }
 
-// Whether layer L of a quantized model runs on 8-bit inputs (see
-// nn_quantize() in nn.h): FC, OUTPUT, and CNN layers do.
-static bool nn_int8_layer_type(uint8_t layer_type)
+// Whether a layer type is RNN, LSTM, or GRU.
+static bool nn_is_recurrent_layer_type(uint8_t layer_type)
 {
-  return layer_type == LAYER_TYPE_FC || layer_type == LAYER_TYPE_OUTPUT || layer_type == LAYER_TYPE_CNN;
+  return layer_type == LAYER_TYPE_RNN || layer_type == LAYER_TYPE_GRU || layer_type == LAYER_TYPE_LSTM;
 }
 
-// The bytes of nn->input_quantized an 8-bit layer L uses: its inputs, and
-// for a CNN layer, after them, one output pixel's receptive field (see
-// nn_conv2d()).
+// Whether layer L of a quantized model runs on 8-bit inputs (see
+// nn_quantize() in nn.h): every layer type with weights does.
+static bool nn_int8_layer_type(uint8_t layer_type)
+{
+  return layer_type == LAYER_TYPE_FC || layer_type == LAYER_TYPE_OUTPUT || layer_type == LAYER_TYPE_CNN ||
+         nn_is_recurrent_layer_type(layer_type);
+}
+
+// The bytes of nn->input_quantized an 8-bit layer L uses: its inputs; for
+// a CNN layer, after them, one output pixel's receptive field (see
+// nn_conv2d()); for a recurrent layer, after them, its previous state.
 static size_t nn_int8_buffer_size(nn_t *nn, int L)
 {
   int groups, group_len;
   quantized_scale_shape(nn, L, &groups, &group_len);
-  return (size_t)nn->width[L - 1] + (nn->layer_type[L] == LAYER_TYPE_CNN ? (size_t)group_len : 0);
+  size_t extra = 0;
+  if (nn->layer_type[L] == LAYER_TYPE_CNN)
+    extra = (size_t)group_len;
+  else if (nn_is_recurrent_layer_type(nn->layer_type[L]))
+    extra = nn->width[L];
+  return (size_t)nn->width[L - 1] + extra;
+}
+
+// How many weight sums an 8-bit layer L has (see nn_sum_weight_rows()).
+static int nn_weight_sum_count(nn_t *nn, int L)
+{
+  int groups, group_len;
+  quantized_scale_shape(nn, L, &groups, &group_len);
+  return nn_is_recurrent_layer_type(nn->layer_type[L]) ? 2 * groups : groups;
 }
 
 static void nn_free_int8_state(int32_t **weight_sum, uint8_t *input_quantized, int depth)
@@ -653,16 +673,30 @@ static void nn_free_int8_state(int32_t **weight_sum, uint8_t *input_quantized, i
 }
 
 // The sum of each scale group's int8 weights (see quantized_scale_shape()),
-// for 8-bit layer L of a quantized model, into weight_sum[L].
+// for 8-bit layer L of a quantized model, into weight_sum[L]. A recurrent
+// layer's rows multiply two vectors quantized apart, its inputs and its
+// previous state, so each row has two sums: weight_sum[L][2 * row] for the
+// row's input weights, and weight_sum[L][2 * row + 1] for its recurrent
+// ones.
 static void nn_sum_weight_rows(nn_t *nn, int8_t *const *weight_quantized, int32_t **weight_sum, int L)
 {
   int groups, group_len;
   quantized_scale_shape(nn, L, &groups, &group_len);
+  const bool split = nn_is_recurrent_layer_type(nn->layer_type[L]);
+  const int first_len = split ? (int)nn->width[L - 1] : group_len;
   for (int g = 0; g < groups; g++) {
-    int32_t sum = 0;
-    for (int k = 0; k < group_len; k++)
-      sum += weight_quantized[L][(size_t)g * group_len + k];
-    weight_sum[L][g] = sum;
+    const int8_t *w = weight_quantized[L] + (size_t)g * group_len;
+    int32_t first = 0, rest = 0;
+    for (int k = 0; k < first_len; k++)
+      first += w[k];
+    for (int k = first_len; k < group_len; k++)
+      rest += w[k];
+    if (split) {
+      weight_sum[L][2 * g] = first;
+      weight_sum[L][2 * g + 1] = rest;
+    } else {
+      weight_sum[L][g] = first;
+    }
   }
 }
 
@@ -681,9 +715,7 @@ static bool nn_build_int8_state(nn_t *nn, int8_t *const *weight_quantized, int32
   for (int L = 1; ok && L < depth; L++) {
     if (!nn_int8_layer_type(nn->layer_type[L]))
       continue;
-    int groups, group_len;
-    quantized_scale_shape(nn, L, &groups, &group_len);
-    sums[L] = malloc((size_t)groups * sizeof(int32_t));
+    sums[L] = malloc((size_t)nn_weight_sum_count(nn, L) * sizeof(int32_t));
     ok = sums[L] != NULL;
     if (ok)
       nn_sum_weight_rows(nn, weight_quantized, sums, L);
@@ -1040,11 +1072,6 @@ static void nn_conv_backward(nn_t *nn, int layer, float *grad_in)
 // frame of an ongoing sequence (hold one mask per sequence instead). depth
 // is small in practice (a handful of layers), so this cheap O(depth) scan
 // on every dropout forward call isn't worth caching.
-static bool nn_is_recurrent_layer_type(uint8_t layer_type)
-{
-  return layer_type == LAYER_TYPE_RNN || layer_type == LAYER_TYPE_GRU || layer_type == LAYER_TYPE_LSTM;
-}
-
 static bool nn_has_recurrent_layer(const nn_t *nn)
 {
   for (int layer = 1; layer < (int)nn->depth; layer++) {
@@ -1543,6 +1570,40 @@ static NN_ALWAYS_INLINE int32_t nn_dot_u8_s8(const uint8_t *q, const int8_t *w, 
   return s0 + s1;
 }
 
+// A quantized recurrent layer i's weight rows times its 8-bit inputs x
+// (nn->neuron[i - 1]) and previous state h, each quantized with its own
+// scale and zero point -- their ranges can differ widely -- for every row
+// r: pre[r] = (x part + h part) * row scale + bias. Rows from `split_from`
+// on (the GRU candidate's, whose recurrent part the reset gate scales
+// alone) get only the x part and the bias, and their h part, scaled, goes
+// into recur[r - split_from] instead. A layer's rows are gate-major (see
+// quantized_layer_shape()), as the LSTM and GRU caches are, so pre can be
+// the cache itself. One function for all three layer types keeps one copy
+// of the dot product's loop.
+static void nn_recurrent_int8(nn_t *nn, int i, const float *h, float *pre, int split_from, float *recur)
+{
+  const int nx = (int)nn->width[i - 1], nh = (int)nn->width[i], row_len = nx + nh;
+  int rows, unused_len, bias_count;
+  quantized_layer_shape(nn, i, &rows, &unused_len, &bias_count);
+  uint8_t *qx = nn->input_quantized, *qh = qx + nx; // nn_int8_buffer_size() makes room
+  int32_t zx, zh;
+  const float sx = nn_quantize_inputs(nn->neuron[i - 1], nx, qx, &zx);
+  const float sh = nn_quantize_inputs(h, nh, qh, &zh);
+  const int32_t *sum = nn->weight_sum[i];
+  for (int r = 0; r < rows; r++) {
+    const int8_t *w = nn->weight_quantized[i] + (size_t)r * row_len;
+    const float ws = nn->weight_scale[i][r];
+    const float x_part = (float)(nn_dot_u8_s8(qx, w, nx) - zx * sum[2 * r]) * sx;
+    const float h_part = (float)(nn_dot_u8_s8(qh, w + nx, nh) - zh * sum[2 * r + 1]) * sh;
+    if (r < split_from) {
+      pre[r] = (x_part + h_part) * ws + nn->bias[i][r];
+    } else {
+      pre[r] = x_part * ws + nn->bias[i][r];
+      recur[r - split_from] = h_part * ws;
+    }
+  }
+}
+
 // `training` selects DROPOUT layer behavior: true (only from nn_train())
 // randomly zeroes units (inverted-dropout scaling on the survivors) and
 // caches the per-neuron scale used in nn->dropout_scale for the backward
@@ -1659,15 +1720,8 @@ static void forward_propagation(nn_t *nn, bool training)
           float *prev = nn->rnn_hidden_prev[i];
           memcpy(prev, nn->neuron[i], (size_t)hidden * sizeof(float));
           if (nn->quantized) {
-            for (j = 0; j < hidden; j++) {
-              sum = 0.0f;
-              const int8_t *wrow = nn->weight_quantized[i] + j * row_len;
-              for (k = 0; k < row_len_in; k++)
-                sum += nn->neuron[i - 1][k] * (float)wrow[k];
-              for (k = 0; k < hidden; k++)
-                sum += prev[k] * (float)wrow[row_len_in + k];
-              nn->preact[i][j] = sum * nn->weight_scale[i][j] + nn->bias[i][j];
-            }
+            // 8-bit inputs and state (see nn_recurrent_int8()).
+            nn_recurrent_int8(nn, i, prev, nn->preact[i], hidden, NULL);
           } else {
             for (j = 0; j < hidden; j++) {
               sum = 0.0f;
@@ -1728,30 +1782,12 @@ static void forward_propagation(nn_t *nn, bool training)
           // per-gate/per-weight), same rationale as the FC/OUTPUT and RNN
           // cases above.
           if (nn->quantized) {
+            // 8-bit inputs and state (see nn_recurrent_int8()): each gate's
+            // preacts first, into the cache where its activations go --
+            // gate_i through gate_o are its four gates' rows, in order.
+            nn_recurrent_int8(nn, i, h_prev, gate_i, 4 * hidden, NULL);
             for (j = 0; j < hidden; j++) {
-              float pre_i = 0.0f, pre_f = 0.0f, pre_g = 0.0f, pre_o = 0.0f;
-              const int8_t *w_i = nn->weight_quantized[i] + (0 * hidden + j) * row_len;
-              const int8_t *w_f = nn->weight_quantized[i] + (1 * hidden + j) * row_len;
-              const int8_t *w_g = nn->weight_quantized[i] + (2 * hidden + j) * row_len;
-              const int8_t *w_o = nn->weight_quantized[i] + (3 * hidden + j) * row_len;
-              for (k = 0; k < row_len_in; k++) {
-                float x = nn->neuron[i - 1][k];
-                pre_i += x * (float)w_i[k];
-                pre_f += x * (float)w_f[k];
-                pre_g += x * (float)w_g[k];
-                pre_o += x * (float)w_o[k];
-              }
-              for (k = 0; k < hidden; k++) {
-                float hp = h_prev[k];
-                pre_i += hp * (float)w_i[row_len_in + k];
-                pre_f += hp * (float)w_f[row_len_in + k];
-                pre_g += hp * (float)w_g[row_len_in + k];
-                pre_o += hp * (float)w_o[row_len_in + k];
-              }
-              pre_i = pre_i * nn->weight_scale[i][0 * hidden + j] + nn->bias[i][0 * hidden + j];
-              pre_f = pre_f * nn->weight_scale[i][1 * hidden + j] + nn->bias[i][1 * hidden + j];
-              pre_g = pre_g * nn->weight_scale[i][2 * hidden + j] + nn->bias[i][2 * hidden + j];
-              pre_o = pre_o * nn->weight_scale[i][3 * hidden + j] + nn->bias[i][3 * hidden + j];
+              const float pre_i = gate_i[j], pre_f = gate_f[j], pre_g = gate_g[j], pre_o = gate_o[j];
               gate_i[j] = activation_function_sigmoid(pre_i, false);
               gate_f[j] = activation_function_sigmoid(pre_f, false);
               gate_g[j] = activation_function_tanh(pre_g, false);
@@ -1842,30 +1878,17 @@ static void forward_propagation(nn_t *nn, bool training)
           // per-gate/per-weight), same rationale as the FC/OUTPUT, RNN, and
           // LSTM cases above.
           if (nn->quantized) {
+            // 8-bit inputs and state (see nn_recurrent_int8()): each gate's
+            // preacts first, into the cache where its activations go --
+            // gate_r, gate_z, and gate_n are its three gates' rows, in
+            // order -- with the candidate's recurrent part apart, in
+            // n_recur_raw, for the reset gate to scale.
+            nn_recurrent_int8(nn, i, h_prev, gate_r, 2 * hidden, n_recur_raw);
             for (j = 0; j < hidden; j++) {
-              float pre_r = 0.0f, pre_z = 0.0f, pre_n = 0.0f, n_recur = 0.0f;
-              const int8_t *w_r = nn->weight_quantized[i] + (0 * hidden + j) * row_len;
-              const int8_t *w_z = nn->weight_quantized[i] + (1 * hidden + j) * row_len;
-              const int8_t *w_n = nn->weight_quantized[i] + (2 * hidden + j) * row_len;
-              for (k = 0; k < row_len_in; k++) {
-                float x = nn->neuron[i - 1][k];
-                pre_r += x * (float)w_r[k];
-                pre_z += x * (float)w_z[k];
-                pre_n += x * (float)w_n[k];
-              }
-              for (k = 0; k < hidden; k++) {
-                float hp = h_prev[k];
-                pre_r += hp * (float)w_r[row_len_in + k];
-                pre_z += hp * (float)w_z[row_len_in + k];
-                n_recur += hp * (float)w_n[row_len_in + k];
-              }
-              pre_r = pre_r * nn->weight_scale[i][0 * hidden + j] + nn->bias[i][0 * hidden + j];
-              pre_z = pre_z * nn->weight_scale[i][1 * hidden + j] + nn->bias[i][1 * hidden + j];
-              n_recur = n_recur * nn->weight_scale[i][2 * hidden + j];
+              const float pre_r = gate_r[j], pre_z = gate_z[j], n_recur = n_recur_raw[j];
               gate_r[j] = activation_function_sigmoid(pre_r, false);
               gate_z[j] = activation_function_sigmoid(pre_z, false);
-              n_recur_raw[j] = n_recur;
-              pre_n = pre_n * nn->weight_scale[i][2 * hidden + j] + gate_r[j] * n_recur + nn->bias[i][2 * hidden + j];
+              const float pre_n = gate_n[j] + gate_r[j] * n_recur;
               gate_n[j] = activation_function_tanh(pre_n, false);
               float h_new = (1.0f - gate_z[j]) * h_prev[j] + gate_z[j] * gate_n[j];
               nn->neuron[i][j] = h_new;

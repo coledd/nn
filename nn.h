@@ -237,14 +237,15 @@ typedef struct {
   int8_t **weight_quantized;  // Quantized weight for each neuron/kernel in each layer
   float **weight_adj;         // Adjustment of each weight for each neuron/kernel in each layer
   float **bias;           // Bias for each neuron, float in a quantized model too
-  // A quantized model's FC, OUTPUT, and CNN layers multiply 8-bit inputs by
-  // their 8-bit weights (see nn_quantize()). weight_sum[layer][i] is the
-  // sum of the int8 weights under scale i, which the inputs' zero point
-  // needs: NULL for any other layer, and in a float model. input_quantized
-  // holds one such layer's inputs as they're quantized (and for a CNN
-  // layer, one output pixel's receptive field after them), sized for the
-  // widest. Both are
-  // computed from the weights when a model is quantized or loaded, and
+  // A quantized model's layers multiply 8-bit inputs by their 8-bit
+  // weights (see nn_quantize()). weight_sum[layer][i] is the sum of the
+  // int8 weights under scale i, which the inputs' zero point needs -- in a
+  // recurrent layer, two per row, for its input weights and its recurrent
+  // ones: NULL for a layer without weights, and in a float model.
+  // input_quantized holds one layer's inputs as they're quantized (and
+  // after them, for a CNN layer, one output pixel's receptive field, and
+  // for a recurrent layer, its previous state), sized for the widest. Both
+  // are computed from the weights when a model is quantized or loaded, and
   // always owned, even by a model aliasing its weights in flash.
   int32_t **weight_sum;
   uint8_t *input_quantized;
@@ -551,15 +552,15 @@ void nn_pool_forward(nn_t *nn, int layer);
 // the memory, with a scale for each neuron's weights (each gate's, in a
 // recurrent layer), or a CNN output channel's kernels: the largest weight
 // under a scale becomes 127 (or -127), and the rest round to the nearest
-// step. Biases stay float; a NaN weight becomes 0. FC, OUTPUT, and CNN
-// layers then run on 8-bit inputs too: each call, nn_predict() quantizes
-// each such layer's inputs with one scale and zero point, so that the
-// smallest and largest (and 0) are exact and 255 steps lie between them,
-// then sums inputs times weights exactly in integers -- on a Cortex-M with
-// the DSP extension, two at a time -- and scales the sum back to float, for
-// the bias and the activation. A NaN or infinite input makes the layer's
-// outputs NaN. Recurrent layers convert each weight back to float as they
-// use it.
+// step. Biases stay float; a NaN weight becomes 0. Every layer then runs
+// on 8-bit inputs too: each call, nn_predict() quantizes each layer's
+// inputs with one scale and zero point, so that the smallest and largest
+// (and 0) are exact and 255 steps lie between them, then sums inputs times
+// weights exactly in integers -- on a Cortex-M with the DSP extension, two
+// at a time -- and scales the sum back to float, for the bias and the
+// activation. A recurrent layer quantizes its previous state apart from
+// its inputs, with a scale and zero point of its own. A NaN or infinite
+// input makes the layer's outputs NaN.
 nn_error_t nn_quantize(nn_t *nn);
 nn_error_t nn_dequantize(nn_t *nn);
 // Zeros every RNN/LSTM/GRU layer's persistent state -- nn->neuron[layer]
