@@ -1682,7 +1682,9 @@ static void check_activations(void)
         at = j;
       }
     }
-    CHECK(worst <= 1e-5f, "activation %d: at %g, %g away from its formula", act, (double)values[at], (double)worst);
+    // 2e-6: float rounding, sigmoid_fast's table (6 decimals), and GELU's
+    // normal CDF, an approximation good to about 1e-6 (see nn_normal_cdf()).
+    CHECK(worst <= 2e-6f, "activation %d: at %g, %g away from its formula", act, (double)values[at], (double)worst);
     nn_free(nn);
   }
   // The monotonic ones never decrease, from -13 to 13 in steps of 0.01.
