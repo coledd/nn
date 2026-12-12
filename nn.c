@@ -1015,16 +1015,50 @@ static void nn_pool_backward(nn_t *nn, int layer, float *grad_in)
   }
 }
 
+// How the float convolution loops (forward, and both gradients) run.
+// With NN_CONV_ROWS 1, each kernel tap runs over a row of outputs, which
+// a CPU with float vector instructions does several at a time: about
+// twice as fast on an x86 desktop. Without them -- a Cortex-M, say -- that
+// only adds a load and store per multiply-add, so NN_CONV_ROWS 0 keeps
+// each output's sum in a register, one output at a time. Both give the
+// same results up to rounding. Define it to choose.
+#ifndef NN_CONV_ROWS
+#if defined(__SSE2__) || defined(__ARM_NEON)
+#define NN_CONV_ROWS 1
+#else
+#define NN_CONV_ROWS 0
+#endif
+#endif
+
+#if NN_CONV_ROWS
+// For kernel tap `k` along one axis: the outputs o, from *lo up to but not
+// including *hi, whose input o * stride - padding + k lands inside
+// [0, in_len) rather than on padding. The float convolution loops below
+// run each tap over a row of outputs, so its padding is clipped once per
+// tap instead of once per output, and the innermost loop is long and
+// contiguous (with stride 1) for the compiler to vectorize.
+static void nn_conv_tap_range(int k, int stride, int padding, int in_len, int out_len, int *lo, int *hi)
+{
+  const int first = padding - k; // o * stride must be at least this
+  const int last = in_len - 1 + padding - k; // and at most this
+  *lo = first <= 0 ? 0 : (first + stride - 1) / stride;
+  *hi = last < 0 ? 0 : last / stride + 1;
+  if (*hi > out_len)
+    *hi = out_len;
+  if (*lo > *hi)
+    *lo = *hi;
+}
+#endif
+
 // Routes a CNN layer's loss (dE/d(preact), already computed in nn->loss[layer])
 // back into grad_in, which must be zeroed by the caller and sized to the CNN
 // layer's input width (i.e. the previous layer's width) -- same contract as
 // nn_pool_backward() above. This is the transpose of nn_conv2d()'s forward
 // pass: each output position's loss is scattered back across the input
 // positions its kernel window read from, weighted by that same kernel.
-// Padding is handled the same way nn_conv2d() handles it -- ky/kx are
-// clipped to the sub-range of the kernel that overlaps a real (unpadded)
-// input position, so out-of-bounds (padding) positions are simply never
-// written to grad_in instead of needing an actual padded buffer.
+// Padding is handled the same way nn_conv2d() handles it: only taps whose
+// input is real, not padding, are summed, so padding positions are simply
+// never written to grad_in instead of needing an actual padded buffer.
 static void nn_conv_backward(nn_t *nn, int layer, float *grad_in)
 {
   cnn_t *cnn = nn->config[layer];
@@ -1037,6 +1071,39 @@ static void nn_conv_backward(nn_t *nn, int layer, float *grad_in)
   const int in_plane = cnn->in_w * cnn->in_h;
   const int row_len = ksize * ksize;
 
+#if NN_CONV_ROWS
+  const int stride = cnn->stride;
+  for (int oc = 0; oc < out_c; ++oc) {
+    const float *loss = nn->loss[layer] + oc * plane_out;
+    for (int ic = 0; ic < in_c; ++ic) {
+      const float *kptr = nn->weight[layer] + (oc * in_c + ic) * row_len;
+      float *dst_base = grad_in + ic * in_plane;
+      for (int ky = 0; ky < ksize; ++ky) {
+        int oy_lo, oy_hi;
+        nn_conv_tap_range(ky, stride, cnn->padding, cnn->in_h, y_out, &oy_lo, &oy_hi);
+        for (int kx = 0; kx < ksize; ++kx) {
+          int ox_lo, ox_hi;
+          nn_conv_tap_range(kx, stride, cnn->padding, cnn->in_w, x_out, &ox_lo, &ox_hi);
+          const float w = kptr[ky * ksize + kx];
+          const int n = ox_hi - ox_lo, in_x = ox_lo * stride - cnn->padding + kx;
+          for (int oy = oy_lo; oy < oy_hi; ++oy) {
+            // Where this tap's input is for output row oy, from column
+            // ox_lo on.
+            float *restrict drow = dst_base + (oy * stride - cnn->padding + ky) * cnn->in_w + in_x;
+            const float *restrict lrow = loss + oy * x_out + ox_lo;
+            if (stride == 1) {
+              for (int o = 0; o < n; ++o)
+                drow[o] += w * lrow[o];
+            } else {
+              for (int o = 0; o < n; ++o)
+                drow[o * stride] += w * lrow[o];
+            }
+          }
+        }
+      }
+    }
+  }
+#else
   for (int oc = 0; oc < out_c; ++oc) {
     const float *loss = nn->loss[layer] + oc * plane_out;
     for (int oy = 0; oy < y_out; ++oy) {
@@ -1061,6 +1128,7 @@ static void nn_conv_backward(nn_t *nn, int layer, float *grad_in)
       }
     }
   }
+#endif
 }
 
 // True if `nn` contains a stateful recurrent layer (RNN/GRU/LSTM) anywhere
@@ -2899,6 +2967,42 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
       int y_out  = cnn->out_h;
       int plane_out = x_out * y_out;
       int in_plane  = cnn->in_w * cnn->in_h;
+#if NN_CONV_ROWS
+      const int stride = cnn->stride;
+      for (int oc = 0; oc < out_c; ++oc) {
+        const float *loss = nn->loss[i] + oc * plane_out;
+        for (int ic = 0; ic < in_c; ++ic) {
+          float *adj = nn->weight_adj[i] + (oc * in_c + ic) * ksize * ksize;
+          const float *base = nn->neuron[i - 1] + ic * in_plane;
+          // Each weight's gradient: its tap's input times the loss, summed
+          // over the outputs whose input is real, not padding (a padding
+          // tap multiplied an implicit zero in the forward pass, so adds
+          // nothing; see nn_conv_tap_range()).
+          for (int ky = 0; ky < ksize; ++ky) {
+            int oy_lo, oy_hi;
+            nn_conv_tap_range(ky, stride, cnn->padding, cnn->in_h, y_out, &oy_lo, &oy_hi);
+            for (int kx = 0; kx < ksize; ++kx) {
+              int ox_lo, ox_hi;
+              nn_conv_tap_range(kx, stride, cnn->padding, cnn->in_w, x_out, &ox_lo, &ox_hi);
+              const int n = ox_hi - ox_lo, in_x = ox_lo * stride - cnn->padding + kx;
+              float sum = 0.0f;
+              for (int oy = oy_lo; oy < oy_hi; ++oy) {
+                const float *src = base + (oy * stride - cnn->padding + ky) * cnn->in_w + in_x;
+                const float *lrow = loss + oy * x_out + ox_lo;
+                if (stride == 1) {
+                  for (int o = 0; o < n; ++o)
+                    sum += lrow[o] * src[o];
+                } else {
+                  for (int o = 0; o < n; ++o)
+                    sum += lrow[o] * src[o * stride];
+                }
+              }
+              adj[ky * ksize + kx] = sum;
+            }
+          }
+        }
+      }
+#else
       for (int oc = 0; oc < out_c; ++oc) {
         for (int ic = 0; ic < in_c; ++ic) {
           float *adj = nn->weight_adj[i] + (oc * in_c + ic) * ksize * ksize;
@@ -2928,6 +3032,7 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
           }
         }
       }
+#endif
     } else if (nn->layer_type[i] == LAYER_TYPE_POOL || nn->layer_type[i] == LAYER_TYPE_DROPOUT) {
       // Pooling and dropout both have no weights
     } else if (nn->layer_type[i] == LAYER_TYPE_RNN) {
@@ -5235,6 +5340,51 @@ void nn_conv2d(nn_t *nn, int layer)
             }
         }
     } else {
+#if NN_CONV_ROWS
+        // Each kernel tap in turn adds its weight times the input it reads
+        // to a whole row of outputs at once, over only the outputs whose
+        // input is real, not padding (see nn_conv_tap_range()): the inner
+        // loop is then long and, with stride 1, contiguous, so it
+        // vectorizes, where one output's taps, a kernel row at a time,
+        // are too few (see NN_CONV_ROWS). The sums build up in preact.
+        const int k = cnn->kernel_size, stride = cnn->stride;
+        for (int oc = 0; oc < out_c; ++oc) {
+            float *dst = nn->neuron[layer] + oc * plane_out;
+            float *pre = nn->preact[layer] + oc * plane_out;
+            const float bias = nn->bias[layer][oc];
+            for (int o = 0; o < plane_out; ++o)
+                pre[o] = bias;
+            for (int ic = 0; ic < in_c; ++ic) {
+                const float *base = nn->neuron[layer - 1] + ic * cnn->in_h * cnn->in_w;
+                const float *kptr = nn->weight[layer] + (oc * in_c + ic) * row_len;
+                for (int ky = 0; ky < k; ++ky) {
+                    int oy_lo, oy_hi;
+                    nn_conv_tap_range(ky, stride, cnn->padding, cnn->in_h, y_out, &oy_lo, &oy_hi);
+                    for (int kx = 0; kx < k; ++kx) {
+                        int ox_lo, ox_hi;
+                        nn_conv_tap_range(kx, stride, cnn->padding, cnn->in_w, x_out, &ox_lo, &ox_hi);
+                        const float w = kptr[ky * k + kx];
+                        const int n = ox_hi - ox_lo, in_x = ox_lo * stride - cnn->padding + kx;
+                        for (int oy = oy_lo; oy < oy_hi; ++oy) {
+                            // Where this tap's input is for output row oy,
+                            // from column ox_lo on.
+                            const float *restrict src = base + (oy * stride - cnn->padding + ky) * cnn->in_w + in_x;
+                            float *restrict out = pre + oy * x_out + ox_lo;
+                            if (stride == 1) {
+                                for (int o = 0; o < n; ++o)
+                                    out[o] += w * src[o];
+                            } else {
+                                for (int o = 0; o < n; ++o)
+                                    out[o] += w * src[o * stride];
+                            }
+                        }
+                    }
+                }
+            }
+            for (int o = 0; o < plane_out; ++o)
+                dst[o] = activation_function[nn->activation[layer]](pre[o], false);
+        }
+#else
         for (int oc = 0; oc < out_c; ++oc) {
             const float bias = nn->bias[layer][oc];
             float *dst = nn->neuron[layer] + oc * plane_out;
@@ -5265,6 +5415,7 @@ void nn_conv2d(nn_t *nn, int layer)
                 }
             }
         }
+#endif
     }
 }
 

@@ -5,6 +5,8 @@ enum_files/
 test_alloc
 test_grad
 test_grad_clang
+test_models_pixels
+test_grad_pixels
 test_data
 test_mnist
 prepare_mnist

@@ -9,7 +9,15 @@ include ../../common.mk
 TEST_CFLAGS = -Wall -Wextra -O2 -g -march=native -flto -I../..
 TEST_LDFLAGS = -lm -lmvec
 
-PROGRAMS = test_models test_models_short test_alloc test_grad test_data test_mnist prepare_mnist
+PROGRAMS = test_models test_models_short test_models_pixels test_alloc test_grad test_grad_pixels test_data \
+           test_mnist prepare_mnist
+
+# test_models and test_grad again, against an nn.c built with
+# NN_CONV_ROWS=0: the float convolution loops a microcontroller without
+# float vector instructions gets, one output at a time, where this
+# desktop gets loops that run along rows of outputs (see NN_CONV_ROWS in
+# nn.c). Built without -flto, so its objects never meet nn.o's.
+PIXEL_FLAGS = -DNN_CONV_ROWS=0
 
 # test_models again, with nn.c and the test built with -fshort-enums, the
 # default for arm-none-eabi-gcc: every enum is one byte, so cnn_t and pool_t
@@ -85,6 +93,7 @@ test: $(PROGRAMS)
 	if [ -x test_models_clang ]; then ./test_models_clang 2> test_models_clang.log || status=1; \
 	else echo "test_models_clang: skipped (clang not installed)"; fi; \
 	./test_models_short 2> test_models_short.log || status=1; \
+	./test_models_pixels 2> test_models_pixels.log || status=1; \
 	rm -rf enum_files; mkdir -p enum_files/default enum_files/short; \
 	if ./test_models --write enum_files/default 2>> test_models.log && \
 	   ./test_models_short --write enum_files/short 2>> test_models_short.log; then \
@@ -99,6 +108,7 @@ test: $(PROGRAMS)
 	./test_grad 2> test_grad.log || status=1; \
 	if [ -x test_grad_clang ]; then ./test_grad_clang 2> test_grad_clang.log || status=1; \
 	else echo "test_grad_clang: skipped (clang not installed)"; fi; \
+	./test_grad_pixels 2> test_grad_pixels.log || status=1; \
 	./test_data 2> test_data.log || status=1; \
 	./test_mnist ./prepare_mnist 2> test_mnist.log || status=1; \
 	if [ $$status -eq 0 ]; then echo "All tests passed."; else echo "Some tests FAILED."; fi; \
@@ -153,6 +163,15 @@ nn_short.o: ../../nn.c ../../nn.h
 test_models_short: test_models.c test.h nn_short.o
 	$(CC) $(filter-out -flto,$(TEST_CFLAGS)) $(SHORT_ENUM_FLAGS) test_models.c nn_short.o $(TEST_LDFLAGS) -o $@
 
+nn_pixels.o: ../../nn.c ../../nn.h
+	$(CC) $(filter-out -flto,$(CFLAGS)) $(PIXEL_FLAGS) -c $< -o $@
+
+test_models_pixels: test_models.c test.h nn_pixels.o
+	$(CC) $(filter-out -flto,$(TEST_CFLAGS)) test_models.c nn_pixels.o $(TEST_LDFLAGS) -o $@
+
+test_grad_pixels: test_grad.c test.h nn_pixels.o
+	$(CC) $(filter-out -flto,$(TEST_CFLAGS)) test_grad.c nn_pixels.o $(TEST_LDFLAGS) -o $@
+
 clean:
-	$(RM) $(PROGRAMS) test_models_clang test_grad_clang nn.o nn_clang.o nn_nolto.o nn_short.o data_prep.o *.log
+	$(RM) $(PROGRAMS) test_models_clang test_grad_clang nn.o nn_clang.o nn_nolto.o nn_short.o nn_pixels.o data_prep.o *.log
 	$(RM) -r enum_files
