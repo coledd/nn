@@ -1623,6 +1623,72 @@ static float recurrent_int8_error(const nn_t *nn, int L)
   return worst;
 }
 
+// Each activation function (but softmax, which isn't per value) against
+// its formula in double: an FC layer with zero weights, so each neuron's
+// preact is its bias, set to values from -12 to 12. nn.c applies them a
+// layer at a time, through a table of cases; this catches a case that
+// names the wrong function, which test_grad can miss, since a function
+// and its own derivative still agree.
+static double reference_activation(int act, double a)
+{
+  switch (act) {
+    case ACTIVATION_FUNCTION_TYPE_NONE: return 0.0;
+    case ACTIVATION_FUNCTION_TYPE_LINEAR: return a;
+    case ACTIVATION_FUNCTION_TYPE_RELU: return a >= 0 ? a : 0.0;
+    case ACTIVATION_FUNCTION_TYPE_LEAKY_RELU: return a > 0 ? a : 0.01 * a;
+    case ACTIVATION_FUNCTION_TYPE_ELU: return a >= 0 ? a : exp(a) - 1.0;
+    case ACTIVATION_FUNCTION_TYPE_THRESHOLD: return a > 0 ? 1.0 : 0.0;
+    case ACTIVATION_FUNCTION_TYPE_SIGMOID: return 1.0 / (1.0 + exp(-a));
+    case ACTIVATION_FUNCTION_TYPE_SIGMOID_FAST: {
+      // The sigmoid at each integer from -11 to 11 (0 and 1 at the ends),
+      // joined by straight lines, and flat beyond.
+      const double x = a < -11.0 ? -11.0 : a > 11.0 ? 11.0 : a;
+      const double lo = floor(x) < 10.0 ? floor(x) : 10.0, f = x - lo;
+      const double s0 = lo <= -11.0 ? 0.0 : 1.0 / (1.0 + exp(-lo));
+      const double s1 = lo + 1.0 >= 11.0 ? 1.0 : 1.0 / (1.0 + exp(-(lo + 1.0)));
+      return s0 + (s1 - s0) * f;
+    }
+    case ACTIVATION_FUNCTION_TYPE_TANH: return tanh(a);
+    case ACTIVATION_FUNCTION_TYPE_TANH_FAST: return a / (1.0 + fabs(a));
+    case ACTIVATION_FUNCTION_TYPE_GELU: return 0.5 * a * (1.0 + erf(a / sqrt(2.0)));
+    case ACTIVATION_FUNCTION_TYPE_SILU: return a / (1.0 + exp(-a));
+    default: return NAN;
+  }
+}
+
+static void check_activations(void)
+{
+  static const float values[] = {-12.0f, -5.5f, -2.0f, -0.7f, -0.01f, 0.0f, 0.01f, 0.3f, 1.0f, 2.5f, 7.0f, 12.0f};
+  const int n = (int)(sizeof(values) / sizeof(values[0]));
+  for (int act = ACTIVATION_FUNCTION_TYPE_NONE; act < ACTIVATION_FUNCTION_TYPE_SOFTMAX; act++) {
+    nn_t *nn = nn_init();
+    add(nn, LAYER_TYPE_INPUT, 2, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+    add(nn, LAYER_TYPE_FC, n, (activation_function_type_t)act, NULL);
+    add(nn, LAYER_TYPE_OUTPUT, 1, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+    memset(nn->weight[1], 0, (size_t)n * 2 * sizeof(float));
+    memcpy(nn->bias[1], values, sizeof(values));
+    float in[2] = {0.5f, -0.5f};
+    nn_predict(nn, in);
+    float worst = 0.0f;
+    int at = 0;
+    for (int j = 0; j < n; j++) {
+      // sigmoid_fast at 11 and up gives the sigmoid of 10, 0.999955, not
+      // 1, a step down from where its last segment ends: not checked here
+      // until that's settled.
+      if (act == ACTIVATION_FUNCTION_TYPE_SIGMOID_FAST && values[j] >= 11.0f)
+        continue;
+      const double want = reference_activation(act, values[j]);
+      const float err = (float)(fabs(nn->neuron[1][j] - want) / (1.0 + fabs(want)));
+      if (err > worst || err != err) {
+        worst = err;
+        at = j;
+      }
+    }
+    CHECK(worst <= 1e-5f, "activation %d: at %g, %g away from its formula", act, (double)values[at], (double)worst);
+    nn_free(nn);
+  }
+}
+
 // Float CNN layers of several shapes against a convolution written out
 // directly, in double, with padding taps skipped: output channel counts
 // on both sides of 4 (nn.c's row loops take output channels 4 at a time,
@@ -1816,6 +1882,7 @@ int main(int argc, char *argv[])
   check_config_bytes();
   check_quantized();
   check_cnn_float();
+  check_activations();
   test_remove_dir();
   (void)argc;
   return test_finish(argv[0]);

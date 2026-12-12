@@ -277,6 +277,59 @@ static activation_function_t activation_function[] = {
     activation_function_silu,
     activation_function_softmax_unreachable};
 
+// One activation function over n values, named in the loop so the
+// compiler can inline it, and vectorize it where it can (GELU's erff()
+// and the expf() of tanh and SiLU, through glibc's vector math library),
+// rather than call through activation_function[] once per value.
+#define NN_ACTIVATION_CASES(LOOP)                                         \
+  case ACTIVATION_FUNCTION_TYPE_NONE: LOOP(activation_function_none)      \
+  case ACTIVATION_FUNCTION_TYPE_LINEAR: LOOP(activation_function_linear)  \
+  case ACTIVATION_FUNCTION_TYPE_RELU: LOOP(activation_function_relu)      \
+  case ACTIVATION_FUNCTION_TYPE_LEAKY_RELU: LOOP(activation_function_leaky_relu) \
+  case ACTIVATION_FUNCTION_TYPE_ELU: LOOP(activation_function_elu)        \
+  case ACTIVATION_FUNCTION_TYPE_THRESHOLD: LOOP(activation_function_threshold) \
+  case ACTIVATION_FUNCTION_TYPE_SIGMOID: LOOP(activation_function_sigmoid) \
+  case ACTIVATION_FUNCTION_TYPE_SIGMOID_FAST: LOOP(activation_function_sigmoid_fast) \
+  case ACTIVATION_FUNCTION_TYPE_TANH: LOOP(activation_function_tanh)      \
+  case ACTIVATION_FUNCTION_TYPE_TANH_FAST: LOOP(activation_function_tanh_fast) \
+  case ACTIVATION_FUNCTION_TYPE_GELU: LOOP(activation_function_gelu)      \
+  case ACTIVATION_FUNCTION_TYPE_SILU: LOOP(activation_function_silu)
+
+// out[j] = the activation of pre[j], for j below n. (Never softmax, which
+// isn't per value; see activation_function_softmax_unreachable().)
+static void nn_activate(int activation, const float *restrict pre, float *restrict out, int n)
+{
+#define NN_ACTIVATE_LOOP(f)                                               \
+  for (int j = 0; j < n; j++)                                             \
+    out[j] = f(pre[j], false);                                            \
+  break;
+  switch (activation) {
+    NN_ACTIVATION_CASES(NN_ACTIVATE_LOOP)
+  default:
+    for (int j = 0; j < n; j++)
+      out[j] = activation_function[activation](pre[j], false);
+    break;
+  }
+#undef NN_ACTIVATE_LOOP
+}
+
+// grad[j] *= the activation's derivative at pre[j], for j below n.
+static void nn_activate_derivative(int activation, const float *restrict pre, float *restrict grad, int n)
+{
+#define NN_DERIVATIVE_LOOP(f)                                             \
+  for (int j = 0; j < n; j++)                                             \
+    grad[j] *= f(pre[j], true);                                           \
+  break;
+  switch (activation) {
+    NN_ACTIVATION_CASES(NN_DERIVATIVE_LOOP)
+  default:
+    for (int j = 0; j < n; j++)
+      grad[j] *= activation_function[activation](pre[j], true);
+    break;
+  }
+#undef NN_DERIVATIVE_LOOP
+}
+
 // Checks a layer's type and activation before anything uses them: an
 // activation indexes activation_function[] above, so an out-of-range one
 // (e.g. from a corrupt or crafted model file) would make forward
@@ -1855,8 +1908,7 @@ static void forward_propagation(nn_t *nn, bool training)
             for (j = 0; j < width_i; j++)
               nn->neuron[i][j] /= sumexp;
           } else {
-            for (j = 0; j < width_i; j++)
-              nn->neuron[i][j] = activation_function[nn->activation[i]](nn->preact[i][j], false);
+            nn_activate(nn->activation[i], nn->preact[i], nn->neuron[i], width_i);
           }
         }
         break;
@@ -1916,8 +1968,7 @@ static void forward_propagation(nn_t *nn, bool training)
           // (unlike the FC/OUTPUT case above) there is no whole-layer
           // normalization branch to consider here -- every RNN activation is
           // a plain per-neuron function of its own preact.
-          for (j = 0; j < hidden; j++)
-            nn->neuron[i][j] = activation_function[nn->activation[i]](nn->preact[i][j], false);
+          nn_activate(nn->activation[i], nn->preact[i], nn->neuron[i], hidden);
         }
         break;
       case LAYER_TYPE_LSTM:
@@ -2790,8 +2841,9 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
     }
   } else {
     for (j = 0; j < (int)nn->width[i]; j++) {
-      nn->loss[i][j] = error_derivative(targets[j], nn->neuron[i][j]) * activation_function[nn->activation[i]](nn->preact[i][j], true);
+      nn->loss[i][j] = error_derivative(targets[j], nn->neuron[i][j]);
     }
+    nn_activate_derivative(nn->activation[i], nn->preact[i], nn->loss[i], (int)nn->width[i]);
   }
   // Backpropagate loss into earlier layers
   for (i = nn->depth - 2; i > 0; i--) {
@@ -2918,9 +2970,7 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
       // derivative in place, same as the generic case does.
       memset(nn->loss[i], 0, nn->width[i] * sizeof(float));
       nn_pool_backward(nn, i + 1, nn->loss[i]);
-      for (j = 0; j < (int)nn->width[i]; j++) {
-        nn->loss[i][j] *= activation_function[nn->activation[i]](nn->preact[i][j], true);
-      }
+      nn_activate_derivative(nn->activation[i], nn->preact[i], nn->loss[i], (int)nn->width[i]);
     } else if (nn->layer_type[i + 1] == LAYER_TYPE_CNN) {
       // Same idea as the POOL case above, but routed through the CNN
       // layer's kernels (nn_conv_backward()) instead of a pooling rule --
@@ -2928,9 +2978,7 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
       // weight matrix, which a CNN layer's weight buffer is not.
       memset(nn->loss[i], 0, nn->width[i] * sizeof(float));
       nn_conv_backward(nn, i + 1, nn->loss[i]);
-      for (j = 0; j < (int)nn->width[i]; j++) {
-        nn->loss[i][j] *= activation_function[nn->activation[i]](nn->preact[i][j], true);
-      }
+      nn_activate_derivative(nn->activation[i], nn->preact[i], nn->loss[i], (int)nn->width[i]);
     } else if (nn->layer_type[i + 1] == LAYER_TYPE_DROPOUT) {
       // Same idea again: a DROPOUT layer has no weight matrix (it's a
       // same-width pass-through), so the generic weighted-sum formula below
@@ -2938,9 +2986,7 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
       // which re-applies the same per-neuron scale the forward pass used.
       memset(nn->loss[i], 0, nn->width[i] * sizeof(float));
       nn_dropout_backward(nn, i + 1, nn->loss[i]);
-      for (j = 0; j < (int)nn->width[i]; j++) {
-        nn->loss[i][j] *= activation_function[nn->activation[i]](nn->preact[i][j], true);
-      }
+      nn_activate_derivative(nn->activation[i], nn->preact[i], nn->loss[i], (int)nn->width[i]);
     } else if (nn->layer_type[i + 1] == LAYER_TYPE_RNN) {
       // An RNN layer's flat weight buffer has a row per its own neuron, but
       // (unlike the plain FC/OUTPUT case below) each row is row_len =
@@ -2958,8 +3004,9 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
         for (k = 0; k < (int)nn->width[i + 1]; k++) {
           sum += nn->loss[i + 1][k] * nn->weight[i + 1][k * row_len + j];
         }
-        nn->loss[i][j] = sum * activation_function[nn->activation[i]](nn->preact[i][j], true);
+        nn->loss[i][j] = sum;
       }
+      nn_activate_derivative(nn->activation[i], nn->preact[i], nn->loss[i], (int)nn->width[i]);
     } else if (nn->layer_type[i + 1] == LAYER_TYPE_LSTM) {
       // Same idea as the RNN-next-layer case above, but layer i+1's flat
       // weight buffer has 4*width[i+1] rows (one per gate per hidden unit
@@ -2975,8 +3022,9 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
         for (k = 0; k < 4 * hidden_next; k++) {
           sum += nn->lstm_gate_grad[i + 1][k] * nn->weight[i + 1][k * row_len + j];
         }
-        nn->loss[i][j] = sum * activation_function[nn->activation[i]](nn->preact[i][j], true);
+        nn->loss[i][j] = sum;
       }
+      nn_activate_derivative(nn->activation[i], nn->preact[i], nn->loss[i], (int)nn->width[i]);
     } else if (nn->layer_type[i + 1] == LAYER_TYPE_GRU) {
       // Same idea as the LSTM-next-layer case above, but layer i+1's flat
       // weight buffer has 3*width[i+1] rows (one per gate per hidden unit
@@ -2992,8 +3040,9 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
         for (k = 0; k < 3 * hidden_next; k++) {
           sum += nn->gru_gate_grad[i + 1][k] * nn->weight[i + 1][k * row_len + j];
         }
-        nn->loss[i][j] = sum * activation_function[nn->activation[i]](nn->preact[i][j], true);
+        nn->loss[i][j] = sum;
       }
+      nn_activate_derivative(nn->activation[i], nn->preact[i], nn->loss[i], (int)nn->width[i]);
     } else {
       // Layer i+1's flat weight buffer has a row per its own neuron, each
       // row_len = width[i] wide (its previous layer's width, i.e. ours).
@@ -3010,8 +3059,9 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
         // The chain rule dictates that we should multiply the summed loss by the
         // derivative of the activation at the current neuron, not only during
         // weight updates, but immediately when calculating loss[i][j].
-        nn->loss[i][j] = sum * activation_function[nn->activation[i]](nn->preact[i][j], true);
+        nn->loss[i][j] = sum;
       }
+      nn_activate_derivative(nn->activation[i], nn->preact[i], nn->loss[i], (int)nn->width[i]);
     }
   }
   // Backpropagation through time, under nn_set_bptt_depth(): each
@@ -5448,10 +5498,10 @@ void nn_conv2d(nn_t *nn, int layer)
                                         zero_point * nn->weight_sum[layer][oc];
                     const float sum = (float)acc * (in_scale * nn->weight_scale[layer][oc]) + nn->bias[layer][oc];
                     nn->preact[layer][oc * plane_out + oidx] = sum;
-                    nn->neuron[layer][oc * plane_out + oidx] = activation_function[nn->activation[layer]](sum, false);
                 }
             }
         }
+        nn_activate(nn->activation[layer], nn->preact[layer], nn->neuron[layer], out_c * plane_out);
     } else {
 #if NN_CONV_ROWS
         // Each kernel tap in turn adds its weight times the input it reads
@@ -5497,15 +5547,12 @@ void nn_conv2d(nn_t *nn, int layer)
                     }
                 }
             }
-            float *dst = nn->neuron[layer] + oc * plane_out;
-            for (int o = 0; o < nb * plane_out; ++o)
-                dst[o] = activation_function[nn->activation[layer]](pre[o], false);
+            nn_activate(nn->activation[layer], pre, nn->neuron[layer] + oc * plane_out, nb * plane_out);
             oc += nb;
         }
 #else
         for (int oc = 0; oc < out_c; ++oc) {
             const float bias = nn->bias[layer][oc];
-            float *dst = nn->neuron[layer] + oc * plane_out;
             float *pre = nn->preact[layer] + oc * plane_out;
             for (int oy = 0; oy < y_out; ++oy) {
                 const int in_y0 = oy * cnn->stride - cnn->padding;
@@ -5529,10 +5576,10 @@ void nn_conv2d(nn_t *nn, int layer)
                     const int oidx = oy * x_out + ox;
                     sum += bias;
                     pre[oidx] = sum;
-                    dst[oidx] = activation_function[nn->activation[layer]](sum, false);
                 }
             }
         }
+        nn_activate(nn->activation[layer], nn->preact[layer], nn->neuron[layer], out_c * plane_out);
 #endif
     }
 }
