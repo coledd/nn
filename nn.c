@@ -78,14 +78,16 @@ static float activation_function_leaky_relu(float a, bool derivative)
   return (derivative ? 0.01f : a * 0.01f);
 }
 
+static float nn_exp(float x);
+
 // Exponential Linear Unit (ELU) activation function
 static float activation_function_elu(float a, bool derivative)
 {
   if (a >= 0)
     return (derivative ? 1 : a);
-  // For a < 0, elu(a) = expf(a) - 1, so elu'(a) = expf(a) (not elu(a) itself,
-  // i.e. not expf(a) - 1).
-  return (derivative ? expf(a) : expf(a) - 1);
+  // For a < 0, elu(a) = exp(a) - 1, so elu'(a) = exp(a) (not elu(a) itself,
+  // i.e. not exp(a) - 1).
+  return (derivative ? nn_exp(a) : nn_exp(a) - 1);
 }
 
 // Threshold activation function
@@ -103,7 +105,7 @@ static float activation_function_sigmoid(float a, bool derivative)
     float f = activation_function_sigmoid(a, false);
     return (f * (1.0f - f));
   }
-  return 1.0f / (1.0f + expf(-a));
+  return 1.0f / (1.0f + nn_exp(-a));
 }
 
 // Whether f is NaN. Tests the bits rather than using isnan() or f != f,
@@ -118,6 +120,53 @@ static bool nn_isnan(float f)
   uint32_t u;
   memcpy(&u, &f, sizeof(u));
   return (u & 0x7fffffffu) > 0x7f800000u;
+}
+
+// How nn_exp() computes exp(x). With NN_FAST_EXP 1, it's the polynomial
+// below, 47 cycles on a Cortex-M33 at any input, where newlib's expf()
+// takes 140-165: LSTM, GRU, and RNN steps are 14-22% faster on the board.
+// A desktop's C library has a table-driven expf() that's faster still
+// one value at a time, as the recurrent gates call it, so on CPUs with
+// float vector instructions NN_FAST_EXP is 0 and nn_exp() is expf()
+// (vectorized activation loops run the same either way). Both give the
+// same results to within about 2e-7. Define it to choose.
+#ifndef NN_FAST_EXP
+#if defined(__SSE2__) || defined(__ARM_NEON)
+#define NN_FAST_EXP 0
+#else
+#define NN_FAST_EXP 1
+#endif
+#endif
+
+// exp(x). With NN_FAST_EXP, to within about 2.5e-7 relative: x = n ln2 + r
+// with n an integer and |r| <= ln2 / 2, then e^r from its Taylor series to
+// r^6 (the next term is under 1.2e-7), times 2^n, set straight into a
+// float's exponent bits. ln2 is split in two (Cody and Waite) so n ln2 is
+// exact for any n here. x is clamped to [-88, 89], so n stays within
+// [-127, 128], whose exponent bits are those of 0 and of infinity: exp(x)
+// is exactly 0 below about -87.7 (where it would be a denormal) and
+// infinity above about 88.4 (where expf() overflows from 88.7). NaN stays
+// NaN, as with expf().
+static float nn_exp(float x)
+{
+#if !NN_FAST_EXP
+  return expf(x);
+#else
+  const float c = fminf(fmaxf(x, -88.0f), 89.0f);
+  const float n = rintf(c * 1.44269504088896341f);
+  const float r = (c - n * 0.693145752f) - n * 1.42860677e-6f;
+  float p = 1.0f / 720.0f;
+  p = p * r + 1.0f / 120.0f;
+  p = p * r + 1.0f / 24.0f;
+  p = p * r + 1.0f / 6.0f;
+  p = p * r + 0.5f;
+  p = p * r + 1.0f;
+  p = p * r + 1.0f;
+  const uint32_t bits = (uint32_t)((int32_t)n + 127) << 23;
+  float scale;
+  memcpy(&scale, &bits, sizeof(scale));
+  return nn_isnan(x) ? x : p * scale;
+#endif
 }
 
 // Like nn_isnan(), but holds under clang's -ffinite-math-only too: f goes
@@ -203,7 +252,7 @@ static float activation_function_tanh(float a, bool derivative)
 {
   if (derivative)
     return 1.0f - activation_function_tanh(a, false) * activation_function_tanh(a, false);
-  return (2.0f / (1.0f + expf(-2.0f * a))) - 1.0f;
+  return (2.0f / (1.0f + nn_exp(-2.0f * a))) - 1.0f;
 }
 
 // Fast Tanh activation function
@@ -221,8 +270,9 @@ static float activation_function_tanh_fast(float a, bool derivative)
 // computing erf and adding 1, which would cancel. Only multiplies, adds,
 // and one divide: 62 cycles a GELU on a Cortex-M33, at any input, where
 // newlib's erff() takes about 100 below 1 and over 300 beyond 3. |z| is
-// clamped to 6, where the CDF is 0 or 1 in float, so the 16th power
-// can't overflow.
+// clamped to 6, so the 16th power can't overflow, and the tail is 0
+// beyond it: the formula's 1.6e-16 there (against a true 1e-17) would
+// make GELU(-1e30) -1.6e14, not 0.
 static float nn_normal_cdf(float x)
 {
   const float z = fminf(fabsf(x) * 0.70710678118654752440f, 6.0f);
@@ -237,7 +287,7 @@ static float nn_normal_cdf(float x)
   p *= p; // ^4
   p *= p; // ^8
   p *= p; // ^16
-  const float tail = 0.5f / p;
+  const float tail = z < 6.0f ? 0.5f / p : 0.0f;
   return x < 0.0f ? tail : 1.0f - tail;
 }
 
@@ -247,7 +297,7 @@ static float activation_function_gelu(float a, bool derivative)
   const float inv_sqrt2pi = 0.39894228040143267794f;
   float cdf = nn_normal_cdf(a);
   if (derivative) {
-    float pdf = inv_sqrt2pi * expf(-0.5f * a * a);
+    float pdf = inv_sqrt2pi * nn_exp(-0.5f * a * a);
     return cdf + a * pdf;
   }
   return a * cdf;
@@ -292,10 +342,36 @@ static activation_function_t activation_function[] = {
     activation_function_silu,
     activation_function_softmax_unreachable};
 
+// Sigmoid, tanh, and SiLU for the layer loops below, which gcc
+// vectorizes. There, -Ofast divides by a reciprocal estimate and a Newton
+// step, which gives NaN, not 0, for 1 / (1 + infinity): sigmoid and SiLU
+// below about -88 and tanh below about -44, where exp(-a) or exp(-2a)
+// overflows. So a is held above those, where it's finite. A NaN a stays
+// NaN: fmaxf() alone would give the bound, as it does at -O2 or -Os,
+// whose fmaxf() returns the number of a number and a NaN. The
+// recurrent gates call sigmoid and tanh one value at a time, where the
+// divide is exact and 1 / (1 + infinity) is 0, so they go without.
+static float activation_function_sigmoid_layer(float a, bool derivative)
+{
+  return activation_function_sigmoid(nn_isnan(a) ? a : fmaxf(a, -88.0f), derivative);
+}
+
+static float activation_function_tanh_layer(float a, bool derivative)
+{
+  return activation_function_tanh(nn_isnan(a) ? a : fmaxf(a, -44.0f), derivative);
+}
+
+static float activation_function_silu_layer(float a, bool derivative)
+{
+  float s = activation_function_sigmoid_layer(a, false);
+  if (derivative)
+    return s + a * s * (1.0f - s);
+  return a * s;
+}
+
 // One activation function over n values, named in the loop so the
-// compiler can inline it, and vectorize it where it can (GELU's erff()
-// and the expf() of tanh and SiLU, through glibc's vector math library),
-// rather than call through activation_function[] once per value.
+// compiler can inline it, and vectorize it where it can, rather than
+// call through activation_function[] once per value.
 #define NN_ACTIVATION_CASES(LOOP)                                         \
   case ACTIVATION_FUNCTION_TYPE_NONE: LOOP(activation_function_none)      \
   case ACTIVATION_FUNCTION_TYPE_LINEAR: LOOP(activation_function_linear)  \
@@ -303,12 +379,12 @@ static activation_function_t activation_function[] = {
   case ACTIVATION_FUNCTION_TYPE_LEAKY_RELU: LOOP(activation_function_leaky_relu) \
   case ACTIVATION_FUNCTION_TYPE_ELU: LOOP(activation_function_elu)        \
   case ACTIVATION_FUNCTION_TYPE_THRESHOLD: LOOP(activation_function_threshold) \
-  case ACTIVATION_FUNCTION_TYPE_SIGMOID: LOOP(activation_function_sigmoid) \
+  case ACTIVATION_FUNCTION_TYPE_SIGMOID: LOOP(activation_function_sigmoid_layer) \
   case ACTIVATION_FUNCTION_TYPE_SIGMOID_FAST: LOOP(activation_function_sigmoid_fast) \
-  case ACTIVATION_FUNCTION_TYPE_TANH: LOOP(activation_function_tanh)      \
+  case ACTIVATION_FUNCTION_TYPE_TANH: LOOP(activation_function_tanh_layer) \
   case ACTIVATION_FUNCTION_TYPE_TANH_FAST: LOOP(activation_function_tanh_fast) \
   case ACTIVATION_FUNCTION_TYPE_GELU: LOOP(activation_function_gelu)      \
-  case ACTIVATION_FUNCTION_TYPE_SILU: LOOP(activation_function_silu)
+  case ACTIVATION_FUNCTION_TYPE_SILU: LOOP(activation_function_silu_layer)
 
 // out[j] = the activation of pre[j], for j below n. (Never softmax, which
 // isn't per value; see activation_function_softmax_unreachable().)
@@ -1908,7 +1984,7 @@ static void forward_propagation(nn_t *nn, bool training)
           // layer's max preact before exponentiating changes no ratios
           // (exp(x-m)/sum(exp(x-m)) == exp(x)/sum(exp(x)) for any constant
           // m) but keeps the largest exponent at exp(0)=1 instead of
-          // risking expf() overflowing to inf for a large preact.
+          // risking exp() overflowing to inf for a large preact.
           if (nn->activation[i] == ACTIVATION_FUNCTION_TYPE_SOFTMAX) {
             float maxv = nn->preact[i][0];
             for (j = 1; j < width_i; j++)
@@ -1916,7 +1992,7 @@ static void forward_propagation(nn_t *nn, bool training)
                 maxv = nn->preact[i][j];
             float sumexp = 0.0f;
             for (j = 0; j < width_i; j++) {
-              float e = expf(nn->preact[i][j] - maxv);
+              float e = nn_exp(nn->preact[i][j] - maxv);
               nn->neuron[i][j] = e; // temporarily unnormalized; divided through below
               sumexp += e;
             }

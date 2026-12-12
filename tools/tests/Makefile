@@ -12,12 +12,14 @@ TEST_LDFLAGS = -lm -lmvec
 PROGRAMS = test_models test_models_short test_models_pixels test_alloc test_grad test_grad_pixels test_data \
            test_mnist prepare_mnist
 
-# test_models and test_grad again, against an nn.c built with
-# NN_CONV_ROWS=0: the float convolution loops a microcontroller without
-# float vector instructions gets, one output at a time, where this
-# desktop gets loops that run along rows of outputs (see NN_CONV_ROWS in
-# nn.c). Built without -flto, so its objects never meet nn.o's.
-PIXEL_FLAGS = -DNN_CONV_ROWS=0
+# test_models and test_grad again, against an nn.c built the way a
+# microcontroller without float vector instructions gets it: with
+# NN_CONV_ROWS=0, float convolution loops that run one output at a time,
+# where this desktop gets loops along rows of outputs, and with
+# NN_FAST_EXP=1, nn.c's own exp() where this desktop uses the C library's
+# (see both in nn.c). Built without -flto, so its objects never meet
+# nn.o's.
+PIXEL_FLAGS = -DNN_CONV_ROWS=0 -DNN_FAST_EXP=1
 
 # test_models again, with nn.c and the test built with -fshort-enums, the
 # default for arm-none-eabi-gcc: every enum is one byte, so cnn_t and pool_t

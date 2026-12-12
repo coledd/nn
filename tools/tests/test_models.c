@@ -1687,6 +1687,55 @@ static void check_activations(void)
     CHECK(worst <= 2e-6f, "activation %d: at %g, %g away from its formula", act, (double)values[at], (double)worst);
     nn_free(nn);
   }
+  // Far from 0, the exp()-based ones saturate, and aren't NaN: within
+  // 2.5e-7 (gcc's vectorized -Ofast divide is a reciprocal estimate and a
+  // Newton step, a unit in the last place or so off), where an infinite
+  // exp() in that divide gave NaN for sigmoid, tanh, and SiLU, and GELU's
+  // normal CDF approximation left a 1.6e-16 tail: GELU(-1e30) was -1.6e14.
+  static const float far[] = {-1e30f, -100.0f, 100.0f, 1e30f};
+  static const struct {
+    int act;
+    float want[4];
+  } saturating[] = {{ACTIVATION_FUNCTION_TYPE_SIGMOID, {0.0f, 0.0f, 1.0f, 1.0f}},
+                    {ACTIVATION_FUNCTION_TYPE_TANH, {-1.0f, -1.0f, 1.0f, 1.0f}},
+                    {ACTIVATION_FUNCTION_TYPE_ELU, {-1.0f, -1.0f, 100.0f, 1e30f}},
+                    {ACTIVATION_FUNCTION_TYPE_SILU, {0.0f, 0.0f, 100.0f, 1e30f}},
+                    {ACTIVATION_FUNCTION_TYPE_GELU, {0.0f, 0.0f, 100.0f, 1e30f}}};
+  for (int a = 0; a < (int)(sizeof(saturating) / sizeof(saturating[0])); a++) {
+    nn_t *nn = nn_init();
+    add(nn, LAYER_TYPE_INPUT, 1, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+    add(nn, LAYER_TYPE_FC, 4, (activation_function_type_t)saturating[a].act, NULL);
+    add(nn, LAYER_TYPE_OUTPUT, 1, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+    memset(nn->weight[1], 0, 4 * sizeof(float));
+    memcpy(nn->bias[1], far, sizeof(far));
+    float in[1] = {0.0f};
+    nn_predict(nn, in);
+    for (int j = 0; j < 4; j++)
+      CHECK(fabsf(nn->neuron[1][j] - saturating[a].want[j]) <= 2.5e-7f * fmaxf(1.0f, fabsf(saturating[a].want[j])),
+            "activation %d at %g: %.9g, not %g", saturating[a].act,
+            (double)far[j], (double)nn->neuron[1][j], (double)saturating[a].want[j]);
+    nn_free(nn);
+  }
+  // A NaN preact gives a NaN output through each exp()-based activation,
+  // as with expf(), so a diverged model's loss is NaN: the bounds that keep
+  // exp() finite there (see activation_function_sigmoid_layer()) mustn't
+  // turn it into a number.
+  static const int nan_through[] = {ACTIVATION_FUNCTION_TYPE_SIGMOID, ACTIVATION_FUNCTION_TYPE_TANH,
+                                    ACTIVATION_FUNCTION_TYPE_SILU, ACTIVATION_FUNCTION_TYPE_ELU,
+                                    ACTIVATION_FUNCTION_TYPE_GELU};
+  for (int a = 0; a < (int)(sizeof(nan_through) / sizeof(nan_through[0])); a++) {
+    nn_t *nn = nn_init();
+    add(nn, LAYER_TYPE_INPUT, 1, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+    add(nn, LAYER_TYPE_FC, 8, (activation_function_type_t)nan_through[a], NULL);
+    add(nn, LAYER_TYPE_OUTPUT, 1, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+    memset(nn->weight[1], 0, 8 * sizeof(float));
+    for (int j = 0; j < 8; j++)
+      nn->bias[1][j] = j == 5 ? NAN : -100.0f + 30.0f * (float)j;
+    float in[1] = {0.0f};
+    nn_predict(nn, in);
+    CHECK(isnan(nn->neuron[1][5]), "activation %d: NaN preact gave %g", nan_through[a], (double)nn->neuron[1][5]);
+    nn_free(nn);
+  }
   // The monotonic ones never decrease, from -13 to 13 in steps of 0.01.
   static const int monotonic[] = {ACTIVATION_FUNCTION_TYPE_LINEAR,    ACTIVATION_FUNCTION_TYPE_RELU,
                                   ACTIVATION_FUNCTION_TYPE_LEAKY_RELU, ACTIVATION_FUNCTION_TYPE_ELU,
