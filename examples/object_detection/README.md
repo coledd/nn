@@ -163,7 +163,7 @@ The first `make` downloads the dataset and builds the CSVs.
 
 | Command | What it does |
 |---|---|
-| `./train model.txt` | trains the detector; one model took 14–24 minutes on one desktop CPU core |
+| `./train model.txt` | trains the detector; one model took 3.5 minutes for 34 epochs on one desktop CPU core, with four trainings sharing the machine |
 | `./test model.txt [threshold]` | sweeps the peak threshold on `validation.csv`, then scores `test.csv` at `HEATMAP_THRESHOLD` (0.4) or the given threshold |
 | `./predict model.txt <photo> [threshold]` | prints each class's count, each detection, and the 16×12 grid of detected classes |
 
