@@ -1628,7 +1628,8 @@ static float recurrent_int8_error(const nn_t *nn, int L)
 // preact is its bias, set to values from -12 to 12. nn.c applies them a
 // layer at a time, through a table of cases; this catches a case that
 // names the wrong function, which test_grad can miss, since a function
-// and its own derivative still agree.
+// and its own derivative still agree. Then the monotonic ones, over a
+// sweep: none may ever decrease.
 static double reference_activation(int act, double a)
 {
   switch (act) {
@@ -1658,7 +1659,9 @@ static double reference_activation(int act, double a)
 
 static void check_activations(void)
 {
-  static const float values[] = {-12.0f, -5.5f, -2.0f, -0.7f, -0.01f, 0.0f, 0.01f, 0.3f, 1.0f, 2.5f, 7.0f, 12.0f};
+  // Around 0, and both ends of sigmoid_fast's table (+-11).
+  static const float values[] = {-12.0f, -11.01f, -11.0f, -10.99f, -5.5f, -2.0f, -0.7f, -0.01f, 0.0f, 0.01f,
+                                 0.3f,   1.0f,    2.5f,   7.0f,    10.99f, 11.0f, 11.01f, 12.0f};
   const int n = (int)(sizeof(values) / sizeof(values[0]));
   for (int act = ACTIVATION_FUNCTION_TYPE_NONE; act < ACTIVATION_FUNCTION_TYPE_SOFTMAX; act++) {
     nn_t *nn = nn_init();
@@ -1672,11 +1675,6 @@ static void check_activations(void)
     float worst = 0.0f;
     int at = 0;
     for (int j = 0; j < n; j++) {
-      // sigmoid_fast at 11 and up gives the sigmoid of 10, 0.999955, not
-      // 1, a step down from where its last segment ends: not checked here
-      // until that's settled.
-      if (act == ACTIVATION_FUNCTION_TYPE_SIGMOID_FAST && values[j] >= 11.0f)
-        continue;
       const double want = reference_activation(act, values[j]);
       const float err = (float)(fabs(nn->neuron[1][j] - want) / (1.0 + fabs(want)));
       if (err > worst || err != err) {
@@ -1685,6 +1683,32 @@ static void check_activations(void)
       }
     }
     CHECK(worst <= 1e-5f, "activation %d: at %g, %g away from its formula", act, (double)values[at], (double)worst);
+    nn_free(nn);
+  }
+  // The monotonic ones never decrease, from -13 to 13 in steps of 0.01.
+  static const int monotonic[] = {ACTIVATION_FUNCTION_TYPE_LINEAR,    ACTIVATION_FUNCTION_TYPE_RELU,
+                                  ACTIVATION_FUNCTION_TYPE_LEAKY_RELU, ACTIVATION_FUNCTION_TYPE_ELU,
+                                  ACTIVATION_FUNCTION_TYPE_THRESHOLD, ACTIVATION_FUNCTION_TYPE_SIGMOID,
+                                  ACTIVATION_FUNCTION_TYPE_SIGMOID_FAST, ACTIVATION_FUNCTION_TYPE_TANH,
+                                  ACTIVATION_FUNCTION_TYPE_TANH_FAST};
+  enum { SWEEP = 2601 };
+  for (int m = 0; m < (int)(sizeof(monotonic) / sizeof(monotonic[0])); m++) {
+    nn_t *nn = nn_init();
+    add(nn, LAYER_TYPE_INPUT, 1, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+    add(nn, LAYER_TYPE_FC, SWEEP, (activation_function_type_t)monotonic[m], NULL);
+    add(nn, LAYER_TYPE_OUTPUT, 1, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+    memset(nn->weight[1], 0, SWEEP * sizeof(float));
+    for (int j = 0; j < SWEEP; j++)
+      nn->bias[1][j] = -13.0f + 0.01f * (float)j;
+    float in[1] = {0.0f};
+    nn_predict(nn, in);
+    int drop = -1;
+    for (int j = 1; j < SWEEP && drop < 0; j++)
+      if (nn->neuron[1][j] < nn->neuron[1][j - 1])
+        drop = j;
+    CHECK(drop < 0, "activation %d: falls from %g at %g to %g at %g", monotonic[m],
+          drop < 0 ? 0.0 : (double)nn->neuron[1][drop - 1], drop < 0 ? 0.0 : (double)nn->bias[1][drop - 1],
+          drop < 0 ? 0.0 : (double)nn->neuron[1][drop], drop < 0 ? 0.0 : (double)nn->bias[1][drop]);
     nn_free(nn);
   }
 }

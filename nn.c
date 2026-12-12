@@ -180,31 +180,20 @@ static float activation_function_sigmoid_fast(float a, bool derivative)
                      0.268941f, 0.500000f, 0.731059f, 0.880797f, 0.952574f,
                      0.982014f, 0.993307f, 0.997527f, 0.999089f, 0.999665f,
                      0.999877f, 0.999955f, 1.0f};
-  int index;
-  float fraction = 0;
-  // Where the output is constant: clamped, or 11 and up (index 21 with no
-  // fraction, below).
-  bool flat = false;
-
-  // NaN clamps to -11 too: converting NaN to int below would be undefined
-  // behavior. (A NaN here means a NaN weight, bias, or input upstream.)
-  if (nn_isnan(a) || a < -11.0f) {
-    a = -11.0f;
-    flat = true;
-  } else if (a >= 11.0f) {
-    a = 11.0f;
-    flat = true;
-  }
-  index = (int)floorf(a) + 11;
-  if (index < 0) {
-    index = 0;
-  } else if (index > 21) {
-    index = 21;
-  } else {
-    fraction = a - floorf(a);
-  }
+  // Constant beyond the table: 0 below -11, 1 from 11 up. NaN gives 0
+  // too: converting NaN to int below would be undefined behavior. (A NaN
+  // here means a NaN weight, bias, or input upstream.)
+  if (nn_isnan(a) || a < -11.0f)
+    return derivative ? 0.0f : s[0];
+  if (a >= 11.0f)
+    return derivative ? 0.0f : s[22];
+  // a is in [-11, 11), so index is in [0, 21], and the segment from
+  // s[index] to s[index + 1] is in the table.
+  const float lo = floorf(a);
+  const int index = (int)lo + 11;
+  const float fraction = a - lo;
   if (derivative) {
-    return flat ? 0.0f : s[index + 1] - s[index];
+    return s[index + 1] - s[index];
   }
   return s[index] + (s[index + 1] - s[index]) * fraction;
 }
