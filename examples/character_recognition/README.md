@@ -98,14 +98,14 @@ Six runs of the CNN and five of the fully-connected network, each scored on the 
 
 | | Parameters | Multiply-adds per digit | Test accuracy, all runs | Median | Reference model (mistakes) | Training time per epoch |
 |---|---|---|---|---|---|---|
-| `train_cnn` | 100,254 | ~880K | 99.29–99.42% (6 runs) | 99.39% | **99.41%** (59) | 28 s |
+| `train_cnn` | 100,254 | ~880K | 99.29–99.42% (6 runs) | 99.39% | **99.41%** (59) | 17 s |
 | `train_fc` | 109,386 | ~109K | 98.66–98.81% (5 runs) | 98.71% | 98.71% (129) | 1.3 s |
 
-Training times are single-threaded on the desktop used for this document. The timed runs stopped after 13–34 epochs, so a CNN run takes 6–16 minutes and a fully-connected one under a minute.
+Training times are single-threaded on the desktop used for this document. The timed runs stopped after 13–34 epochs, so a CNN run takes 4–10 minutes and a fully-connected one under a minute.
 
 **What convolution buys.** With slightly fewer parameters, the CNN makes about half the mistakes on digits from writers it never saw: 59 against 129 for the two reference models (61 for the CNN's median run). It also stands up to the published record: LeNet-5, the convolutional network MNIST was introduced with, scored 99.05% on this same test set [1].
 
-**What it costs.** The arithmetic: about eight times as many multiply-adds per digit, and an epoch of training about 22 times longer. For a device reading one digit at a time that is still only milliseconds of work (see section 6), but it's the trade the CNN makes: computation for accuracy, with about the same number of weights. Its working buffers do need more RAM: about 35 KiB, against about 3 KiB (section 6).
+**What it costs.** The arithmetic: about eight times as many multiply-adds per digit, and an epoch of training about 14 times longer. For a device reading one digit at a time that is still only milliseconds of work (see section 6), but it's the trade the CNN makes: computation for accuracy, with about the same number of weights. Its working buffers do need more RAM: about 35 KiB, against about 3 KiB (section 6).
 
 **What each change bought.** An earlier version of this example scored 98.24% (CNN) and 97.26% (fully connected), from one run each. Most of the gap was in how it was measured and trained, not in either network's shape:
 

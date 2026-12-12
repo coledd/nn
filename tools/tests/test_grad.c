@@ -296,12 +296,13 @@ static void check_cnn(void)
     nn_t *nn = nn_init();
     add(nn, LAYER_TYPE_INPUT, 2 * 7 * 7, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
     // Padding with stride 2, then neither. (Dilation isn't implemented:
-    // nn_add_layer() takes only 1.)
-    cnn_t c1 = {7, 7, 2, 3, 3, 2, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+    // nn_add_layer() takes only 1.) 5 output channels each: nn.c's row
+    // loops take them 4 at a time, then 1 (see NN_CONV_ROWS).
+    cnn_t c1 = {7, 7, 2, 5, 3, 2, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
     add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &c1);
-    cnn_t c2 = {4, 4, 3, 2, 2, 1, 0, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+    cnn_t c2 = {4, 4, 5, 5, 2, 1, 0, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
     add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_SIGMOID, &c2);
-    pool_t p = {3, 3, 2, 2, 1, pt ? POOLING_TYPE_AVG : POOLING_TYPE_MAX, 0, 0};
+    pool_t p = {3, 3, 5, 2, 1, pt ? POOLING_TYPE_AVG : POOLING_TYPE_MAX, 0, 0};
     add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &p);
     add(nn, LAYER_TYPE_OUTPUT, 3, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
     sequence_t s = make_sequence(nn, 1, 1, false);

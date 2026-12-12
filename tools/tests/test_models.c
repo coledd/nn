@@ -1623,6 +1623,55 @@ static float recurrent_int8_error(const nn_t *nn, int L)
   return worst;
 }
 
+// Float CNN layers of several shapes against a convolution written out
+// directly, in double, with padding taps skipped: output channel counts
+// on both sides of 4 (nn.c's row loops take output channels 4 at a time,
+// then the rest 1 at a time; see NN_CONV_ROWS), strides 1-3, and padding
+// up to kernel_size - 1.
+static void check_cnn_float(void)
+{
+  static const struct { int h, w, ic, oc, k, stride, pad; } shapes[] = {
+      {7, 7, 2, 5, 3, 2, 1}, {6, 5, 1, 4, 5, 1, 2}, {8, 8, 3, 9, 3, 1, 1},
+      {5, 9, 2, 1, 2, 3, 0}, {9, 6, 3, 8, 5, 2, 4}, {4, 4, 1, 3, 1, 1, 0}};
+  const int num_shapes = (int)(sizeof(shapes) / sizeof(shapes[0]));
+  for (int si = 0; si < num_shapes; si++) {
+    const int h = shapes[si].h, w = shapes[si].w, ic = shapes[si].ic, k = shapes[si].k;
+    srand(1);
+    nn_t *nn = nn_init();
+    add(nn, LAYER_TYPE_INPUT, ic * h * w, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+    cnn_t c = {(uint16_t)h, (uint16_t)w, (uint8_t)ic, (uint8_t)shapes[si].oc, (uint8_t)k,
+               (uint8_t)shapes[si].stride, (uint8_t)shapes[si].pad, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
+    add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &c);
+    add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+    const cnn_t *cc = nn->config[1];
+    for (int o = 0; o < cc->out_channels; o++)
+      nn->bias[1][o] = 0.3f * sinf((float)o);
+    float in[3 * 9 * 9];
+    for (int i = 0; i < ic * h * w; i++)
+      in[i] = sinf(1.7f * (float)i);
+    nn_predict(nn, in);
+    float worst = 0.0f;
+    for (int oc = 0; oc < cc->out_channels; oc++)
+      for (int oy = 0; oy < cc->out_h; oy++)
+        for (int ox = 0; ox < cc->out_w; ox++) {
+          double want = nn->bias[1][oc];
+          for (int c_in = 0; c_in < ic; c_in++)
+            for (int ky = 0; ky < k; ky++)
+              for (int kx = 0; kx < k; kx++) {
+                const int y = oy * cc->stride - cc->padding + ky, x = ox * cc->stride - cc->padding + kx;
+                if (y >= 0 && y < h && x >= 0 && x < w)
+                  want += (double)in[(c_in * h + y) * w + x] * nn->weight[1][((oc * ic + c_in) * k + ky) * k + kx];
+              }
+          const double got = nn->preact[1][(oc * cc->out_h + oy) * cc->out_w + ox];
+          const float err = (float)(fabs(got - want) / (1.0 + fabs(want)));
+          worst = err > worst || err != err ? err : worst;
+        }
+    CHECK(worst <= 1e-5f, "float cnn %dx%dx%d -> %d channels, kernel %d, stride %d, padding %d: %g away from the convolution",
+          h, w, ic, shapes[si].oc, k, shapes[si].stride, shapes[si].pad, (double)worst);
+    nn_free(nn);
+  }
+}
+
 // A CNN layer with stride 2 and padding over two input channels, whose
 // windows are clipped differently at each edge, for check_quantized().
 static nn_t *cnn_stride_model(void)
@@ -1766,6 +1815,7 @@ int main(int argc, char *argv[])
   check_remove_neuron();
   check_config_bytes();
   check_quantized();
+  check_cnn_float();
   test_remove_dir();
   (void)argc;
   return test_finish(argv[0]);
