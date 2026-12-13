@@ -423,6 +423,12 @@ typedef struct {
   // overwrite them; nn_predict()'s returned output stays valid until the
   // next call, as for any model. Never set this yourself.
   float *activation_buffer;
+  // Scratch space for the float convolution loops on CPUs with float
+  // vector instructions (see nn_conv2d_padded() in nn.c), conv_scratch_len
+  // floats long: allocated by the first convolution that needs it, grown
+  // as later ones need more, freed by nn_free(). Never set these yourself.
+  float *conv_scratch;
+  size_t conv_scratch_len;
   // True only for a model returned by nn_load_model_inplace(): weight,
   // weight_quantized, weight_scale, and bias then point
   // directly into the caller's (read-only, e.g. flash-resident) buffer

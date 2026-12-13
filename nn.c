@@ -1356,6 +1356,180 @@ static NN_ALWAYS_INLINE float nn_conv_wgrad1(const float *restrict l, const floa
   }
   return s;
 }
+
+// nn->conv_scratch, at least len floats long, or NULL if it can't be
+// made that long.
+static float *nn_conv_scratch(nn_t *nn, size_t len)
+{
+  if (len > nn->conv_scratch_len) {
+    float *p = (float *)realloc(nn->conv_scratch, len * sizeof(float));
+    if (!p)
+      return NULL;
+    nn->conv_scratch = p;
+    nn->conv_scratch_len = len;
+  }
+  return nn->conv_scratch;
+}
+
+// A stride-1 float CNN layer's sizes on a padded grid. The input, copied
+// with its zero padding in place, is pw wide and ph high. Outputs go on a
+// grid pw wide too, output (oy, ox) at oy * pw + ox, so for kernel tap
+// (ky, kx) it reads padded input ky * pw + kx further on, whatever the
+// output: each tap is one loop over the whole grid, long enough for
+// vector instructions however narrow the layer, where the row loops
+// above run one output row at a time (6 wide, say, under one 8-float
+// vector). The grid's last kernel_size - 1 columns aren't outputs; n is
+// the grid up to and including the last output.
+typedef struct {
+  int pw, pplane, grid, n;
+} nn_conv_grid_t;
+
+static nn_conv_grid_t nn_conv_grid(const cnn_t *cnn)
+{
+  nn_conv_grid_t g;
+  g.pw = cnn->in_w + 2 * cnn->padding;
+  g.pplane = g.pw * (cnn->in_h + 2 * cnn->padding);
+  g.grid = cnn->out_h * g.pw;
+  g.n = (cnn->out_h - 1) * g.pw + cnn->out_w;
+  return g;
+}
+
+// Forward: g_b[o] += w_b * src[o], over the grid.
+static NN_ALWAYS_INLINE void nn_conv_grid_fwd4(float *restrict g0, float *restrict g1, float *restrict g2,
+                                               float *restrict g3, const float *restrict src, const float *w, int n)
+{
+  const float w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3];
+  for (int o = 0; o < n; ++o) {
+    const float x = src[o];
+    g0[o] += w0 * x;
+    g1[o] += w1 * x;
+    g2[o] += w2 * x;
+    g3[o] += w3 * x;
+  }
+}
+
+// nn_conv2d() for a float layer with stride 1, on the padded grid (see
+// nn_conv_grid()): each output gets the same terms in the same order as
+// from the row loops, and a tap on padding adds w * 0, which leaves a sum
+// as it was, so the results are the same (but for the sign of a zero sum,
+// or a non-finite weight). About 2-3x faster for a layer under 16 wide on
+// an x86 desktop. Returns false, having done nothing, for another stride
+// or if it can't get its scratch space.
+static bool nn_conv2d_padded(nn_t *nn, int layer)
+{
+  const cnn_t *cnn = nn->config[layer];
+  if (cnn->stride != 1)
+    return false;
+  const int in_c = cnn->in_channels, out_c = cnn->out_channels, k = cnn->kernel_size, p = cnn->padding;
+  const int x_out = cnn->out_w, y_out = cnn->out_h, plane_out = x_out * y_out, row_len = k * k;
+  const nn_conv_grid_t g = nn_conv_grid(cnn);
+  float *padded = nn_conv_scratch(nn, (size_t)in_c * g.pplane + 4 * (size_t)g.grid);
+  if (!padded)
+    return false;
+  float *sums = padded + (size_t)in_c * g.pplane;
+  memset(padded, 0, (size_t)in_c * g.pplane * sizeof(float));
+  for (int ic = 0; ic < in_c; ++ic)
+    for (int y = 0; y < cnn->in_h; ++y)
+      memcpy(padded + (size_t)ic * g.pplane + (y + p) * g.pw + p,
+             nn->neuron[layer - 1] + ((size_t)ic * cnn->in_h + y) * cnn->in_w, cnn->in_w * sizeof(float));
+  // Output channels 4 at a time (the last few 1 at a time), as in the row
+  // loops: see nn_conv_fwd4().
+  for (int oc = 0; oc < out_c;) {
+    const int nb = out_c - oc >= 4 ? 4 : 1;
+    for (int b = 0; b < nb; ++b) {
+      const float bias = nn->bias[layer][oc + b];
+      for (int o = 0; o < g.grid; ++o)
+        sums[b * g.grid + o] = bias;
+    }
+    for (int ic = 0; ic < in_c; ++ic) {
+      const float *base = padded + (size_t)ic * g.pplane;
+      for (int ky = 0; ky < k; ++ky)
+        for (int kx = 0; kx < k; ++kx) {
+          float w[4];
+          for (int b = 0; b < nb; ++b)
+            w[b] = nn->weight[layer][((oc + b) * in_c + ic) * row_len + ky * k + kx];
+          const float *src = base + ky * g.pw + kx;
+          if (nb == 4)
+            nn_conv_grid_fwd4(sums, sums + g.grid, sums + 2 * g.grid, sums + 3 * g.grid, src, w, g.n);
+          else
+            nn_conv_fwd1(sums, src, w[0], g.n, 1);
+        }
+    }
+    float *pre = nn->preact[layer] + oc * plane_out;
+    for (int b = 0; b < nb; ++b)
+      for (int oy = 0; oy < y_out; ++oy)
+        memcpy(pre + b * plane_out + oy * x_out, sums + b * g.grid + oy * g.pw, x_out * sizeof(float));
+    nn_activate(nn->activation[layer], pre, nn->neuron[layer] + oc * plane_out, nb * plane_out);
+    oc += nb;
+  }
+  return true;
+}
+
+// Input gradient: d[o] += the sum over b of w_b * l_b[o], over the grid.
+static NN_ALWAYS_INLINE void nn_conv_grid_back4(float *restrict d, const float *restrict l0, const float *restrict l1,
+                                                const float *restrict l2, const float *restrict l3, const float *w,
+                                                int n)
+{
+  const float w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3];
+  for (int o = 0; o < n; ++o)
+    d[o] += w0 * l0[o] + w1 * l1[o] + w2 * l2[o] + w3 * l3[o];
+}
+
+// nn_conv_backward() for a stride-1 layer, on the padded grid (see
+// nn_conv_grid()): the loss goes onto the grid with its extra columns
+// zero, and each tap adds into a padded copy of the input gradient, whose
+// interior is then added into grad_in. Each input's gradient gets the
+// same terms in the same order as from the row loops (the zeros add
+// nothing), so the same results, but for the sign of a zero. Returns
+// false, having done nothing, for another stride or if it can't get its
+// scratch space.
+static bool nn_conv_backward_padded(nn_t *nn, int layer, float *grad_in)
+{
+  const cnn_t *cnn = nn->config[layer];
+  if (cnn->stride != 1)
+    return false;
+  const int in_c = cnn->in_channels, out_c = cnn->out_channels, k = cnn->kernel_size, p = cnn->padding;
+  const int x_out = cnn->out_w, y_out = cnn->out_h, plane_out = x_out * y_out, row_len = k * k;
+  const nn_conv_grid_t g = nn_conv_grid(cnn);
+  float *lp = nn_conv_scratch(nn, (size_t)out_c * g.grid + (size_t)in_c * g.pplane);
+  if (!lp)
+    return false;
+  float *gp = lp + (size_t)out_c * g.grid;
+  memset(lp, 0, ((size_t)out_c * g.grid + (size_t)in_c * g.pplane) * sizeof(float));
+  for (int oc = 0; oc < out_c; ++oc)
+    for (int oy = 0; oy < y_out; ++oy)
+      memcpy(lp + (size_t)oc * g.grid + oy * g.pw, nn->loss[layer] + (size_t)oc * plane_out + oy * x_out,
+             x_out * sizeof(float));
+  // Output channels 4 at a time (the last few 1 at a time), as in the row
+  // loops: see nn_conv_back4().
+  for (int oc = 0; oc < out_c;) {
+    const int nb = out_c - oc >= 4 ? 4 : 1;
+    const float *l = lp + (size_t)oc * g.grid;
+    for (int ic = 0; ic < in_c; ++ic) {
+      float *dst = gp + (size_t)ic * g.pplane;
+      for (int ky = 0; ky < k; ++ky)
+        for (int kx = 0; kx < k; ++kx) {
+          float w[4];
+          for (int b = 0; b < nb; ++b)
+            w[b] = nn->weight[layer][((oc + b) * in_c + ic) * row_len + ky * k + kx];
+          float *d = dst + ky * g.pw + kx;
+          if (nb == 4)
+            nn_conv_grid_back4(d, l, l + g.grid, l + 2 * g.grid, l + 3 * g.grid, w, g.n);
+          else
+            nn_conv_back1(d, l, w[0], g.n, 1);
+        }
+    }
+    oc += nb;
+  }
+  for (int ic = 0; ic < in_c; ++ic)
+    for (int y = 0; y < cnn->in_h; ++y) {
+      float *dst = grad_in + ((size_t)ic * cnn->in_h + y) * cnn->in_w;
+      const float *src = gp + (size_t)ic * g.pplane + (y + p) * g.pw + p;
+      for (int x = 0; x < cnn->in_w; ++x)
+        dst[x] += src[x];
+    }
+  return true;
+}
 #endif
 
 // Routes a CNN layer's loss (dE/d(preact), already computed in nn->loss[layer])
@@ -1380,8 +1554,10 @@ static void nn_conv_backward(nn_t *nn, int layer, float *grad_in)
   const int row_len = ksize * ksize;
 
 #if NN_CONV_ROWS
-  // Output channels 4 at a time (the last few 1 at a time): see
-  // nn_conv_back4().
+  if (nn_conv_backward_padded(nn, layer, grad_in))
+    return;
+  // Another stride (or no scratch space): output channels 4 at a time
+  // (the last few 1 at a time); see nn_conv_back4().
   const int stride = cnn->stride;
   for (int oc = 0; oc < out_c;) {
     const int nb = out_c - oc >= 4 ? 4 : 1;
@@ -2512,6 +2688,8 @@ nn_t *nn_init(void)
   nn->bptt_depth = 1;
   nn->bptt = NULL;
   nn->activation_buffer = NULL;
+  nn->conv_scratch = NULL;
+  nn->conv_scratch_len = 0;
   nn->immutable = false;
   return nn;
 }
@@ -2685,6 +2863,7 @@ void nn_free(nn_t *nn)
   nn_batch_free(nn);
   nn_bptt_free(nn);
   free(nn->activation_buffer);
+  free(nn->conv_scratch);
   free(nn);
 }
 
@@ -4671,6 +4850,8 @@ static nn_t *nn_load_model_inplace_impl(const uint8_t *data, size_t size, bool c
   nn->bptt_depth = 1;
   nn->bptt = NULL;
   nn->activation_buffer = NULL;
+  nn->conv_scratch = NULL;
+  nn->conv_scratch_len = 0;
 
   // Allocate every top-level array up front, all sized to `depth` and
   // zeroed, before touching nn->depth: nn_free() indexes every layer <
@@ -5958,14 +6139,16 @@ void nn_conv2d(nn_t *nn, int layer)
         nn_activate(nn->activation[layer], nn->preact[layer], nn->neuron[layer], out_c * plane_out);
     } else {
 #if NN_CONV_ROWS
-        // Each kernel tap in turn adds its weight times the input it reads
-        // to a whole row of outputs at once, over only the outputs whose
-        // input is real, not padding (see nn_conv_tap_range()): the inner
-        // loop is then long and, with stride 1, contiguous, so it
-        // vectorizes, where one output's taps, a kernel row at a time,
-        // are too few (see NN_CONV_ROWS). The sums build up in preact.
-        // Output channels go 4 at a time (the last few 1 at a time), so
-        // each input read serves 4 of them: see nn_conv_fwd4().
+        if (nn_conv2d_padded(nn, layer))
+            return;
+        // Another stride (or no scratch space): each kernel tap in turn
+        // adds its weight times the input it reads to a whole row of
+        // outputs at once, over only the outputs whose input is real, not
+        // padding (see nn_conv_tap_range()), so the inner loop vectorizes,
+        // where one output's taps, a kernel row at a time, are too few
+        // (see NN_CONV_ROWS). The sums build up in preact. Output channels
+        // go 4 at a time (the last few 1 at a time), so each input read
+        // serves 4 of them: see nn_conv_fwd4().
         const int k = cnn->kernel_size, stride = cnn->stride;
         for (int oc = 0; oc < out_c;) {
             const int nb = out_c - oc >= 4 ? 4 : 1;
