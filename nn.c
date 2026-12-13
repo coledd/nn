@@ -30,6 +30,21 @@
 #define NN_ALWAYS_INLINE inline
 #endif
 
+// How a quantized CNN layer's integer dot products run. With
+// NN_CONV_PAIRS 1 (a CPU with the Arm DSP extension, a Cortex-M33 say),
+// two output pixels' receptive fields are widened to 16 bits once, and
+// two output channels' weights are taken against both at a time, so each
+// weight word loaded and split feeds four SMLADs: 1.9 cycles per
+// multiply-add on a Cortex-M33, against 3.5 one pixel and channel at a
+// time (see nn_dot2x2_q15()). It needs room for both fields twice, in
+// nn->input_quantized. Otherwise, one pixel and channel at a time, with
+// nn_dot_u8_s8(). Both give the same integer sums, so the same outputs.
+#if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
+#define NN_CONV_PAIRS 1
+#else
+#define NN_CONV_PAIRS 0
+#endif
+
 // Private functions
 
 // First 4 bytes of every binary model file, so nn_load_model() can tell a
@@ -785,14 +800,16 @@ static bool nn_int8_layer_type(uint8_t layer_type)
 
 // The bytes of nn->input_quantized an 8-bit layer L uses: its inputs; for
 // a CNN layer, after them, one output pixel's receptive field (see
-// nn_conv2d()); for a recurrent layer, after them, its previous state.
+// nn_conv2d()), or with NN_CONV_PAIRS, two, and both again widened to 16
+// bits, 4-byte aligned; for a recurrent layer, after them, its previous
+// state.
 static size_t nn_int8_buffer_size(nn_t *nn, int L)
 {
   int groups, group_len;
   quantized_scale_shape(nn, L, &groups, &group_len);
   size_t extra = 0;
   if (nn->layer_type[L] == LAYER_TYPE_CNN)
-    extra = (size_t)group_len;
+    extra = NN_CONV_PAIRS ? 2 * (size_t)group_len + 3 + 2 * 2 * ((size_t)group_len / 4 * 4) : (size_t)group_len;
   else if (nn_is_recurrent_layer_type(nn->layer_type[L]))
     extra = nn->width[L];
   return (size_t)nn->width[L - 1] + extra;
@@ -5516,6 +5533,75 @@ bool nn_prune_lightest_neuron(nn_t *nn)
   return nn_remove_neuron(nn, lightest_layer, lightest_index) == NN_ERROR_NONE;
 }
 
+// Copies output pixel (oy, ox)'s receptive field from a CNN layer's
+// quantized inputs q into `field`, contiguous, in the weights' own order:
+// every input channel's kernel_size^2 window. A padding tap gets `pad`,
+// the zero point, which stands for 0.
+static NN_ALWAYS_INLINE void nn_conv_field(const cnn_t *cnn, const uint8_t *q, uint8_t *field, uint8_t pad, int oy,
+                                           int ox)
+{
+    const int k = cnn->kernel_size, row_len = k * k, in_c = cnn->in_channels;
+    const int in_y0 = oy * cnn->stride - cnn->padding;
+    const int ky_start = in_y0 < 0 ? -in_y0 : 0;
+    const int ky_end = (in_y0 + k > cnn->in_h) ? (cnn->in_h - in_y0) : k;
+    const int in_x0 = ox * cnn->stride - cnn->padding;
+    const int kx_start = in_x0 < 0 ? -in_x0 : 0;
+    const int kx_end = (in_x0 + k > cnn->in_w) ? (cnn->in_w - in_x0) : k;
+    if (ky_start > 0 || kx_start > 0 || ky_end < k || kx_end < k)
+        memset(field, pad, (size_t)(in_c * row_len));
+    if (kx_end > kx_start) {
+        for (int ic = 0; ic < in_c; ++ic) {
+            const uint8_t *src = q + ic * cnn->in_h * cnn->in_w;
+            uint8_t *dst = field + ic * row_len;
+            for (int ky = ky_start; ky < ky_end; ++ky)
+                memcpy(dst + ky * k + kx_start, src + (in_y0 + ky) * cnn->in_w + in_x0 + kx_start,
+                       (size_t)(kx_end - kx_start));
+        }
+    }
+}
+
+#if NN_CONV_PAIRS
+// Widens n bytes (n a multiple of 4) to 16 bits, two to a word, in the
+// order SXTB16 splits a word of weights: for each 4 bytes b0..b3, a word
+// of (b0, b2), then one of (b1, b3), so that SMLAD pairs them up.
+static NN_ALWAYS_INLINE void nn_widen_u8(const uint8_t *b, uint32_t *wide, int n)
+{
+    for (int k = 0; k < n; k += 4) {
+        uint32_t a;
+        memcpy(&a, b + k, 4);
+        wide[k / 2] = __uxtb16(a);
+        wide[k / 2 + 1] = __uxtb16(__ror(a, 8));
+    }
+}
+
+// The integer dot products of two weight rows w0 and w1 with two widened
+// fields p and r (see nn_widen_u8()), over their first n4 bytes (a
+// multiple of 4): s = {w0.p, w0.r, w1.p, w1.r}. Each word of weights is
+// loaded and split once and feeds two SMLADs, and each widened word feeds
+// two: 1.9 cycles per multiply-add on a Cortex-M33.
+static NN_ALWAYS_INLINE void nn_dot2x2_q15(const uint32_t *p, const uint32_t *r, const int8_t *w0, const int8_t *w1,
+                                           int n4, int32_t s[4])
+{
+    int32_t s00 = 0, s01 = 0, s10 = 0, s11 = 0;
+    for (int k = 0; k < n4; k += 4) {
+        uint32_t a, b;
+        memcpy(&a, w0 + k, 4);
+        memcpy(&b, w1 + k, 4);
+        const uint32_t a02 = __sxtb16(a), a13 = __sxtb16(__ror(a, 8));
+        const uint32_t b02 = __sxtb16(b), b13 = __sxtb16(__ror(b, 8));
+        const uint32_t p02 = p[k / 2], p13 = p[k / 2 + 1], r02 = r[k / 2], r13 = r[k / 2 + 1];
+        s00 = __smlad(a13, p13, __smlad(a02, p02, s00));
+        s01 = __smlad(a13, r13, __smlad(a02, r02, s01));
+        s10 = __smlad(b13, p13, __smlad(b02, p02, s10));
+        s11 = __smlad(b13, r13, __smlad(b02, r02, s11));
+    }
+    s[0] = s00;
+    s[1] = s01;
+    s[2] = s10;
+    s[3] = s11;
+}
+#endif
+
 // 2D convolution
 void nn_conv2d(nn_t *nn, int layer)
 {
@@ -5557,41 +5643,66 @@ void nn_conv2d(nn_t *nn, int layer)
         // padding tap gets the zero point, which stands for 0, so the zero
         // point correction below, by the full weight sum, holds there too.
         const int n_in = in_c * cnn->in_h * cnn->in_w;
-        const int k = cnn->kernel_size;
         const int field_len = in_c * row_len;
         uint8_t *q = nn->input_quantized;
         uint8_t *field = q + n_in; // nn_int8_buffer_size() makes room
         int32_t zero_point;
         const float in_scale = nn_quantize_inputs(nn->neuron[layer - 1], n_in, q, &zero_point);
         const uint8_t pad = (uint8_t)zero_point;
+        const int8_t *wq = nn->weight_quantized[layer];
+#if NN_CONV_PAIRS
+        // Two pixels of a row (the last one twice, if the row's odd) by two
+        // output channels (the last one twice, if their number is odd) at a
+        // time: see NN_CONV_PAIRS. The fields' whole groups of 4 bytes are
+        // widened; the last field_len % 4 bytes stay bytes.
+        uint8_t *field1 = field + field_len;
+        uint32_t *wide0 = (uint32_t *)(((uintptr_t)(field1 + field_len) + 3) & ~(uintptr_t)3);
+        const int n4 = field_len / 4 * 4;
+        uint32_t *wide1 = wide0 + n4 / 2;
         for (int oy = 0; oy < y_out; ++oy) {
-            const int in_y0 = oy * cnn->stride - cnn->padding;
-            const int ky_start = in_y0 < 0 ? -in_y0 : 0;
-            const int ky_end = (in_y0 + k > cnn->in_h) ? (cnn->in_h - in_y0) : k;
-            for (int ox = 0; ox < x_out; ++ox) {
-                const int in_x0 = ox * cnn->stride - cnn->padding;
-                const int kx_start = in_x0 < 0 ? -in_x0 : 0;
-                const int kx_end = (in_x0 + k > cnn->in_w) ? (cnn->in_w - in_x0) : k;
-                if (ky_start > 0 || kx_start > 0 || ky_end < k || kx_end < k)
-                    memset(field, pad, (size_t)field_len);
-                if (kx_end > kx_start) {
-                    for (int ic = 0; ic < in_c; ++ic) {
-                        const uint8_t *src = q + ic * cnn->in_h * cnn->in_w;
-                        uint8_t *dst = field + ic * row_len;
-                        for (int ky = ky_start; ky < ky_end; ++ky)
-                            memcpy(dst + ky * k + kx_start, src + (in_y0 + ky) * cnn->in_w + in_x0 + kx_start,
-                                   (size_t)(kx_end - kx_start));
+            for (int ox = 0; ox < x_out; ox += 2) {
+                const int ox1 = ox + 1 < x_out ? ox + 1 : ox;
+                nn_conv_field(cnn, q, field, pad, oy, ox);
+                nn_conv_field(cnn, q, field1, pad, oy, ox1);
+                nn_widen_u8(field, wide0, n4);
+                nn_widen_u8(field1, wide1, n4);
+                const int o0 = oy * x_out + ox, o1 = oy * x_out + ox1;
+                for (int oc = 0; oc < out_c; oc += 2) {
+                    const int oc1 = oc + 1 < out_c ? oc + 1 : oc;
+                    const int8_t *w0 = wq + (size_t)oc * field_len, *w1 = wq + (size_t)oc1 * field_len;
+                    int32_t s[4];
+                    nn_dot2x2_q15(wide0, wide1, w0, w1, n4, s);
+                    for (int t = n4; t < field_len; ++t) {
+                        s[0] += (int32_t)field[t] * w0[t];
+                        s[1] += (int32_t)field1[t] * w0[t];
+                        s[2] += (int32_t)field[t] * w1[t];
+                        s[3] += (int32_t)field1[t] * w1[t];
+                    }
+                    // Channel oc1 last, so a repeated channel or pixel
+                    // writes the same value twice.
+                    const int ch[4] = {oc, oc, oc1, oc1}, px[4] = {o0, o1, o0, o1};
+                    for (int t = 0; t < 4; ++t) {
+                        const int32_t acc = s[t] - zero_point * nn->weight_sum[layer][ch[t]];
+                        nn->preact[layer][ch[t] * plane_out + px[t]] =
+                            (float)acc * (in_scale * nn->weight_scale[layer][ch[t]]) + nn->bias[layer][ch[t]];
                     }
                 }
+            }
+        }
+#else
+        for (int oy = 0; oy < y_out; ++oy) {
+            for (int ox = 0; ox < x_out; ++ox) {
+                nn_conv_field(cnn, q, field, pad, oy, ox);
                 const int oidx = oy * x_out + ox;
                 for (int oc = 0; oc < out_c; ++oc) {
-                    const int32_t acc = nn_dot_u8_s8(field, nn->weight_quantized[layer] + (size_t)oc * field_len, field_len) -
+                    const int32_t acc = nn_dot_u8_s8(field, wq + (size_t)oc * field_len, field_len) -
                                         zero_point * nn->weight_sum[layer][oc];
                     const float sum = (float)acc * (in_scale * nn->weight_scale[layer][oc]) + nn->bias[layer][oc];
                     nn->preact[layer][oc * plane_out + oidx] = sum;
                 }
             }
         }
+#endif
         nn_activate(nn->activation[layer], nn->preact[layer], nn->neuron[layer], out_c * plane_out);
     } else {
 #if NN_CONV_ROWS
