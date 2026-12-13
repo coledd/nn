@@ -809,7 +809,7 @@ static size_t nn_int8_buffer_size(nn_t *nn, int L)
   quantized_scale_shape(nn, L, &groups, &group_len);
   size_t extra = 0;
   if (nn->layer_type[L] == LAYER_TYPE_CNN)
-    extra = NN_CONV_PAIRS ? 2 * (size_t)group_len + 3 + 2 * 2 * ((size_t)group_len / 4 * 4) : (size_t)group_len;
+    extra = NN_CONV_PAIRS ? 2 * (size_t)group_len + 3 + 2 * 2 * (((size_t)group_len + 3) / 4 * 4) : (size_t)group_len;
   else if (nn_is_recurrent_layer_type(nn->layer_type[L]))
     extra = nn->width[L];
   return (size_t)nn->width[L - 1] + extra;
@@ -5600,35 +5600,51 @@ static NN_ALWAYS_INLINE void nn_conv_field(const cnn_t *cnn, const uint8_t *q, u
 }
 
 #if NN_CONV_PAIRS
-// Widens n bytes (n a multiple of 4) to 16 bits, two to a word, in the
-// order SXTB16 splits a word of weights: for each 4 bytes b0..b3, a word
-// of (b0, b2), then one of (b1, b3), so that SMLAD pairs them up.
-static NN_ALWAYS_INLINE void nn_widen_u8(const uint8_t *b, uint32_t *wide, int n)
+// Widens two fields of len bytes, b and c, to 16 bits, two to a word, in
+// the order SXTB16 splits a word of weights, and interleaved: for each 4
+// bytes, a word of b's (b0, b2), one of (b1, b3), then c's two, so that
+// one pointer serves both and SMLAD pairs them up with weights. The last
+// group of 4 is padded with zeros, which add nothing to a sum.
+static NN_ALWAYS_INLINE void nn_widen_pair_u8(const uint8_t *b, const uint8_t *c, int len, uint32_t *wide)
 {
-    for (int k = 0; k < n; k += 4) {
-        uint32_t a;
-        memcpy(&a, b + k, 4);
-        wide[k / 2] = __uxtb16(a);
-        wide[k / 2 + 1] = __uxtb16(__ror(a, 8));
+    const int n4 = len / 4 * 4;
+    for (int k = 0; k < n4; k += 4, wide += 4) {
+        uint32_t x, y;
+        memcpy(&x, b + k, 4);
+        memcpy(&y, c + k, 4);
+        wide[0] = __uxtb16(x);
+        wide[1] = __uxtb16(__ror(x, 8));
+        wide[2] = __uxtb16(y);
+        wide[3] = __uxtb16(__ror(y, 8));
+    }
+    if (n4 < len) {
+        uint32_t x = 0, y = 0;
+        for (int t = n4; t < len; ++t) {
+            x |= (uint32_t)b[t] << (8 * (t - n4));
+            y |= (uint32_t)c[t] << (8 * (t - n4));
+        }
+        wide[0] = __uxtb16(x);
+        wide[1] = __uxtb16(__ror(x, 8));
+        wide[2] = __uxtb16(y);
+        wide[3] = __uxtb16(__ror(y, 8));
     }
 }
 
-// The integer dot products of two weight rows w0 and w1 with two widened
-// fields p and r (see nn_widen_u8()), over their first n4 bytes (a
-// multiple of 4): s = {w0.p, w0.r, w1.p, w1.r}. Each word of weights is
+// The integer dot products of two weight rows w0 and w1 with two fields p
+// and r, widened together by nn_widen_pair_u8(), over their first n bytes
+// (a multiple of 4): s = {w0.p, w0.r, w1.p, w1.r}. Each word of weights is
 // loaded and split once and feeds two SMLADs, and each widened word feeds
 // two: 1.9 cycles per multiply-add on a Cortex-M33.
-static NN_ALWAYS_INLINE void nn_dot2x2_q15(const uint32_t *p, const uint32_t *r, const int8_t *w0, const int8_t *w1,
-                                           int n4, int32_t s[4])
+static NN_ALWAYS_INLINE void nn_dot2x2_q15(const uint32_t *pr, const int8_t *w0, const int8_t *w1, int n, int32_t s[4])
 {
     int32_t s00 = 0, s01 = 0, s10 = 0, s11 = 0;
-    for (int k = 0; k < n4; k += 4) {
+    for (int k = 0; k < n; k += 4, pr += 4) {
         uint32_t a, b;
         memcpy(&a, w0 + k, 4);
         memcpy(&b, w1 + k, 4);
         const uint32_t a02 = __sxtb16(a), a13 = __sxtb16(__ror(a, 8));
         const uint32_t b02 = __sxtb16(b), b13 = __sxtb16(__ror(b, 8));
-        const uint32_t p02 = p[k / 2], p13 = p[k / 2 + 1], r02 = r[k / 2], r13 = r[k / 2 + 1];
+        const uint32_t p02 = pr[0], p13 = pr[1], r02 = pr[2], r13 = pr[3];
         s00 = __smlad(a13, p13, __smlad(a02, p02, s00));
         s01 = __smlad(a13, r13, __smlad(a02, r02, s01));
         s10 = __smlad(b13, p13, __smlad(b02, p02, s10));
@@ -5638,6 +5654,61 @@ static NN_ALWAYS_INLINE void nn_dot2x2_q15(const uint32_t *p, const uint32_t *r,
     s[1] = s01;
     s[2] = s10;
     s[3] = s11;
+}
+
+// What nn_conv_pair_channels() needs of a quantized CNN layer, fixed for
+// one call of nn_conv2d(): the two pixels' fields, widened and not, and
+// the layer's weights, scales, and outputs. n4 is field_len rounded down
+// to a multiple of 4, n4up up.
+typedef struct {
+    const uint32_t *wide;
+    const uint8_t *field0, *field1;
+    const int8_t *wq;
+    const int32_t *weight_sum;
+    const float *weight_scale, *bias;
+    float *preact;
+    float in_scale;
+    int32_t zero_point;
+    int field_len, n4, n4up, out_c, plane_out;
+} nn_conv_pairs_t;
+
+// Every output channel of two output pixels, o0 and o1, two channels at a
+// time (the last one twice, if their number is odd). A function of its
+// own, not inlined: inside nn_conv2d()'s loops, with their variables
+// live too, the compiler kept more of this one's on the stack.
+static __attribute__((noinline)) void nn_conv_pair_channels(const nn_conv_pairs_t *c, int o0, int o1)
+{
+    const int field_len = c->field_len;
+    for (int oc = 0; oc < c->out_c; oc += 2) {
+        const int oc1 = oc + 1 < c->out_c ? oc + 1 : oc;
+        const int8_t *w0 = c->wq + (size_t)oc * field_len, *w1 = c->wq + (size_t)oc1 * field_len;
+        int32_t s[4];
+        if (oc1 + 1 < c->out_c) {
+            // Up to the next multiple of 4: the weights past this row are
+            // the next row's, and meet the field's zero padding.
+            nn_dot2x2_q15(c->wide, w0, w1, c->n4up, s);
+        } else {
+            // The last row: not past the end of the weights.
+            const int n4 = c->n4;
+            nn_dot2x2_q15(c->wide, w0, w1, n4, s);
+            for (int t = n4; t < field_len; ++t) {
+                s[0] += (int32_t)c->field0[t] * w0[t];
+                s[1] += (int32_t)c->field1[t] * w0[t];
+                s[2] += (int32_t)c->field0[t] * w1[t];
+                s[3] += (int32_t)c->field1[t] * w1[t];
+            }
+        }
+        // Channel oc1 last, so a repeated channel or pixel writes the same
+        // value twice.
+        const int32_t z0 = c->zero_point * c->weight_sum[oc], z1 = c->zero_point * c->weight_sum[oc1];
+        const float k0 = c->in_scale * c->weight_scale[oc], b0 = c->bias[oc];
+        const float k1 = c->in_scale * c->weight_scale[oc1], b1 = c->bias[oc1];
+        float *p0 = c->preact + oc * c->plane_out, *p1 = c->preact + oc1 * c->plane_out;
+        p0[o0] = (float)(s[0] - z0) * k0 + b0;
+        p0[o1] = (float)(s[1] - z0) * k0 + b0;
+        p1[o0] = (float)(s[2] - z1) * k1 + b1;
+        p1[o1] = (float)(s[3] - z1) * k1 + b1;
+    }
 }
 #endif
 
@@ -5692,40 +5763,20 @@ void nn_conv2d(nn_t *nn, int layer)
 #if NN_CONV_PAIRS
         // Two pixels of a row (the last one twice, if the row's odd) by two
         // output channels (the last one twice, if their number is odd) at a
-        // time: see NN_CONV_PAIRS. The fields' whole groups of 4 bytes are
-        // widened; the last field_len % 4 bytes stay bytes.
+        // time: see NN_CONV_PAIRS. Both fields are widened together, the
+        // last group of 4 bytes padded with zeros.
         uint8_t *field1 = field + field_len;
-        uint32_t *wide0 = (uint32_t *)(((uintptr_t)(field1 + field_len) + 3) & ~(uintptr_t)3);
-        const int n4 = field_len / 4 * 4;
-        uint32_t *wide1 = wide0 + n4 / 2;
+        uint32_t *wide = (uint32_t *)(((uintptr_t)(field1 + field_len) + 3) & ~(uintptr_t)3);
+        const nn_conv_pairs_t pc = {wide, field, field1, wq, nn->weight_sum[layer], nn->weight_scale[layer],
+                                    nn->bias[layer], nn->preact[layer], in_scale, zero_point, field_len,
+                                    field_len / 4 * 4, (field_len + 3) / 4 * 4, out_c, plane_out};
         for (int oy = 0; oy < y_out; ++oy) {
             for (int ox = 0; ox < x_out; ox += 2) {
                 const int ox1 = ox + 1 < x_out ? ox + 1 : ox;
                 nn_conv_field(cnn, q, field, pad, oy, ox);
                 nn_conv_field(cnn, q, field1, pad, oy, ox1);
-                nn_widen_u8(field, wide0, n4);
-                nn_widen_u8(field1, wide1, n4);
-                const int o0 = oy * x_out + ox, o1 = oy * x_out + ox1;
-                for (int oc = 0; oc < out_c; oc += 2) {
-                    const int oc1 = oc + 1 < out_c ? oc + 1 : oc;
-                    const int8_t *w0 = wq + (size_t)oc * field_len, *w1 = wq + (size_t)oc1 * field_len;
-                    int32_t s[4];
-                    nn_dot2x2_q15(wide0, wide1, w0, w1, n4, s);
-                    for (int t = n4; t < field_len; ++t) {
-                        s[0] += (int32_t)field[t] * w0[t];
-                        s[1] += (int32_t)field1[t] * w0[t];
-                        s[2] += (int32_t)field[t] * w1[t];
-                        s[3] += (int32_t)field1[t] * w1[t];
-                    }
-                    // Channel oc1 last, so a repeated channel or pixel
-                    // writes the same value twice.
-                    const int ch[4] = {oc, oc, oc1, oc1}, px[4] = {o0, o1, o0, o1};
-                    for (int t = 0; t < 4; ++t) {
-                        const int32_t acc = s[t] - zero_point * nn->weight_sum[layer][ch[t]];
-                        nn->preact[layer][ch[t] * plane_out + px[t]] =
-                            (float)acc * (in_scale * nn->weight_scale[layer][ch[t]]) + nn->bias[layer][ch[t]];
-                    }
-                }
+                nn_widen_pair_u8(field, field1, field_len, wide);
+                nn_conv_pair_channels(&pc, oy * x_out + ox, oy * x_out + ox1);
             }
         }
 #else
