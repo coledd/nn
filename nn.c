@@ -45,6 +45,19 @@
 #define NN_CONV_PAIRS 0
 #endif
 
+// How a quantized FC layer's integer dot products run. With NN_FC_QUADS
+// 1 (a CPU with the Arm DSP extension), the layer's inputs are widened to
+// 16 bits once, and four rows of weights taken against them at a time,
+// so each widened input word loaded feeds four SMLADs (see
+// nn_dot4_q15()). It needs room for the widened inputs in
+// nn->input_quantized. Otherwise, a row at a time, with nn_dot_u8_s8().
+// Both give the same integer sums, so the same outputs.
+#if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
+#define NN_FC_QUADS 1
+#else
+#define NN_FC_QUADS 0
+#endif
+
 // Private functions
 
 // First 4 bytes of every binary model file, so nn_load_model() can tell a
@@ -801,8 +814,9 @@ static bool nn_int8_layer_type(uint8_t layer_type)
 // The bytes of nn->input_quantized an 8-bit layer L uses: its inputs; for
 // a CNN layer, after them, one output pixel's receptive field (see
 // nn_conv2d()), or with NN_CONV_PAIRS, two, and both again widened to 16
-// bits, 4-byte aligned; for a recurrent layer, after them, its previous
-// state.
+// bits, 4-byte aligned; for an FC layer with NN_FC_QUADS, after them, the
+// same widened to 16 bits, 4-byte aligned; for a recurrent layer, after
+// them, its previous state.
 static size_t nn_int8_buffer_size(nn_t *nn, int L)
 {
   int groups, group_len;
@@ -812,6 +826,8 @@ static size_t nn_int8_buffer_size(nn_t *nn, int L)
     extra = NN_CONV_PAIRS ? 2 * (size_t)group_len + 3 + 2 * 2 * (((size_t)group_len + 3) / 4 * 4) : (size_t)group_len;
   else if (nn_is_recurrent_layer_type(nn->layer_type[L]))
     extra = nn->width[L];
+  else if (NN_FC_QUADS && (nn->layer_type[L] == LAYER_TYPE_FC || nn->layer_type[L] == LAYER_TYPE_OUTPUT))
+    extra = 3 + 2 * ((size_t)nn->width[L - 1] / 4 * 4);
   return (size_t)nn->width[L - 1] + extra;
 }
 
@@ -1919,6 +1935,66 @@ static NN_ALWAYS_INLINE int32_t nn_dot_u8_s8(const uint8_t *q, const int8_t *w, 
   return s0 + s1;
 }
 
+#if NN_FC_QUADS
+// Widens n bytes (n a multiple of 4) to 16 bits, two to a word, in the
+// order SXTB16 splits a word of weights: for each 4 bytes, a word of
+// (b0, b2), then one of (b1, b3), so that SMLAD pairs them up.
+static void nn_widen_u8(const uint8_t *b, int n, uint32_t *wide)
+{
+  for (int k = 0; k < n; k += 4, wide += 2) {
+    uint32_t x;
+    memcpy(&x, b + k, 4);
+    wide[0] = __uxtb16(x);
+    wide[1] = __uxtb16(__ror(x, 8));
+  }
+}
+
+// SXTB16 of a word rotated right by 8 bits, as the one instruction it is
+// (the rotation is part of it), where gcc emits two, and uses a register
+// more for it: in nn_dot4_q15()'s loop, one too many.
+static NN_ALWAYS_INLINE uint32_t nn_sxtb16_ror8(uint32_t x)
+{
+#if defined(__GNUC__) || defined(__clang__)
+  uint32_t r;
+  __asm__("sxtb16 %0, %1, ror #8" : "=r"(r) : "r"(x));
+  return r;
+#else
+  return __sxtb16(__ror(x, 8));
+#endif
+}
+
+// The integer dot products of four weight rows, w and the next three,
+// row_len apart, with inputs widened by nn_widen_u8(), over their first
+// n4 bytes (a multiple of 4), into s. Each widened word loaded feeds four
+// SMLADs: on a Cortex-M33, a 784-input layer of 128 rows takes 337K
+// cycles from flash, against 387K a row at a time.
+static __attribute__((noinline)) void nn_dot4_q15(const uint32_t *x, const int8_t *w, int row_len, int n4,
+                                                  int32_t s[4])
+{
+  // Two pointers, each for two rows, the second row_len on: four would
+  // leave too few registers, and the loop would keep some on the stack.
+  const int8_t *w0 = w, *w2 = w + 2 * (size_t)row_len;
+  const int8_t *const end = w + n4;
+  int32_t s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+  for (; w0 < end; w0 += 4, w2 += 4, x += 2) {
+    const uint32_t x02 = x[0], x13 = x[1];
+    uint32_t a, b, c, d;
+    memcpy(&a, w0, 4);
+    memcpy(&b, w0 + row_len, 4);
+    memcpy(&c, w2, 4);
+    memcpy(&d, w2 + row_len, 4);
+    s0 = __smlad(nn_sxtb16_ror8(a), x13, __smlad(__sxtb16(a), x02, s0));
+    s1 = __smlad(nn_sxtb16_ror8(b), x13, __smlad(__sxtb16(b), x02, s1));
+    s2 = __smlad(nn_sxtb16_ror8(c), x13, __smlad(__sxtb16(c), x02, s2));
+    s3 = __smlad(nn_sxtb16_ror8(d), x13, __smlad(__sxtb16(d), x02, s3));
+  }
+  s[0] = s0;
+  s[1] = s1;
+  s[2] = s2;
+  s[3] = s3;
+}
+#endif
+
 // A quantized recurrent layer i's weight rows times its 8-bit inputs x
 // (nn->neuron[i - 1]) and previous state h, each quantized with its own
 // scale and zero point -- their ranges can differ widely -- for every row
@@ -1989,7 +2065,32 @@ static void forward_propagation(nn_t *nn, bool training)
             // (sum(q * w) - zero point * sum(w)) * both scales.
             int32_t zero_point;
             const float in_scale = nn_quantize_inputs(nn->neuron[i - 1], row_len, nn->input_quantized, &zero_point);
-            for (j = 0; j < width_i; j++) {
+            j = 0;
+#if NN_FC_QUADS
+            // Four rows at a time: see NN_FC_QUADS. The last row_len % 4
+            // inputs a byte at a time, and the last width_i % 4 rows
+            // below. Not for fewer than 8 rows: widening the inputs costs
+            // about as much as one group of four saves.
+            if (width_i >= 8) {
+              const uint8_t *q = nn->input_quantized;
+              uint32_t *wide = (uint32_t *)(((uintptr_t)(q + row_len) + 3) & ~(uintptr_t)3);
+              const int n4 = row_len / 4 * 4;
+              nn_widen_u8(q, n4, wide);
+              for (; j + 4 <= width_i; j += 4) {
+                const int8_t *w = nn->weight_quantized[i] + (size_t)j * row_len;
+                int32_t s[4];
+                nn_dot4_q15(wide, w, row_len, n4, s);
+                for (int t = 0; t < 4; t++) {
+                  const int8_t *wt = w + (size_t)t * row_len;
+                  for (k = n4; k < row_len; k++)
+                    s[t] += (int32_t)q[k] * wt[k];
+                  const int32_t acc = s[t] - zero_point * nn->weight_sum[i][j + t];
+                  nn->preact[i][j + t] = (float)acc * (in_scale * nn->weight_scale[i][j + t]) + nn->bias[i][j + t];
+                }
+              }
+            }
+#endif
+            for (; j < width_i; j++) {
               const int32_t acc = nn_dot_u8_s8(nn->input_quantized, nn->weight_quantized[i] + j * row_len, row_len) -
                                   zero_point * nn->weight_sum[i][j];
               nn->preact[i][j] = (float)acc * (in_scale * nn->weight_scale[i][j]) + nn->bias[i][j];
