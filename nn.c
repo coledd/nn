@@ -5536,27 +5536,57 @@ bool nn_prune_lightest_neuron(nn_t *nn)
 // Copies output pixel (oy, ox)'s receptive field from a CNN layer's
 // quantized inputs q into `field`, contiguous, in the weights' own order:
 // every input channel's kernel_size^2 window. A padding tap gets `pad`,
-// the zero point, which stands for 0.
+// the zero point, which stands for 0. The rows are a few bytes each (5,
+// for a 5x5 kernel), too short for memcpy() and memset(): on a Cortex-M33
+// their calls took 66 cycles a row. So a window wholly inside the input
+// copies 4 bytes at a time, then the rest, and one at the border takes
+// each byte from the input or the padding. k is the kernel size, a
+// constant where nn_conv_field() below can make it one, so that a row's
+// copy is a load and store or two rather than a loop.
+static NN_ALWAYS_INLINE void nn_conv_field_k(const cnn_t *cnn, const uint8_t *q, uint8_t *field, uint8_t pad, int oy,
+                                             int ox, const int k)
+{
+    const int in_h = cnn->in_h, in_w = cnn->in_w, in_c = cnn->in_channels;
+    const int in_y0 = oy * cnn->stride - cnn->padding, in_x0 = ox * cnn->stride - cnn->padding;
+    const int plane = in_h * in_w;
+    if (in_y0 >= 0 && in_x0 >= 0 && in_y0 + k <= in_h && in_x0 + k <= in_w) {
+        for (int ic = 0; ic < in_c; ++ic) {
+            const uint8_t *src = q + ic * plane + in_y0 * in_w + in_x0;
+            for (int ky = 0; ky < k; ++ky, src += in_w, field += k) {
+                int kx = 0;
+                for (; kx + 4 <= k; kx += 4) {
+                    uint32_t v;
+                    memcpy(&v, src + kx, 4);
+                    memcpy(field + kx, &v, 4);
+                }
+                for (; kx < k; ++kx)
+                    field[kx] = src[kx];
+            }
+        }
+        return;
+    }
+    for (int ic = 0; ic < in_c; ++ic) {
+        for (int ky = 0; ky < k; ++ky, field += k) {
+            const int y = in_y0 + ky;
+            const uint8_t *row = q + ic * plane + y * in_w;
+            const bool y_in = y >= 0 && y < in_h;
+            for (int kx = 0; kx < k; ++kx) {
+                const int x = in_x0 + kx;
+                field[kx] = y_in && x >= 0 && x < in_w ? row[x] : pad;
+            }
+        }
+    }
+}
+
+// nn_conv_field_k() with a constant kernel size for the common ones: 2
+// to 3 times faster on a Cortex-M33 than with a variable one.
 static NN_ALWAYS_INLINE void nn_conv_field(const cnn_t *cnn, const uint8_t *q, uint8_t *field, uint8_t pad, int oy,
                                            int ox)
 {
-    const int k = cnn->kernel_size, row_len = k * k, in_c = cnn->in_channels;
-    const int in_y0 = oy * cnn->stride - cnn->padding;
-    const int ky_start = in_y0 < 0 ? -in_y0 : 0;
-    const int ky_end = (in_y0 + k > cnn->in_h) ? (cnn->in_h - in_y0) : k;
-    const int in_x0 = ox * cnn->stride - cnn->padding;
-    const int kx_start = in_x0 < 0 ? -in_x0 : 0;
-    const int kx_end = (in_x0 + k > cnn->in_w) ? (cnn->in_w - in_x0) : k;
-    if (ky_start > 0 || kx_start > 0 || ky_end < k || kx_end < k)
-        memset(field, pad, (size_t)(in_c * row_len));
-    if (kx_end > kx_start) {
-        for (int ic = 0; ic < in_c; ++ic) {
-            const uint8_t *src = q + ic * cnn->in_h * cnn->in_w;
-            uint8_t *dst = field + ic * row_len;
-            for (int ky = ky_start; ky < ky_end; ++ky)
-                memcpy(dst + ky * k + kx_start, src + (in_y0 + ky) * cnn->in_w + in_x0 + kx_start,
-                       (size_t)(kx_end - kx_start));
-        }
+    switch (cnn->kernel_size) {
+        case 3: nn_conv_field_k(cnn, q, field, pad, oy, ox, 3); break;
+        case 5: nn_conv_field_k(cnn, q, field, pad, oy, ox, 5); break;
+        default: nn_conv_field_k(cnn, q, field, pad, oy, ox, cnn->kernel_size); break;
     }
 }
 
