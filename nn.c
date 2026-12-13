@@ -1043,75 +1043,48 @@ static void nn_batch_apply(nn_t *nn, float rate)
 // activation function of its own -- preact[layer] simply mirrors neuron[layer]
 // so the generic activation-derivative machinery in nn_train() (with
 // nn->activation[layer] set to ACTIVATION_FUNCTION_TYPE_LINEAR) is a no-op.
-void nn_pool_forward(nn_t *nn, int layer)
+// One pooling layer's forward pass, with its pooling type and window size
+// as constants where nn_pool_forward() can make them so: a 2x2 max pool
+// took 107 cycles an output on a Cortex-M33 with both read from the layer
+// and a switch on the type per output. The windows are read in the same
+// order as ever, so the outputs and winners are the same.
+static NN_ALWAYS_INLINE void nn_pool_forward_k(nn_t *nn, int layer, const pooling_type_t type, const int psize)
 {
-  pool_t *pool = nn->config[layer];
-  const int channels = pool->channels;
-  const int psize = pool->pool_size;
-  const int stride = pool->stride;
-  const int x_out = pool->out_w;
-  const int y_out = pool->out_h;
-  const int plane_out = x_out * y_out;
-  const int plane_in = pool->in_w * pool->in_h;
-  // Sanity-check shapes
-  if ((channels <= 0) || ((uint32_t)channels * plane_out != nn->width[layer])) {
-    fprintf(stderr, "pool2d: inconsistent shape (channels=%d, plane_out=%d, width[%d]=%" PRIu32 ")\n", channels, plane_out, layer, nn->width[layer]);
-    return;
-  }
+  const pool_t *pool = nn->config[layer];
+  const int channels = pool->channels, stride = pool->stride, in_w = pool->in_w;
+  const int x_out = pool->out_w, y_out = pool->out_h;
+  const int plane_in = in_w * pool->in_h;
   const float *in = nn->neuron[layer - 1];
   float *out = nn->neuron[layer];
   float *pre = nn->preact[layer];
   int *argmax = nn->pool_argmax[layer]; // NULL unless MIN/MAX pooling
-
+  int oidx = 0;
   for (int c = 0; c < channels; ++c) {
     for (int oy = 0; oy < y_out; ++oy) {
-      const int in_y = oy * stride;
-      for (int ox = 0; ox < x_out; ++ox) {
-        const int in_x = ox * stride;
-        const int oidx = c * plane_out + oy * x_out + ox;
+      for (int ox = 0; ox < x_out; ++ox, ++oidx) {
+        // The window's first input, and its index in the previous layer.
+        const int first = c * plane_in + oy * stride * in_w + ox * stride;
+        const float *win = in + first;
         float result = 0.0f;
         int winner = -1;
-        switch (pool->pooling_type) {
-          case POOLING_TYPE_MAX: {
-            float best = -FLT_MAX;
-            for (int ky = 0; ky < psize; ++ky) {
-              for (int kx = 0; kx < psize; ++kx) {
-                int in_idx = c * plane_in + (in_y + ky) * pool->in_w + (in_x + kx);
-                if (in[in_idx] > best) {
-                  best = in[in_idx];
-                  winner = in_idx;
-                }
+        if (type == POOLING_TYPE_MAX || type == POOLING_TYPE_MIN) {
+          float best = type == POOLING_TYPE_MAX ? -FLT_MAX : FLT_MAX;
+          for (int ky = 0; ky < psize; ++ky) {
+            for (int kx = 0; kx < psize; ++kx) {
+              const float v = win[ky * in_w + kx];
+              if (type == POOLING_TYPE_MAX ? v > best : v < best) {
+                best = v;
+                winner = first + ky * in_w + kx;
               }
             }
-            result = best;
-            break;
           }
-          case POOLING_TYPE_MIN: {
-            float best = FLT_MAX;
-            for (int ky = 0; ky < psize; ++ky) {
-              for (int kx = 0; kx < psize; ++kx) {
-                int in_idx = c * plane_in + (in_y + ky) * pool->in_w + (in_x + kx);
-                if (in[in_idx] < best) {
-                  best = in[in_idx];
-                  winner = in_idx;
-                }
-              }
-            }
-            result = best;
-            break;
-          }
-          case POOLING_TYPE_AVG: {
-            float sum = 0.0f;
-            for (int ky = 0; ky < psize; ++ky)
-              for (int kx = 0; kx < psize; ++kx)
-                sum += in[c * plane_in + (in_y + ky) * pool->in_w + (in_x + kx)];
-            result = sum / (float)(psize * psize);
-            break;
-          }
-          case POOLING_TYPE_NONE:
-          default:
-            result = 0.0f;
-            break;
+          result = best;
+        } else if (type == POOLING_TYPE_AVG) {
+          float sum = 0.0f;
+          for (int ky = 0; ky < psize; ++ky)
+            for (int kx = 0; kx < psize; ++kx)
+              sum += win[ky * in_w + kx];
+          result = sum / (float)(psize * psize);
         }
         out[oidx] = result;
         pre[oidx] = result;
@@ -1121,11 +1094,47 @@ void nn_pool_forward(nn_t *nn, int layer)
         // the gradient into the window instead of to index -1, before the
         // start of the previous layer's buffer.
         if (winner < 0)
-          winner = c * plane_in + in_y * pool->in_w + in_x;
+          winner = first;
         if (argmax)
           argmax[oidx] = winner;
       }
     }
+  }
+}
+
+void nn_pool_forward(nn_t *nn, int layer)
+{
+  const pool_t *pool = nn->config[layer];
+  const int channels = pool->channels;
+  const int plane_out = pool->out_w * pool->out_h;
+  // Sanity-check shapes
+  if ((channels <= 0) || ((uint32_t)channels * plane_out != nn->width[layer])) {
+    fprintf(stderr, "pool2d: inconsistent shape (channels=%d, plane_out=%d, width[%d]=%" PRIu32 ")\n", channels, plane_out, layer, nn->width[layer]);
+    return;
+  }
+  const int psize = pool->pool_size;
+  switch (pool->pooling_type) {
+    case POOLING_TYPE_MAX:
+      if (psize == 2)
+        nn_pool_forward_k(nn, layer, POOLING_TYPE_MAX, 2);
+      else
+        nn_pool_forward_k(nn, layer, POOLING_TYPE_MAX, psize);
+      break;
+    case POOLING_TYPE_MIN:
+      if (psize == 2)
+        nn_pool_forward_k(nn, layer, POOLING_TYPE_MIN, 2);
+      else
+        nn_pool_forward_k(nn, layer, POOLING_TYPE_MIN, psize);
+      break;
+    case POOLING_TYPE_AVG:
+      // Not with a constant 2: gcc's -Ofast then adds the four in another
+      // order, which rounds differently.
+      nn_pool_forward_k(nn, layer, POOLING_TYPE_AVG, psize);
+      break;
+    case POOLING_TYPE_NONE:
+    default:
+      nn_pool_forward_k(nn, layer, POOLING_TYPE_NONE, psize);
+      break;
   }
 }
 
