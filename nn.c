@@ -30,6 +30,17 @@
 #define NN_ALWAYS_INLINE inline
 #endif
 
+#if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
+// x rotated right by 8 bits, for the DSP intrinsics' byte pairs. Not
+// ACLE's __ror(), which older arm_acle.h headers don't have; compilers
+// make this the same single ROR, or fold it into the SXTB16 or UXTB16
+// that takes it.
+static NN_ALWAYS_INLINE uint32_t nn_ror8(uint32_t x)
+{
+  return (x >> 8) | (x << 24);
+}
+#endif
+
 // How a quantized CNN layer's integer dot products run. With
 // NN_CONV_PAIRS 1 (a CPU with the Arm DSP extension, a Cortex-M33 say),
 // two output pixels' receptive fields are widened to 16 bits once, and
@@ -1927,9 +1938,9 @@ static NN_ALWAYS_INLINE int32_t nn_dot_u8_s8(const uint8_t *q, const int8_t *w, 
     memcpy(&c, q + k + 4, 4);
     memcpy(&d, w + k + 4, 4);
     s0 = __smlad(__uxtb16(a), __sxtb16(b), s0);
-    s0 = __smlad(__uxtb16(__ror(a, 8)), __sxtb16(__ror(b, 8)), s0);
+    s0 = __smlad(__uxtb16(nn_ror8(a)), __sxtb16(nn_ror8(b)), s0);
     s1 = __smlad(__uxtb16(c), __sxtb16(d), s1);
-    s1 = __smlad(__uxtb16(__ror(c, 8)), __sxtb16(__ror(d, 8)), s1);
+    s1 = __smlad(__uxtb16(nn_ror8(c)), __sxtb16(nn_ror8(d)), s1);
   }
 #endif
   for (; k < n; k++)
@@ -1947,7 +1958,7 @@ static void nn_widen_u8(const uint8_t *b, int n, uint32_t *wide)
     uint32_t x;
     memcpy(&x, b + k, 4);
     wide[0] = __uxtb16(x);
-    wide[1] = __uxtb16(__ror(x, 8));
+    wide[1] = __uxtb16(nn_ror8(x));
   }
 }
 
@@ -1961,7 +1972,7 @@ static NN_ALWAYS_INLINE uint32_t nn_sxtb16_ror8(uint32_t x)
   __asm__("sxtb16 %0, %1, ror #8" : "=r"(r) : "r"(x));
   return r;
 #else
-  return __sxtb16(__ror(x, 8));
+  return __sxtb16(nn_ror8(x));
 #endif
 }
 
@@ -5764,9 +5775,9 @@ static NN_ALWAYS_INLINE void nn_widen_pair_u8(const uint8_t *b, const uint8_t *c
         memcpy(&x, b + k, 4);
         memcpy(&y, c + k, 4);
         wide[0] = __uxtb16(x);
-        wide[1] = __uxtb16(__ror(x, 8));
+        wide[1] = __uxtb16(nn_ror8(x));
         wide[2] = __uxtb16(y);
-        wide[3] = __uxtb16(__ror(y, 8));
+        wide[3] = __uxtb16(nn_ror8(y));
     }
     if (n4 < len) {
         uint32_t x = 0, y = 0;
@@ -5775,9 +5786,9 @@ static NN_ALWAYS_INLINE void nn_widen_pair_u8(const uint8_t *b, const uint8_t *c
             y |= (uint32_t)c[t] << (8 * (t - n4));
         }
         wide[0] = __uxtb16(x);
-        wide[1] = __uxtb16(__ror(x, 8));
+        wide[1] = __uxtb16(nn_ror8(x));
         wide[2] = __uxtb16(y);
-        wide[3] = __uxtb16(__ror(y, 8));
+        wide[3] = __uxtb16(nn_ror8(y));
     }
 }
 
@@ -5793,8 +5804,8 @@ static NN_ALWAYS_INLINE void nn_dot2x2_q15(const uint32_t *pr, const int8_t *w0,
         uint32_t a, b;
         memcpy(&a, w0 + k, 4);
         memcpy(&b, w1 + k, 4);
-        const uint32_t a02 = __sxtb16(a), a13 = __sxtb16(__ror(a, 8));
-        const uint32_t b02 = __sxtb16(b), b13 = __sxtb16(__ror(b, 8));
+        const uint32_t a02 = __sxtb16(a), a13 = __sxtb16(nn_ror8(a));
+        const uint32_t b02 = __sxtb16(b), b13 = __sxtb16(nn_ror8(b));
         const uint32_t p02 = pr[0], p13 = pr[1], r02 = pr[2], r13 = pr[3];
         s00 = __smlad(a13, p13, __smlad(a02, p02, s00));
         s01 = __smlad(a13, r13, __smlad(a02, r02, s01));
