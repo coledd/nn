@@ -45,17 +45,18 @@
 #define NN_CONV_PAIRS 0
 #endif
 
-// How a quantized FC layer's integer dot products run. With NN_FC_QUADS
-// 1 (a CPU with the Arm DSP extension), the layer's inputs are widened to
-// 16 bits once, and four rows of weights taken against them at a time,
-// so each widened input word loaded feeds four SMLADs (see
-// nn_dot4_q15()). It needs room for the widened inputs in
-// nn->input_quantized. Otherwise, a row at a time, with nn_dot_u8_s8().
+// How quantized FC and recurrent layers' integer dot products run. With
+// NN_ROW_QUADS 1 (a CPU with the Arm DSP extension), the layer's inputs
+// (and a recurrent layer's previous state) are widened to 16 bits once,
+// and four rows of weights taken against them at a time, so each widened
+// input word loaded feeds four SMLADs (see nn_dot4_q15()). It needs room
+// for the widened inputs in nn->input_quantized. Otherwise, a row at a
+// time, with nn_dot_u8_s8().
 // Both give the same integer sums, so the same outputs.
 #if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
-#define NN_FC_QUADS 1
+#define NN_ROW_QUADS 1
 #else
-#define NN_FC_QUADS 0
+#define NN_ROW_QUADS 0
 #endif
 
 // Private functions
@@ -814,9 +815,10 @@ static bool nn_int8_layer_type(uint8_t layer_type)
 // The bytes of nn->input_quantized an 8-bit layer L uses: its inputs; for
 // a CNN layer, after them, one output pixel's receptive field (see
 // nn_conv2d()), or with NN_CONV_PAIRS, two, and both again widened to 16
-// bits, 4-byte aligned; for an FC layer with NN_FC_QUADS, after them, the
+// bits, 4-byte aligned; for an FC layer with NN_ROW_QUADS, after them, the
 // same widened to 16 bits, 4-byte aligned; for a recurrent layer, after
-// them, its previous state.
+// them, its previous state, and with NN_ROW_QUADS, both widened, 4-byte
+// aligned.
 static size_t nn_int8_buffer_size(nn_t *nn, int L)
 {
   int groups, group_len;
@@ -825,8 +827,8 @@ static size_t nn_int8_buffer_size(nn_t *nn, int L)
   if (nn->layer_type[L] == LAYER_TYPE_CNN)
     extra = NN_CONV_PAIRS ? 2 * (size_t)group_len + 3 + 2 * 2 * (((size_t)group_len + 3) / 4 * 4) : (size_t)group_len;
   else if (nn_is_recurrent_layer_type(nn->layer_type[L]))
-    extra = nn->width[L];
-  else if (NN_FC_QUADS && (nn->layer_type[L] == LAYER_TYPE_FC || nn->layer_type[L] == LAYER_TYPE_OUTPUT))
+    extra = nn->width[L] + (NN_ROW_QUADS ? 3 + 2 * ((size_t)nn->width[L - 1] / 4 * 4 + (size_t)nn->width[L] / 4 * 4) : 0);
+  else if (NN_ROW_QUADS && (nn->layer_type[L] == LAYER_TYPE_FC || nn->layer_type[L] == LAYER_TYPE_OUTPUT))
     extra = 3 + 2 * ((size_t)nn->width[L - 1] / 4 * 4);
   return (size_t)nn->width[L - 1] + extra;
 }
@@ -1935,7 +1937,7 @@ static NN_ALWAYS_INLINE int32_t nn_dot_u8_s8(const uint8_t *q, const int8_t *w, 
   return s0 + s1;
 }
 
-#if NN_FC_QUADS
+#if NN_ROW_QUADS
 // Widens n bytes (n a multiple of 4) to 16 bits, two to a word, in the
 // order SXTB16 splits a word of weights: for each 4 bytes, a word of
 // (b0, b2), then one of (b1, b3), so that SMLAD pairs them up.
@@ -1995,6 +1997,26 @@ static __attribute__((noinline)) void nn_dot4_q15(const uint32_t *x, const int8_
 }
 #endif
 
+#if NN_ROW_QUADS
+// Row r of a quantized recurrent layer i (see nn_recurrent_int8()), from
+// its integer sums over the inputs, dx, and over the previous state, dh:
+// the same as nn_recurrent_int8()'s row-at-a-time loop.
+static NN_ALWAYS_INLINE void nn_recurrent_row(nn_t *nn, int i, int r, int32_t dx, int32_t dh, int32_t zx, int32_t zh,
+                                              float sx, float sh, float *pre, int split_from, float *recur)
+{
+  const int32_t *sum = nn->weight_sum[i];
+  const float ws = nn->weight_scale[i][r];
+  const float x_part = (float)(dx - zx * sum[2 * r]) * sx;
+  const float h_part = (float)(dh - zh * sum[2 * r + 1]) * sh;
+  if (r < split_from) {
+    pre[r] = (x_part + h_part) * ws + nn->bias[i][r];
+  } else {
+    pre[r] = x_part * ws + nn->bias[i][r];
+    recur[r - split_from] = h_part * ws;
+  }
+}
+#endif
+
 // A quantized recurrent layer i's weight rows times its 8-bit inputs x
 // (nn->neuron[i - 1]) and previous state h, each quantized with its own
 // scale and zero point -- their ranges can differ widely -- for every row
@@ -2014,9 +2036,37 @@ static void nn_recurrent_int8(nn_t *nn, int i, const float *h, float *pre, int s
   int32_t zx, zh;
   const float sx = nn_quantize_inputs(nn->neuron[i - 1], nx, qx, &zx);
   const float sh = nn_quantize_inputs(h, nh, qh, &zh);
+  const int8_t *wq = nn->weight_quantized[i];
+  int r = 0;
+#if NN_ROW_QUADS
+  // Four rows at a time, the inputs' and the state's sums apart: see
+  // NN_ROW_QUADS. Each part's last length % 4 values a byte at a time,
+  // and the last rows % 4 rows below. Not for fewer than 8 rows (see
+  // forward_propagation()'s FC layers).
+  if (rows >= 8) {
+    const int nx4 = nx / 4 * 4, nh4 = nh / 4 * 4;
+    uint32_t *wx = (uint32_t *)(((uintptr_t)(qh + nh) + 3) & ~(uintptr_t)3), *wh = wx + nx4 / 2;
+    nn_widen_u8(qx, nx4, wx);
+    nn_widen_u8(qh, nh4, wh);
+    for (; r + 4 <= rows; r += 4) {
+      const int8_t *w = wq + (size_t)r * row_len;
+      int32_t dx[4], dh[4];
+      nn_dot4_q15(wx, w, row_len, nx4, dx);
+      nn_dot4_q15(wh, w + nx, row_len, nh4, dh);
+      for (int t = 0; t < 4; t++) {
+        const int8_t *wt = w + (size_t)t * row_len;
+        for (int k = nx4; k < nx; k++)
+          dx[t] += (int32_t)qx[k] * wt[k];
+        for (int k = nh4; k < nh; k++)
+          dh[t] += (int32_t)qh[k] * wt[nx + k];
+        nn_recurrent_row(nn, i, r + t, dx[t], dh[t], zx, zh, sx, sh, pre, split_from, recur);
+      }
+    }
+  }
+#endif
   const int32_t *sum = nn->weight_sum[i];
-  for (int r = 0; r < rows; r++) {
-    const int8_t *w = nn->weight_quantized[i] + (size_t)r * row_len;
+  for (; r < rows; r++) {
+    const int8_t *w = wq + (size_t)r * row_len;
     const float ws = nn->weight_scale[i][r];
     const float x_part = (float)(nn_dot_u8_s8(qx, w, nx) - zx * sum[2 * r]) * sx;
     const float h_part = (float)(nn_dot_u8_s8(qh, w + nx, nh) - zh * sum[2 * r + 1]) * sh;
@@ -2066,8 +2116,8 @@ static void forward_propagation(nn_t *nn, bool training)
             int32_t zero_point;
             const float in_scale = nn_quantize_inputs(nn->neuron[i - 1], row_len, nn->input_quantized, &zero_point);
             j = 0;
-#if NN_FC_QUADS
-            // Four rows at a time: see NN_FC_QUADS. The last row_len % 4
+#if NN_ROW_QUADS
+            // Four rows at a time: see NN_ROW_QUADS. The last row_len % 4
             // inputs a byte at a time, and the last width_i % 4 rows
             // below. Not for fewer than 8 rows: widening the inputs costs
             // about as much as one group of four saves.
