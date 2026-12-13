@@ -10,7 +10,7 @@ make monitor    # in one terminal: print the board's console (Ctrl-C to stop)
 make flash      # in another: flash the board, which then runs the benchmark
 ```
 
-`make monitor` reads the STLINK's virtual COM port, `/dev/ttyACM0` unless you set `SERIAL=`: 115200 baud, 8N1. Any terminal program works as well (`picocom -b 115200 /dev/ttyACM0`). If you start it after flashing, press the board's reset button to run the benchmark again. A run takes about 10 seconds and looks like this (figures elided):
+`make monitor` reads the STLINK's virtual COM port, which it finds by its stable name, `/dev/serial/by-id/usb-STMicroelectronics_STLINK…`, rather than a `/dev/ttyACM` number, which depends on the order USB devices were plugged in and may be another device's port. With more than one STLINK, or to name the port yourself, set `SERIAL=`. It's 115200 baud, 8N1, and any terminal program works as well (`picocom -b 115200 /dev/serial/by-id/usb-STMicroelectronics_STLINK…`). If you start it after flashing, press the board's reset button to run the benchmark again. A run takes about 10 seconds and looks like this (figures elided):
 
 ```
 # switching to 160 MHz
@@ -40,7 +40,7 @@ The C loops are compiled as `nn.c` is, so they show what the compiler makes of e
 
 ## If something goes wrong
 
-- **Nothing on the console**: check the STLINK's ribbon cable is on CN4, and `SERIAL` names its port (`ls /dev/ttyACM*`). The first line, `# switching to 160 MHz`, is printed at the reset clock, before anything else is set up.
+- **Nothing on the console**: check the STLINK's ribbon cable is on CN4, and that `make monitor` found its port: it prints the `stty` command with the port's name (`ls /dev/serial/by-id` lists them). The first line, `# switching to 160 MHz`, is printed at the reset clock, before anything else is set up.
 - **`# switching to 160 MHz` and then nothing**: the switch to the PLL hung. Please report it, with the board's revision.
 - **`4 MHz: the PLL didn't start`**: a step of the switch timed out, and the benchmark ran at the reset clock instead. Cycle counts are still comparable among themselves, but flash is faster relative to the core at 4 MHz, so not to a 160 MHz run.
 - **`FAULT`** and registers: the program crashed. `pc` is where; `arm-none-eabi-addr2line -e bench_stwinbx1.elf <pc>` names the line.

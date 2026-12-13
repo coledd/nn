@@ -27,8 +27,11 @@ LDLIBS = -lm
 # installer puts it.
 PROGRAMMER ?= $(firstword $(shell command -v STM32_Programmer_CLI 2>/dev/null) \
 	$(wildcard $(HOME)/STMicroelectronics/STM32Cube/STM32CubeProgrammer/bin/STM32_Programmer_CLI))
-# The STLINK-V3's virtual COM port.
-SERIAL ?= /dev/ttyACM0
+# The STLINK's virtual COM port, by its stable name under
+# /dev/serial/by-id: a /dev/ttyACM number depends on the order USB
+# devices were plugged in, and may be another device's port. Empty if no
+# STLINK is plugged in; set SERIAL= to name one.
+SERIAL ?= $(firstword $(wildcard /dev/serial/by-id/usb-STMicroelectronics_STLINK*))
 
 COMMON = bench_device.c startup.c syscalls.c models.c ../../../nn.c
 HEADERS = board.h bench_models.h ../../../nn.h
@@ -84,6 +87,7 @@ flash-loops: loops_stwinbx1.elf
 # Raw 115200 8N1; Ctrl-C to stop. Start it before `make flash`, or press
 # the board's reset button after, to see the whole run.
 monitor:
+	@if [ -z "$(SERIAL)" ]; then echo "No STLINK found in /dev/serial/by-id: plug it in, or set SERIAL=/dev/ttyACMn"; exit 1; fi
 	stty -F $(SERIAL) 115200 raw -echo
 	cat $(SERIAL)
 
