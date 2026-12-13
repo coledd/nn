@@ -1530,6 +1530,79 @@ static bool nn_conv_backward_padded(nn_t *nn, int layer, float *grad_in)
     }
   return true;
 }
+
+// Weight gradient: sum[b] = the sum over o of l_b[o] * src[o], over the
+// grid.
+static NN_ALWAYS_INLINE void nn_conv_grid_wgrad4(float *sum, const float *restrict l0, const float *restrict l1,
+                                                 const float *restrict l2, const float *restrict l3,
+                                                 const float *restrict src, int n)
+{
+  float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+  for (int o = 0; o < n; ++o) {
+    const float x = src[o];
+    s0 += l0[o] * x;
+    s1 += l1[o] * x;
+    s2 += l2[o] * x;
+    s3 += l3[o] * x;
+  }
+  sum[0] = s0;
+  sum[1] = s1;
+  sum[2] = s2;
+  sum[3] = s3;
+}
+
+// A stride-1 CNN layer's weight gradients (nn->weight_adj[layer]), on the
+// padded grid (see nn_conv_grid()): the input with its padding in place,
+// and the loss on the grid with its extra columns zero, so each weight's
+// gradient is one sum over the whole grid. That adds the same terms as
+// the row loops, but in another order -- over the plane at once, not a
+// row at a time -- so the result can differ in its last bits. Returns
+// false, having done nothing, for another stride or if it can't get its
+// scratch space.
+static bool nn_conv_wgrad_padded(nn_t *nn, int layer)
+{
+  const cnn_t *cnn = nn->config[layer];
+  if (cnn->stride != 1)
+    return false;
+  const int in_c = cnn->in_channels, out_c = cnn->out_channels, k = cnn->kernel_size, p = cnn->padding;
+  const int x_out = cnn->out_w, y_out = cnn->out_h, plane_out = x_out * y_out, row_len = k * k;
+  const nn_conv_grid_t g = nn_conv_grid(cnn);
+  float *padded = nn_conv_scratch(nn, (size_t)in_c * g.pplane + (size_t)out_c * g.grid);
+  if (!padded)
+    return false;
+  float *lp = padded + (size_t)in_c * g.pplane;
+  memset(padded, 0, ((size_t)in_c * g.pplane + (size_t)out_c * g.grid) * sizeof(float));
+  for (int ic = 0; ic < in_c; ++ic)
+    for (int y = 0; y < cnn->in_h; ++y)
+      memcpy(padded + (size_t)ic * g.pplane + (y + p) * g.pw + p,
+             nn->neuron[layer - 1] + ((size_t)ic * cnn->in_h + y) * cnn->in_w, cnn->in_w * sizeof(float));
+  for (int oc = 0; oc < out_c; ++oc)
+    for (int oy = 0; oy < y_out; ++oy)
+      memcpy(lp + (size_t)oc * g.grid + oy * g.pw, nn->loss[layer] + (size_t)oc * plane_out + oy * x_out,
+             x_out * sizeof(float));
+  // Output channels 4 at a time (the last few 1 at a time), as in the row
+  // loops: see nn_conv_wgrad4().
+  for (int oc = 0; oc < out_c;) {
+    const int nb = out_c - oc >= 4 ? 4 : 1;
+    const float *l = lp + (size_t)oc * g.grid;
+    for (int ic = 0; ic < in_c; ++ic) {
+      const float *base = padded + (size_t)ic * g.pplane;
+      for (int ky = 0; ky < k; ++ky)
+        for (int kx = 0; kx < k; ++kx) {
+          const float *src = base + ky * g.pw + kx;
+          float sum[4];
+          if (nb == 4)
+            nn_conv_grid_wgrad4(sum, l, l + g.grid, l + 2 * g.grid, l + 3 * g.grid, src, g.n);
+          else
+            sum[0] = nn_conv_wgrad1(l, src, g.n, 1);
+          for (int b = 0; b < nb; ++b)
+            nn->weight_adj[layer][((oc + b) * in_c + ic) * row_len + ky * k + kx] = sum[b];
+        }
+    }
+    oc += nb;
+  }
+  return true;
+}
 #endif
 
 // Routes a CNN layer's loss (dE/d(preact), already computed in nn->loss[layer])
@@ -3587,41 +3660,43 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
       int plane_out = x_out * y_out;
       int in_plane  = cnn->in_w * cnn->in_h;
 #if NN_CONV_ROWS
-      // Output channels 4 at a time (the last few 1 at a time): see
-      // nn_conv_wgrad4().
-      const int stride = cnn->stride;
-      for (int oc = 0; oc < out_c;) {
-        const int nb = out_c - oc >= 4 ? 4 : 1;
-        const float *loss = nn->loss[i] + oc * plane_out;
-        for (int ic = 0; ic < in_c; ++ic) {
-          const float *base = nn->neuron[i - 1] + ic * in_plane;
-          // Each weight's gradient: its tap's input times the loss, summed
-          // over the outputs whose input is real, not padding (a padding
-          // tap multiplied an implicit zero in the forward pass, so adds
-          // nothing; see nn_conv_tap_range()).
-          for (int ky = 0; ky < ksize; ++ky) {
-            int oy_lo, oy_hi;
-            nn_conv_tap_range(ky, stride, cnn->padding, cnn->in_h, y_out, &oy_lo, &oy_hi);
-            for (int kx = 0; kx < ksize; ++kx) {
-              int ox_lo, ox_hi;
-              nn_conv_tap_range(kx, stride, cnn->padding, cnn->in_w, x_out, &ox_lo, &ox_hi);
-              const int n = ox_hi - ox_lo, in_x = ox_lo * stride - cnn->padding + kx;
-              float sum[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-              for (int oy = oy_lo; oy < oy_hi; ++oy) {
-                const float *src = base + (oy * stride - cnn->padding + ky) * cnn->in_w + in_x;
-                const float *lrow = loss + oy * x_out + ox_lo;
-                if (nb == 4)
-                  nn_conv_wgrad4(sum, lrow, lrow + plane_out, lrow + 2 * plane_out, lrow + 3 * plane_out, src, n,
-                                 stride);
-                else
-                  sum[0] += nn_conv_wgrad1(lrow, src, n, stride);
+      if (!nn_conv_wgrad_padded(nn, i)) {
+        // Another stride (or no scratch space): output channels 4 at a time
+        // (the last few 1 at a time); see nn_conv_wgrad4().
+        const int stride = cnn->stride;
+        for (int oc = 0; oc < out_c;) {
+          const int nb = out_c - oc >= 4 ? 4 : 1;
+          const float *loss = nn->loss[i] + oc * plane_out;
+          for (int ic = 0; ic < in_c; ++ic) {
+            const float *base = nn->neuron[i - 1] + ic * in_plane;
+            // Each weight's gradient: its tap's input times the loss, summed
+            // over the outputs whose input is real, not padding (a padding
+            // tap multiplied an implicit zero in the forward pass, so adds
+            // nothing; see nn_conv_tap_range()).
+            for (int ky = 0; ky < ksize; ++ky) {
+              int oy_lo, oy_hi;
+              nn_conv_tap_range(ky, stride, cnn->padding, cnn->in_h, y_out, &oy_lo, &oy_hi);
+              for (int kx = 0; kx < ksize; ++kx) {
+                int ox_lo, ox_hi;
+                nn_conv_tap_range(kx, stride, cnn->padding, cnn->in_w, x_out, &ox_lo, &ox_hi);
+                const int n = ox_hi - ox_lo, in_x = ox_lo * stride - cnn->padding + kx;
+                float sum[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                for (int oy = oy_lo; oy < oy_hi; ++oy) {
+                  const float *src = base + (oy * stride - cnn->padding + ky) * cnn->in_w + in_x;
+                  const float *lrow = loss + oy * x_out + ox_lo;
+                  if (nb == 4)
+                    nn_conv_wgrad4(sum, lrow, lrow + plane_out, lrow + 2 * plane_out, lrow + 3 * plane_out, src, n,
+                                   stride);
+                  else
+                    sum[0] += nn_conv_wgrad1(lrow, src, n, stride);
+                }
+                for (int b = 0; b < nb; ++b)
+                  nn->weight_adj[i][((oc + b) * in_c + ic) * ksize * ksize + ky * ksize + kx] = sum[b];
               }
-              for (int b = 0; b < nb; ++b)
-                nn->weight_adj[i][((oc + b) * in_c + ic) * ksize * ksize + ky * ksize + kx] = sum[b];
             }
           }
+          oc += nb;
         }
-        oc += nb;
       }
 #else
       for (int oc = 0; oc < out_c; ++oc) {
