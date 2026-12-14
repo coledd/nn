@@ -7,8 +7,14 @@ all: train_rnn train_gru train_lstm test
 # Recursing into the top-level Makefile (rather than duplicating nn.o's
 # build rule here) keeps nn.c compiled in exactly one place regardless of
 # how many examples/*/ directories get built.
-../../libnn.a:
+../../libnn.a: FORCE
 	$(MAKE) -C ../.. libnn.a
+
+# FORCE runs the recursion every time, so the top-level Makefile, which
+# knows what each of these is built from, can rebuild it when that has
+# changed. Without it, make here only checked that the file existed, and
+# kept linking the old library after nn.c changed.
+FORCE:
 
 fall_data.o: fall_data.c fall_data.h
 	$(CC) $(CFLAGS) -c $<

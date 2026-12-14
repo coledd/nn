@@ -14,20 +14,26 @@ all: train_gru train_cnn test predict stream $(CSV_OUTPUTS)
 # data_prep.o's/audio_features.o's/fft.o's/wav_reader.o's build rules here) keeps
 # each compiled in exactly one place regardless of how many examples/*/
 # directories get built.
-../../libnn.a:
+../../libnn.a: FORCE
 	$(MAKE) -C ../.. libnn.a
 
-../../data_prep.o:
+../../data_prep.o: FORCE
 	$(MAKE) -C ../.. data_prep.o
 
-../../audio_features.o:
+../../audio_features.o: FORCE
 	$(MAKE) -C ../.. audio_features.o
 
-../../fft.o:
+../../fft.o: FORCE
 	$(MAKE) -C ../.. fft.o
 
-../../wav_reader.o:
+../../wav_reader.o: FORCE
 	$(MAKE) -C ../.. wav_reader.o
+
+# FORCE runs the recursion every time, so the top-level Makefile, which
+# knows what each of these is built from, can rebuild it when that has
+# changed. Without it, make here only checked that the file existed, and
+# kept linking the old library after nn.c changed.
+FORCE:
 
 train_gru: train_gru.c ../../data_prep.o ../../libnn.a
 	$(CC) $(CFLAGS) -I../.. train_gru.c ../../data_prep.o ../../libnn.a $(LDFLAGS) -o $@

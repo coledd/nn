@@ -30,8 +30,14 @@ $(CHANNELS_STAMP):
 # Recursing into the top-level Makefile (rather than duplicating nn.o's
 # build rules here) keeps it compiled in exactly one place regardless of
 # how many examples/*/ directories get built.
-../../libnn.a:
+../../libnn.a: FORCE
 	$(MAKE) -C ../.. libnn.a
+
+# FORCE runs the recursion every time, so the top-level Makefile, which
+# knows what each of these is built from, can rebuild it when that has
+# changed. Without it, make here only checked that the file existed, and
+# kept linking the old library after nn.c changed.
+FORCE:
 
 # The on-device half: what ships to the prosthesis alongside nn.c.
 DEVICE_OBJS := emg_features.o intent_decoder.o

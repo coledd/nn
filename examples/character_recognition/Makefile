@@ -17,11 +17,17 @@ all: train_cnn train_fc test predict $(CSV_OUTPUTS)
 # Recursing into the top-level Makefile (rather than duplicating nn.o's/
 # data_prep.o's build rules here) keeps each compiled in exactly one place
 # regardless of how many examples/*/ directories get built.
-../../libnn.a:
+../../libnn.a: FORCE
 	$(MAKE) -C ../.. libnn.a
 
-../../data_prep.o:
+../../data_prep.o: FORCE
 	$(MAKE) -C ../.. data_prep.o
+
+# FORCE runs the recursion every time, so the top-level Makefile, which
+# knows what each of these is built from, can rebuild it when that has
+# changed. Without it, make here only checked that the file existed, and
+# kept linking the old library after nn.c changed.
+FORCE:
 
 train_cnn: train_cnn.c augment.h ../../data_prep.o ../../libnn.a
 	$(CC) $(CFLAGS) -I../.. train_cnn.c ../../data_prep.o ../../libnn.a $(LDFLAGS) -o $@
