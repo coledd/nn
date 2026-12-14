@@ -98,10 +98,10 @@ Six runs of the CNN and five of the fully-connected network, each scored on the 
 
 | | Parameters | Multiply-adds per digit | Test accuracy, all runs | Median | Reference model (mistakes) | Training time per epoch |
 |---|---|---|---|---|---|---|
-| `train_cnn` | 100,254 | ~880K | 99.29–99.42% (6 runs) | 99.39% | **99.41%** (59) | 13 s |
+| `train_cnn` | 100,254 | ~880K | 99.29–99.42% (6 runs) | 99.39% | **99.41%** (59) | 5.8 s |
 | `train_fc` | 109,386 | ~109K | 98.66–98.81% (5 runs) | 98.71% | 98.71% (129) | 1.3 s |
 
-Training times are single-threaded on the desktop used for this document. The timed runs stopped after 13–34 epochs, so a CNN run takes 3–7 minutes and a fully-connected one under a minute.
+Training times are single-threaded on the desktop used for this document. The timed runs stopped after 13–34 epochs, so a CNN run takes 1–3½ minutes and a fully-connected one under a minute.
 
 **What convolution buys.** With slightly fewer parameters, the CNN makes about half the mistakes on digits from writers it never saw: 59 against 129 for the two reference models (61 for the CNN's median run). It also stands up to the published record: LeNet-5, the convolutional network MNIST was introduced with, scored 99.05% on this same test set [1].
 

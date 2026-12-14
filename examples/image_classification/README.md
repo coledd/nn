@@ -154,7 +154,7 @@ The first `make` downloads both datasets and extracts them into `dataset/`: Kagg
 
 | Command | What it does |
 |---|---|
-| `./train model.txt` | trains the model: ~46,000 rows at 48×48, about 20 epochs; one run took 14 minutes for 20 epochs, single-threaded, with four trainings sharing a 32-core desktop. Re-running resumes from an existing model file |
+| `./train model.txt` | trains the model: ~46,000 rows at 48×48, about 20 epochs; one run took 6 minutes for 21 epochs, single-threaded, on an otherwise idle 32-core desktop. Re-running resumes from an existing model file |
 | `./test model.txt` | confusion matrices, per-class and overall accuracy on both held-out test sets, and accuracy per Oxford breed |
 | `./predict model.txt <image> [x y w h]` | classifies one image (JPEG, PNG, BMP, or GIF); the optional box is the animal's region in pixel coordinates, otherwise the frame's center square is used |
 

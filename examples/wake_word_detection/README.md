@@ -231,8 +231,8 @@ The first `make` downloads and extracts the ~2.4 GB Speech Commands archive, bui
 
 | Command | What it does |
 |---|---|
-| `./train_cnn wake_word_cnn.txt` | trains the CNN (one run took 7 minutes for 14 epochs, single-threaded, with four trainings sharing a 32-core desktop; resumes if the file exists) |
-| `./train_gru wake_word_gru.txt` | trains the GRU baseline (one run took 6 minutes for 8 epochs, measured the same way); use a different model file than the CNN's |
+| `./train_cnn wake_word_cnn.txt` | trains the CNN (one run took 2 minutes for 13 epochs, single-threaded, on an otherwise idle 32-core desktop; resumes if the file exists) |
+| `./train_gru wake_word_gru.txt` | trains the GRU baseline (one run took 6 minutes for 8 epochs, single-threaded, with four trainings sharing a 32-core desktop); use a different model file than the CNN's |
 | `./test wake_word_cnn.txt validation.csv` | false-reject and false-accept rates across thresholds on the validation set: choose the threshold here |
 | `./test wake_word_cnn.txt test.csv 0.7` | both rates on the test set at the chosen threshold (either model; the defaults are `test.csv` and 0.5) |
 | `./predict wake_word_cnn.txt dataset/marvin/<file>.wav` | the wake-word probability of one WAV file, the way an application would get it |
