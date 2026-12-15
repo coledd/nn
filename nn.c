@@ -49,7 +49,10 @@ static NN_ALWAYS_INLINE uint32_t nn_ror8(uint32_t x)
 // multiply-add on a Cortex-M33, against 3.5 one pixel and channel at a
 // time (see nn_dot2x2_q15()). It needs room for both fields twice, in
 // nn->input_quantized. Otherwise, one pixel and channel at a time, with
-// nn_dot_u8_s8(). Both give the same integer sums, so the same outputs.
+// nn_dot_u8_s8(). Both give the same integer sums, and scale them the
+// same way, so the same outputs -- except that -ffast-math (in -Ofast)
+// lets a compiler order the scaling differently on each path, so the
+// last bit can differ. tools/tests' test_dsp checks both at -Os and -O2.
 #if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
 #define NN_CONV_PAIRS 1
 #else
@@ -62,8 +65,9 @@ static NN_ALWAYS_INLINE uint32_t nn_ror8(uint32_t x)
 // and four rows of weights taken against them at a time, so each widened
 // input word loaded feeds four SMLADs (see nn_dot4_q15()). It needs room
 // for the widened inputs in nn->input_quantized. Otherwise, a row at a
-// time, with nn_dot_u8_s8().
-// Both give the same integer sums, so the same outputs.
+// time, with nn_dot_u8_s8(). Both give the same integer sums, and the
+// same outputs except in the last bit under -ffast-math, as with
+// NN_CONV_PAIRS.
 #if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
 #define NN_ROW_QUADS 1
 #else
