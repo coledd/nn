@@ -5,7 +5,8 @@
 #
 # Figures for examples/prosthetic_hand/README.md. The EMG traces are read
 # from the downloaded Ninapro recordings (run make in the example first);
-# the charts plot the results the README reports.
+# the charts plot the results the README reports, from the model that
+# NN_SEED=1 ./train model.bin makes.
 #
 #   python3 tools/docs/prosthetic_hand.py
 
@@ -145,11 +146,11 @@ def activation_heatmap():
 def calibration_curves():
     reps = [1, 2, 4]
     groups = [("Intact subjects (8 held out)", {
-                  "LDA": [63.8, 68.7, 71.2], "NN, from scratch": [64.6, 73.1, 76.6],
-                  "NN, shared model fine-tuned": [66.8, 74.0, 77.9], "NN, shared model as is": [51.7, 51.9, 52.0]}),
+                  "LDA": [63.8, 68.7, 71.2], "NN, from scratch": [65.4, 73.0, 77.5],
+                  "NN, shared model fine-tuned": [68.0, 74.1, 77.6], "NN, shared model as is": [49.9, 49.9, 50.0]}),
               ("Amputees (11 held out)", {
-                  "LDA": [44.1, 50.2, 55.2], "NN, from scratch": [44.7, 51.9, 55.9],
-                  "NN, shared model fine-tuned": [44.6, 52.1, 56.9], "NN, shared model as is": [24.6, 26.6, 26.6]})]
+                  "LDA": [44.1, 50.2, 55.2], "NN, from scratch": [43.7, 51.8, 56.4],
+                  "NN, shared model fine-tuned": [45.5, 53.1, 57.4], "NN, shared model as is": [22.8, 25.1, 26.0]})]
     colors = {"LDA": SERIES[0], "NN, from scratch": SERIES[1], "NN, shared model fine-tuned": SERIES[2],
               "NN, shared model as is": MUTED}
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.1), sharey=True)
@@ -176,18 +177,29 @@ def calibration_curves():
 def control_tradeoff():
     """replay.c's sweep: what confidence rejection trades."""
     thresholds = ["none", "0.7", "0.8", "0.9"]
-    groups = [("Intact subjects", {"correct": [59.7, 53.3, 50.0, 44.7], "wrong movement": [26.5, 17.2, 13.8, 9.4],
-                                   "movement at rest": [17.5, 11.0, 8.5, 5.7], "response (s)": [0.467, 0.583, 0.655, 0.729]}),
-              ("Amputees", {"correct": [40.0, 29.8, 26.2, 21.4], "wrong movement": [48.4, 26.8, 20.9, 14.0],
-                            "movement at rest": [46.6, 24.1, 17.9, 11.5], "response (s)": [0.514, 0.833, 0.967, 1.212]})]
+    groups = [("Intact subjects", {"correct": [60.8, 53.6, 50.2, 45.4], "wrong movement": [26.0, 16.3, 13.1, 8.7],
+                                   "movement at rest": [18.5, 11.6, 9.1, 6.4], "response (s)": [0.417, 0.563, 0.612, 0.709]}),
+              ("Amputees", {"correct": [40.1, 30.8, 27.2, 22.2], "wrong movement": [47.9, 25.6, 19.5, 13.0],
+                            "movement at rest": [45.8, 24.9, 19.0, 12.5], "response (s)": [0.529, 0.816, 0.961, 1.220]})]
     colors = {"correct": SERIES[2], "wrong movement": SERIES[7], "movement at rest": SERIES[1]}
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.1), sharey=True)
     x = np.arange(4)
     for ax, (title, s) in zip(axes, groups):
-        for name in ("correct", "wrong movement", "movement at rest"):
+        names = ("correct", "wrong movement", "movement at rest")
+        for name in names:
             ax.plot(x, s[name], color=colors[name], marker="o", markersize=6,
                     markeredgecolor=style.SURFACE, markeredgewidth=1.5, label=name)
-            style.end_label(ax, x[-1], s[name][-1], f"{s[name][-1]:.0f}%")
+        # End labels, pushed apart where two lines end less than 3.5 points
+        # apart (amputees at 0.9: 13% and 12.5%).
+        ends = sorted((s[name][-1], name) for name in names)
+        ys = [v for v, _ in ends]
+        for i in range(1, len(ys)):
+            if ys[i] - ys[i - 1] < 3.5:
+                d = (3.5 - (ys[i] - ys[i - 1])) / 2
+                ys[i - 1] -= d
+                ys[i] += d
+        for (v, _), y in zip(ends, ys):
+            style.end_label(ax, x[-1], y, f"{v:.0f}%")
         ax.set_xticks(x, [f"{t}\n{r:.2f} s" for t, r in zip(thresholds, s["response (s)"])])
         ax.set_xlim(-0.2, 3.45)
         ax.set_ylim(0, 65)
@@ -202,8 +214,8 @@ def control_tradeoff():
 
 def electrodes():
     counts = ["8\nforearm ring", "10\n+ finger flexor,\nextensor", "12\n+ biceps,\ntriceps"]
-    groups = [("Intact subjects", [71.2, 73.2, 78.1], [77.9, 80.7, 81.4]),
-              ("Amputees", [55.2, 57.3, 62.6], [56.9, 58.6, 62.5])]
+    groups = [("Intact subjects", [71.2, 73.2, 78.1], [77.6, 79.5, 81.3]),
+              ("Amputees", [55.2, 57.3, 62.6], [57.4, 57.4, 61.8])]
     fig, axes = plt.subplots(1, 2, figsize=(11, 3.9), sharey=True)
     x = np.arange(3)
     w = 0.2
@@ -226,18 +238,18 @@ def electrodes():
 # replay.c's timeline for DB2 subject 33, repetition 2 (one character per
 # 50ms decision; see the README's sample output).
 TIMELINE = {
-    "HAND_OPEN": ("....................OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO....................",
-                  "...............................................OOOO...OOOOSSSSOOOOOSSSS....OOOOOOO...OOOO...OOOOCOO...............PPPPPPP......................................."),
+    "HAND_OPEN": ("....................OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO....................",
+               ".......................................OOOO....OOOOOOOOOOOOS..SSSSSSSSSSS...SSSSSSOOOOOOOOOCCCC...OOO..........................................................."),
     "HAND_CLOSE": ("....................CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC....................",
-                   ".......................CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC..................."),
-    "WRIST_PRONATION": ("....................PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP....................",
-                        "........................................SSSSSPPPPPPPPPPPPPPP...PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP..........................................."),
+                ".......................CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC............."),
+    "WRIST_PRONATION": ("....................PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP....................",
+                     "......PP.....PPPPPPPPPPPP...................PPPPPPP.....PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP............................................"),
     "WRIST_SUPINATION": ("....................SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS....................",
-                         "P..........PPPPPPPPPPPPPPP...SSSS.....SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSOOOOOOOOOOOO.................PP................PPP"),
-    "WRIST_FLEXION": ("....................FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF....................",
-                      "..........................EEEE...EEEEEEEEEFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF....EEEEEEEEEEEEEEEEEEP.PP.........."),
-    "WRIST_EXTENSION": ("....................EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE....................",
-                        "............................EEEEE.....EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE......EEEE............"),
+                      "PP........PPPPPPPPPPPPPPPPP...............OOOOO.......SSSSSSSSSSSSSSSSSOOOOOOOOOOOOOOOOO...................PPPPP.....PPPP"),
+    "WRIST_FLEXION": ("....................FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF....................",
+                   "..............................EEEEEEEEE...FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF.EEEEEEEEEEEE......................"),
+    "WRIST_EXTENSION": ("....................EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE....................",
+                     "..............................EEE.......EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEFFF..............."),
 }
 CHAR_INTENT = {".": 0, "O": 1, "C": 2, "P": 3, "S": 4, "F": 5, "E": 6}
 
