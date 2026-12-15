@@ -87,8 +87,9 @@ check:
 	cppcheck --enable=all --inconclusive .
 
 # Regression tests: compiler warnings (gcc, clang, and ARM if installed),
-# saving and loading models in every format, the CSV loader, and the MNIST
-# example's data preparation. A few seconds, no datasets. See
+# saving and loading models in every format, the CSV loader, the MNIST
+# example's data preparation, and (with ARM and QEMU) the Cortex-M33's DSP
+# paths against its plain ones. A few seconds, no datasets. See
 # tools/tests/README.md.
 test:
 	$(MAKE) -C tools/tests test

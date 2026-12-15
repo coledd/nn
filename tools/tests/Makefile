@@ -60,7 +60,28 @@ ARM_CC ?= arm-none-eabi-gcc
 ARM_CFLAGS = -mcpu=cortex-m33 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard -Os -I../..
 HAVE_ARM_CC := $(shell command -v $(ARM_CC) 2>/dev/null)
 
-.PHONY: all test warnings clean
+# test_dsp: quantized inference on a Cortex-M33 in QEMU, built with the
+# Arm DSP extension (nn.c's NN_CONV_PAIRS and NN_ROW_QUADS paths) and
+# without it (+nodsp, one row and pixel at a time), each at -Os and -O2;
+# the two builds at each must print the same hashes of every layer's
+# outputs. Not at -Ofast, which lets the compiler order each build's
+# float scaling after the integer sums its own way, so equal sums can
+# round differently in the last bit. Needs $(ARM_CC) and QEMU; skipped
+# without either. It uses tools/bench/device's startup code and QEMU board.
+QEMU ?= qemu-system-arm
+HAVE_QEMU := $(shell command -v $(QEMU) 2>/dev/null)
+DEVICE = ../bench/device
+DSP_ELFS = test_dsp_Os_dsp.elf test_dsp_Os_nodsp.elf test_dsp_O2_dsp.elf test_dsp_O2_nodsp.elf
+ifneq ($(HAVE_ARM_CC),)
+ifneq ($(HAVE_QEMU),)
+PROGRAMS += $(DSP_ELFS)
+# newlib-nano if the toolchain has it, as tools/bench/device does.
+DSP_NANO := $(if $(wildcard $(shell $(ARM_CC) -mcpu=cortex-m33 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard \
+	-print-file-name=libc_nano.a)),-specs=nano.specs)
+endif
+endif
+
+.PHONY: all test warnings dsp clean
 
 all: $(PROGRAMS)
 
@@ -113,11 +134,53 @@ test: $(PROGRAMS)
 	./test_grad_pixels 2> test_grad_pixels.log || status=1; \
 	./test_data 2> test_data.log || status=1; \
 	./test_mnist ./prepare_mnist 2> test_mnist.log || status=1; \
+	if [ -n "$(HAVE_ARM_CC)" ] && [ -n "$(HAVE_QEMU)" ]; then $(MAKE) --no-print-directory dsp || status=1; \
+	else echo "test_dsp: skipped ($(ARM_CC) or $(QEMU) not installed)"; fi; \
 	if [ $$status -eq 0 ]; then echo "All tests passed."; else echo "Some tests FAILED."; fi; \
 	exit $$status
 
 nn.o: ../../nn.c ../../nn.h
 	$(CC) $(CFLAGS) -c $< -o $@
+
+# Runs each of test_dsp's builds in QEMU (its output in test_dsp_*.log,
+# with the CRLF line endings QEMU's console gives it), checks that each
+# has or lacks the DSP extension as its name says, and compares the DSP
+# and +nodsp builds' lines at each optimization level: one check per
+# model and timestep. A difference is printed (to stderr, since awk's
+# output is the counts) with both builds' hashes.
+dsp: $(DSP_ELFS)
+	@checks=0; failed=0; \
+	for opt in Os O2; do \
+		for v in dsp nodsp; do \
+			timeout 60 $(QEMU) -M mps2-an505 -nographic -semihosting -kernel test_dsp_$${opt}_$$v.elf \
+				> test_dsp_$${opt}_$$v.log 2>&1 || { failed=$$((failed+1)); \
+				echo "FAIL test_dsp: the -$$opt $$v build didn't finish in QEMU (see test_dsp_$${opt}_$$v.log)"; }; \
+		done; \
+		[ "$$(head -1 test_dsp_$${opt}_dsp.log | tr -d '\r')" = "dsp 1" ] && \
+		[ "$$(head -1 test_dsp_$${opt}_nodsp.log | tr -d '\r')" = "dsp 0" ] || \
+			{ echo "FAIL test_dsp: -$$opt: the builds don't have and lack the DSP extension as named"; \
+			failed=$$((failed+1)); }; \
+		r=$$(awk -v opt=-$$opt '{ sub(/\r$$/, "") } \
+			NR == FNR { a[FNR] = $$0; h[FNR] = $$NF; n = FNR; next } \
+			FNR > 1 { c++; if ($$0 != a[FNR]) { f++; \
+				print "FAIL test_dsp: " opt " " $$1 " " $$2 " " $$3 " DSP " h[FNR] ", +nodsp " $$NF > "/dev/stderr" } } \
+			END { if (FNR != n) { f++; \
+				print "FAIL test_dsp: " opt ": the builds printed different numbers of lines" > "/dev/stderr" } \
+				print c + 0, f + 0 }' \
+			test_dsp_$${opt}_dsp.log test_dsp_$${opt}_nodsp.log); \
+		checks=$$((checks+$${r% *})); failed=$$((failed+$${r#* })); \
+	done; \
+	echo "test_dsp: $$checks checks, $$failed failed"; \
+	[ $$failed -eq 0 ]
+
+# The stem is <optimization>_<dsp or nodsp>.
+test_dsp_%.elf: test_dsp.c ../../nn.c ../../nn.h $(DEVICE)/startup.c $(DEVICE)/syscalls.c $(DEVICE)/board_qemu.c \
+		$(DEVICE)/board.h $(DEVICE)/qemu_an505.ld $(DEVICE)/sections.ld
+	$(ARM_CC) -mcpu=cortex-m33$(if $(filter nodsp,$(word 2,$(subst _, ,$*))),+nodsp) -mthumb -mfpu=fpv5-sp-d16 \
+		-mfloat-abi=hard -$(word 1,$(subst _, ,$*)) -Wall -Wextra -ffunction-sections -fdata-sections -I../.. \
+		-I$(DEVICE) test_dsp.c ../../nn.c $(DEVICE)/startup.c $(DEVICE)/syscalls.c $(DEVICE)/board_qemu.c \
+		$(DSP_NANO) -specs=nosys.specs -Wl,--gc-sections -Wl,--no-warn-rwx-segments -L$(DEVICE) \
+		-T $(DEVICE)/qemu_an505.ld -lm -o $@
 
 data_prep.o: ../../data_prep.c ../../data_prep.h
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -175,5 +238,6 @@ test_grad_pixels: test_grad.c test.h nn_pixels.o
 	$(CC) $(filter-out -flto,$(TEST_CFLAGS)) test_grad.c nn_pixels.o $(TEST_LDFLAGS) -o $@
 
 clean:
-	$(RM) $(PROGRAMS) test_models_clang test_grad_clang nn.o nn_clang.o nn_nolto.o nn_short.o nn_pixels.o data_prep.o *.log
+	$(RM) $(PROGRAMS) test_models_clang test_grad_clang $(DSP_ELFS)
+	$(RM) nn.o nn_clang.o nn_nolto.o nn_short.o nn_pixels.o data_prep.o *.log
 	$(RM) -r enum_files

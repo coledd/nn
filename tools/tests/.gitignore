@@ -10,4 +10,5 @@ test_grad_pixels
 test_data
 test_mnist
 prepare_mnist
+test_dsp_*.elf
 *.log
