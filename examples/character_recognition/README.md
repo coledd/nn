@@ -105,7 +105,7 @@ Training times are single-threaded on the desktop used for this document. The ti
 
 **What convolution buys.** With slightly fewer parameters, the CNN makes about half the mistakes on digits from writers it never saw: 59 against 129 for the two reference models (61 for the CNN's median run). It also stands up to the published record: LeNet-5, the convolutional network MNIST was introduced with, scored 99.05% on this same test set [1].
 
-**What it costs.** The arithmetic: about eight times as many multiply-adds per digit, and an epoch of training about 11 times longer. For a device reading one digit at a time that is still only milliseconds of work (see section 6), but it's the trade the CNN makes: computation for accuracy, with about the same number of weights. Its working buffers do need more RAM: about 35 KiB, against about 3 KiB (section 6).
+**What it costs.** The arithmetic: about eight times as many multiply-adds per digit, and an epoch of training about 11 times longer. For a device reading one digit at a time that is still only milliseconds of work, 20 ms on a 160 MHz Cortex-M33 (see section 6), but it's the trade the CNN makes: computation for accuracy, with about the same number of weights. Its working buffers do need more RAM: about 36 KiB, against about 4.5 KiB (section 6).
 
 **What each change bought.** An earlier version of this example scored 98.24% (CNN) and 97.26% (fully connected), from one run each. Most of the gap was in how it was measured and trained, not in either network's shape:
 
@@ -150,8 +150,8 @@ The mistakes that remain are the familiar MNIST ones. 9s are the hardest, read a
 | Resource | CNN | Fully connected |
 |---|---|---|
 | **Flash**, int8, `export --inplace` | 101,680 bytes | 110,864 bytes |
-| **RAM**, model loaded with `nn_load_model_inplace()` | ~35 KiB | ~3.3 KiB |
-| **Compute** per digit | ~880,000 multiply-adds | ~109,000 multiply-adds |
+| **RAM**, model loaded with `nn_load_model_inplace()`, on a Cortex-M33 | ~36 KiB | ~4.5 KiB |
+| **Compute** per digit | ~880,000 multiply-adds (19.9 ms on a 160 MHz Cortex-M33) | ~109,000 multiply-adds (2.4 ms) |
 | Accuracy cost of int8 (five runs each) | none: each run within 0.02 points (99.29–99.42% → 99.30–99.41%) | none: each run within 0.03 points (98.66–98.81% → 98.67–98.80%) |
 
 To build the flash-resident int8 model:
@@ -162,7 +162,7 @@ To build the flash-resident int8 model:
 ./test model_cnn.inplace
 ```
 
-A model loaded with `nn_load_model_inplace()` keeps its weights in flash, and its activations in two buffers that every layer shares, each as wide as the widest layer it holds. Its 8-bit layers, which are all of them but pooling and dropout, add a byte for each input of the widest (and, for a convolution, one output pixel's receptive field) and four bytes for each neuron or output channel. Over two-thirds of the CNN's 35 KiB is the first convolution's 28 × 28 × 8 output; the fully-connected network's 3.3 KiB is about half activations and half the 8-bit layers' own. By a multiply-add count, the CNN's ~880,000 per digit come to a few milliseconds on a Cortex-M7 at several hundred megahertz, and the fully-connected network's ~109,000 to well under one — an estimate, not a measurement.
+A model loaded with `nn_load_model_inplace()` keeps its weights in flash, and its activations in two buffers that every layer shares, each as wide as the widest layer it holds. Its 8-bit layers, which are all of them but pooling and dropout, add a byte for each input of the widest (for a convolution with padding, with its border of padding too, then one output pixel's receptive field, or on a CPU with Arm's DSP extension two, and both again at 16 bits) and four bytes for each neuron or output channel. Over two-thirds of the CNN's 36 KiB is the first convolution's 28 × 28 × 8 output; about half the fully-connected network's 4.5 KiB is its first layer's 784 inputs, at 8 bits and, on a CPU with the DSP extension, again at 16. Both were measured on an STM32U585, a Cortex-M33 at 160 MHz, with the int8 models' weights in flash: the CNN takes 19.9 ms per digit, and the fully-connected network 2.4 ms.
 
 ## 7. Limitations
 
