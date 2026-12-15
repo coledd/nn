@@ -6129,12 +6129,31 @@ static NN_ALWAYS_INLINE void nn_conv_field(const cnn_t *cnn, const uint8_t *qp, 
 }
 
 #if NN_CONV_PAIRS
+// UXTB16 of a word rotated right by 8 bits, as the one instruction it is,
+// where gcc emits two (see nn_sxtb16_ror8()).
+static NN_ALWAYS_INLINE uint32_t nn_uxtb16_ror8(uint32_t x)
+{
+#if defined(__GNUC__) || defined(__clang__)
+  uint32_t r;
+  __asm__("uxtb16 %0, %1, ror #8" : "=r"(r) : "r"(x));
+  return r;
+#else
+  return __uxtb16(nn_ror8(x));
+#endif
+}
+
 // Widens two fields of len bytes, b and c, to 16 bits, two to a word, in
 // the order SXTB16 splits a word of weights, and interleaved: for each 4
 // bytes, a word of b's (b0, b2), one of (b1, b3), then c's two, so that
 // one pointer serves both and SMLAD pairs them up with weights. The last
-// group of 4 is padded with zeros, which add nothing to a sum.
-static NN_ALWAYS_INLINE void nn_widen_pair_u8(const uint8_t *b, const uint8_t *c, int len, uint32_t *wide)
+// group of 4 is padded with zeros, which add nothing to a sum: its 1 to 3
+// bytes are read as a word, and the rest masked off (the bytes past b's
+// are c's, and past c's, still nn->input_quantized: see nn_conv2d()). A
+// function of its own, not inlined: inside nn_conv2d()'s loops, the
+// compiler reloaded its pointers from the stack every 4 bytes, and took
+// the last few bytes one at a time; this way it widens a field 2 to 3
+// times faster on a Cortex-M33.
+static __attribute__((noinline)) void nn_widen_pair_u8(const uint8_t *b, const uint8_t *c, int len, uint32_t *wide)
 {
     const int n4 = len / 4 * 4;
     for (int k = 0; k < n4; k += 4, wide += 4) {
@@ -6142,20 +6161,21 @@ static NN_ALWAYS_INLINE void nn_widen_pair_u8(const uint8_t *b, const uint8_t *c
         memcpy(&x, b + k, 4);
         memcpy(&y, c + k, 4);
         wide[0] = __uxtb16(x);
-        wide[1] = __uxtb16(nn_ror8(x));
+        wide[1] = nn_uxtb16_ror8(x);
         wide[2] = __uxtb16(y);
-        wide[3] = __uxtb16(nn_ror8(y));
+        wide[3] = nn_uxtb16_ror8(y);
     }
     if (n4 < len) {
-        uint32_t x = 0, y = 0;
-        for (int t = n4; t < len; ++t) {
-            x |= (uint32_t)b[t] << (8 * (t - n4));
-            y |= (uint32_t)c[t] << (8 * (t - n4));
-        }
+        const uint32_t mask = 0xFFFFFFFFu >> (8 * (4 - (len - n4)));
+        uint32_t x, y;
+        memcpy(&x, b + n4, 4);
+        memcpy(&y, c + n4, 4);
+        x &= mask;
+        y &= mask;
         wide[0] = __uxtb16(x);
-        wide[1] = __uxtb16(nn_ror8(x));
+        wide[1] = nn_uxtb16_ror8(x);
         wide[2] = __uxtb16(y);
-        wide[3] = __uxtb16(nn_ror8(y));
+        wide[3] = nn_uxtb16_ror8(y);
     }
 }
 
