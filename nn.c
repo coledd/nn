@@ -827,20 +827,30 @@ static bool nn_int8_layer_type(uint8_t layer_type)
          nn_is_recurrent_layer_type(layer_type);
 }
 
+// The bytes of a CNN layer's quantized inputs with their border of
+// padding (see nn_conv_pad_u8()): none without padding.
+static size_t nn_conv_padded_len(const cnn_t *cnn)
+{
+  if (!cnn->padding)
+    return 0;
+  return (size_t)cnn->in_channels * (cnn->in_h + 2 * cnn->padding) * (cnn->in_w + 2 * cnn->padding);
+}
+
 // The bytes of nn->input_quantized an 8-bit layer L uses: its inputs; for
-// a CNN layer, after them, one output pixel's receptive field (see
-// nn_conv2d()), or with NN_CONV_PAIRS, two, and both again widened to 16
-// bits, 4-byte aligned; for an FC layer with NN_ROW_QUADS, after them, the
-// same widened to 16 bits, 4-byte aligned; for a recurrent layer, after
-// them, its previous state, and with NN_ROW_QUADS, both widened, 4-byte
-// aligned.
+// a CNN layer, after them, the same with their padding, if it has any,
+// then one output pixel's receptive field (see nn_conv2d()), or with
+// NN_CONV_PAIRS, two, and both again widened to 16 bits, 4-byte aligned;
+// for an FC layer with NN_ROW_QUADS, after them, the same widened to 16
+// bits, 4-byte aligned; for a recurrent layer, after them, its previous
+// state, and with NN_ROW_QUADS, both widened, 4-byte aligned.
 static size_t nn_int8_buffer_size(nn_t *nn, int L)
 {
   int groups, group_len;
   quantized_scale_shape(nn, L, &groups, &group_len);
   size_t extra = 0;
   if (nn->layer_type[L] == LAYER_TYPE_CNN)
-    extra = NN_CONV_PAIRS ? 2 * (size_t)group_len + 3 + 2 * 2 * (((size_t)group_len + 3) / 4 * 4) : (size_t)group_len;
+    extra = nn_conv_padded_len(nn->config[L]) +
+            (NN_CONV_PAIRS ? 2 * (size_t)group_len + 3 + 2 * 2 * (((size_t)group_len + 3) / 4 * 4) : (size_t)group_len);
   else if (nn_is_recurrent_layer_type(nn->layer_type[L]))
     extra = nn->width[L] + (NN_ROW_QUADS ? 3 + 2 * ((size_t)nn->width[L - 1] / 4 * 4 + (size_t)nn->width[L] / 4 * 4) : 0);
   else if (NN_ROW_QUADS && (nn->layer_type[L] == LAYER_TYPE_FC || nn->layer_type[L] == LAYER_TYPE_OUTPUT))
@@ -6043,60 +6053,78 @@ bool nn_prune_lightest_neuron(nn_t *nn)
   return nn_remove_neuron(nn, lightest_layer, lightest_index) == NN_ERROR_NONE;
 }
 
-// Copies output pixel (oy, ox)'s receptive field from a CNN layer's
-// quantized inputs q into `field`, contiguous, in the weights' own order:
-// every input channel's kernel_size^2 window. A padding tap gets `pad`,
-// the zero point, which stands for 0. The rows are a few bytes each (5,
-// for a 5x5 kernel), too short for memcpy() and memset(): on a Cortex-M33
-// their calls took 66 cycles a row. So a window wholly inside the input
-// copies 4 bytes at a time, then the rest, and one at the border takes
-// each byte from the input or the padding. k is the kernel size, a
-// constant where nn_conv_field() below can make it one, so that a row's
-// copy is a load and store or two rather than a loop.
-static NN_ALWAYS_INLINE void nn_conv_field_k(const cnn_t *cnn, const uint8_t *q, uint8_t *field, uint8_t pad, int oy,
-                                             int ox, const int k)
+// Copies a quantized CNN layer's inputs, q (in_channels planes of
+// in_h x in_w), into qp with a border of `padding` bytes of `pad`, the
+// zero point, which stands for 0, around each plane: (in_h + 2 padding)
+// x (in_w + 2 padding) bytes a channel. Then every receptive field lies
+// wholly inside qp, and nn_conv_field() copies it without checking each
+// byte for the border, which on a Cortex-M33 made a field touching it
+// over 4 times slower than one inside. Rows go 4 bytes at a time, since
+// memcpy()'s and memset()'s calls cost more than these short rows (see
+// nn_conv_field_k()).
+static void nn_conv_pad_u8(const cnn_t *cnn, const uint8_t *q, uint8_t pad, uint8_t *qp)
 {
-    const int in_h = cnn->in_h, in_w = cnn->in_w, in_c = cnn->in_channels;
-    const int in_y0 = oy * cnn->stride - cnn->padding, in_x0 = ox * cnn->stride - cnn->padding;
-    const int plane = in_h * in_w;
-    if (in_y0 >= 0 && in_x0 >= 0 && in_y0 + k <= in_h && in_x0 + k <= in_w) {
-        for (int ic = 0; ic < in_c; ++ic) {
-            const uint8_t *src = q + ic * plane + in_y0 * in_w + in_x0;
-            for (int ky = 0; ky < k; ++ky, src += in_w, field += k) {
-                int kx = 0;
-                for (; kx + 4 <= k; kx += 4) {
-                    uint32_t v;
-                    memcpy(&v, src + kx, 4);
-                    memcpy(field + kx, &v, 4);
-                }
-                for (; kx < k; ++kx)
-                    field[kx] = src[kx];
+    const int p = cnn->padding, in_w = cnn->in_w, pw = in_w + 2 * p;
+    for (int ic = 0; ic < cnn->in_channels; ++ic) {
+        for (int t = 0; t < p * pw; ++t)
+            *qp++ = pad; // the top border
+        for (int y = 0; y < cnn->in_h; ++y, q += in_w) {
+            for (int t = 0; t < p; ++t)
+                *qp++ = pad;
+            int x = 0;
+            for (; x + 4 <= in_w; x += 4) {
+                uint32_t v;
+                memcpy(&v, q + x, 4);
+                memcpy(qp + x, &v, 4);
             }
+            for (; x < in_w; ++x)
+                qp[x] = q[x];
+            qp += in_w;
+            for (int t = 0; t < p; ++t)
+                *qp++ = pad;
         }
-        return;
+        for (int t = 0; t < p * pw; ++t)
+            *qp++ = pad; // the bottom border
     }
-    for (int ic = 0; ic < in_c; ++ic) {
-        for (int ky = 0; ky < k; ++ky, field += k) {
-            const int y = in_y0 + ky;
-            const uint8_t *row = q + ic * plane + y * in_w;
-            const bool y_in = y >= 0 && y < in_h;
-            for (int kx = 0; kx < k; ++kx) {
-                const int x = in_x0 + kx;
-                field[kx] = y_in && x >= 0 && x < in_w ? row[x] : pad;
+}
+
+// Copies output pixel (oy, ox)'s receptive field from a CNN layer's
+// padded quantized inputs qp (see nn_conv_pad_u8(); with no padding, the
+// inputs themselves) into `field`, contiguous, in the weights' own order:
+// every input channel's kernel_size^2 window. The rows are a few bytes
+// each (5, for a 5x5 kernel), too short for memcpy(): on a Cortex-M33 its
+// calls took 66 cycles a row. So each row copies 4 bytes at a time, then
+// the rest. k is the kernel size, a constant where nn_conv_field() below
+// can make it one, so that a row's copy is a load and store or two rather
+// than a loop.
+static NN_ALWAYS_INLINE void nn_conv_field_k(const cnn_t *cnn, const uint8_t *qp, uint8_t *field, int oy, int ox,
+                                             const int k)
+{
+    const int pw = cnn->in_w + 2 * cnn->padding, pplane = (cnn->in_h + 2 * cnn->padding) * pw;
+    const uint8_t *src = qp + oy * cnn->stride * pw + ox * cnn->stride;
+    for (int ic = 0; ic < cnn->in_channels; ++ic, src += pplane) {
+        const uint8_t *row = src;
+        for (int ky = 0; ky < k; ++ky, row += pw, field += k) {
+            int kx = 0;
+            for (; kx + 4 <= k; kx += 4) {
+                uint32_t v;
+                memcpy(&v, row + kx, 4);
+                memcpy(field + kx, &v, 4);
             }
+            for (; kx < k; ++kx)
+                field[kx] = row[kx];
         }
     }
 }
 
 // nn_conv_field_k() with a constant kernel size for the common ones: 2
 // to 3 times faster on a Cortex-M33 than with a variable one.
-static NN_ALWAYS_INLINE void nn_conv_field(const cnn_t *cnn, const uint8_t *q, uint8_t *field, uint8_t pad, int oy,
-                                           int ox)
+static NN_ALWAYS_INLINE void nn_conv_field(const cnn_t *cnn, const uint8_t *qp, uint8_t *field, int oy, int ox)
 {
     switch (cnn->kernel_size) {
-        case 3: nn_conv_field_k(cnn, q, field, pad, oy, ox, 3); break;
-        case 5: nn_conv_field_k(cnn, q, field, pad, oy, ox, 5); break;
-        default: nn_conv_field_k(cnn, q, field, pad, oy, ox, cnn->kernel_size); break;
+        case 3: nn_conv_field_k(cnn, qp, field, oy, ox, 3); break;
+        case 5: nn_conv_field_k(cnn, qp, field, oy, ox, 5); break;
+        default: nn_conv_field_k(cnn, qp, field, oy, ox, cnn->kernel_size); break;
     }
 }
 
@@ -6256,10 +6284,18 @@ void nn_conv2d(nn_t *nn, int layer)
         const int n_in = in_c * cnn->in_h * cnn->in_w;
         const int field_len = in_c * row_len;
         uint8_t *q = nn->input_quantized;
-        uint8_t *field = q + n_in; // nn_int8_buffer_size() makes room
         int32_t zero_point;
         const float in_scale = nn_quantize_inputs(nn->neuron[layer - 1], n_in, q, &zero_point);
-        const uint8_t pad = (uint8_t)zero_point;
+        // With padding, the inputs again with a border of the zero point
+        // (see nn_conv_pad_u8()), then the field: nn_int8_buffer_size()
+        // makes room.
+        const uint8_t *qp = q;
+        uint8_t *field = q + n_in;
+        if (cnn->padding) {
+            nn_conv_pad_u8(cnn, q, (uint8_t)zero_point, field);
+            qp = field;
+            field += nn_conv_padded_len(cnn);
+        }
         const int8_t *wq = nn->weight_quantized[layer];
 #if NN_CONV_PAIRS
         // Two pixels of a row (the last one twice, if the row's odd) by two
@@ -6274,8 +6310,8 @@ void nn_conv2d(nn_t *nn, int layer)
         for (int oy = 0; oy < y_out; ++oy) {
             for (int ox = 0; ox < x_out; ox += 2) {
                 const int ox1 = ox + 1 < x_out ? ox + 1 : ox;
-                nn_conv_field(cnn, q, field, pad, oy, ox);
-                nn_conv_field(cnn, q, field1, pad, oy, ox1);
+                nn_conv_field(cnn, qp, field, oy, ox);
+                nn_conv_field(cnn, qp, field1, oy, ox1);
                 nn_widen_pair_u8(field, field1, field_len, wide);
                 nn_conv_pair_channels(&pc, oy * x_out + ox, oy * x_out + ox1);
             }
@@ -6283,7 +6319,7 @@ void nn_conv2d(nn_t *nn, int layer)
 #else
         for (int oy = 0; oy < y_out; ++oy) {
             for (int ox = 0; ox < x_out; ++ox) {
-                nn_conv_field(cnn, q, field, pad, oy, ox);
+                nn_conv_field(cnn, qp, field, oy, ox);
                 const int oidx = oy * x_out + ox;
                 for (int oc = 0; oc < out_c; ++oc) {
                     const int32_t acc = nn_dot_u8_s8(field, wq + (size_t)oc * field_len, field_len) -
