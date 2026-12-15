@@ -311,6 +311,44 @@ static void check_cnn(void)
   }
 }
 
+// Stride-1 CNN layers with padding and 3x3 and 5x5 kernels, the
+// examples' kind. On a desktop, nn.c trains them on a padded plane
+// (see nn_conv_grid() in nn.c), the forward pass a kernel row at a time
+// for these two kernel sizes, and each layer's input gradient, which
+// trains the layers before it, is cut back out of the padded plane. A
+// layer between two others checks its gradient from the next and to the
+// last. Padding of half the kernel (the size kept), less than half
+// (smaller), and more (larger); 5 and 3 output channels, which nn.c's
+// loops take 4 at a time and then 1 at a time; inputs not square.
+static void check_cnn_padded(void)
+{
+  srand(1);
+  nn_t *nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 2 * 6 * 5, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  cnn_t c1 = {6, 5, 2, 5, 3, 1, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &c1);
+  cnn_t c2 = {6, 5, 5, 3, 5, 1, 2, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_SIGMOID, &c2);
+  cnn_t c3 = {6, 5, 3, 5, 3, 1, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &c3);
+  add(nn, LAYER_TYPE_OUTPUT, 3, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  sequence_t s = make_sequence(nn, 1, 1, false);
+  check_gradients("CNN, stride 1, 3x3 and 5x5 kernels, size kept", nn, &s);
+  nn_free(nn);
+
+  srand(2);
+  nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 1 * 7 * 6, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  cnn_t d1 = {7, 6, 1, 4, 5, 1, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_SILU, &d1);
+  cnn_t d2 = {5, 4, 4, 5, 3, 1, 2, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &d2);
+  add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  s = make_sequence(nn, 1, 1, false);
+  check_gradients("CNN, stride 1, padding less and more than half the kernel", nn, &s);
+  nn_free(nn);
+}
+
 static void check_recurrent(void)
 {
   const layer_type_t types[3] = {LAYER_TYPE_RNN, LAYER_TYPE_LSTM, LAYER_TYPE_GRU};
@@ -746,6 +784,7 @@ int main(int argc, char *argv[])
   (void)argc;
   check_activations();
   check_cnn();
+  check_cnn_padded();
   check_recurrent();
   check_dropout();
   check_batches();
