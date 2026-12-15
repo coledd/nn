@@ -828,7 +828,7 @@ static bool nn_int8_layer_type(uint8_t layer_type)
 }
 
 // The bytes of a CNN layer's quantized inputs with their border of
-// padding (see nn_conv_pad_u8()): none without padding.
+// padding (see nn_quantize_padded()): none without padding.
 static size_t nn_conv_padded_len(const cnn_t *cnn)
 {
   if (!cnn->padding)
@@ -836,9 +836,9 @@ static size_t nn_conv_padded_len(const cnn_t *cnn)
   return (size_t)cnn->in_channels * (cnn->in_h + 2 * cnn->padding) * (cnn->in_w + 2 * cnn->padding);
 }
 
-// The bytes of nn->input_quantized an 8-bit layer L uses: its inputs; for
-// a CNN layer, after them, the same with their padding, if it has any,
-// then one output pixel's receptive field (see nn_conv2d()), or with
+// The bytes of nn->input_quantized an 8-bit layer L uses: its inputs (for
+// a CNN layer with padding, with their border of it); for a CNN layer,
+// after them, one output pixel's receptive field (see nn_conv2d()), or with
 // NN_CONV_PAIRS, two, and both again widened to 16 bits, 4-byte aligned;
 // for an FC layer with NN_ROW_QUADS, after them, the same widened to 16
 // bits, 4-byte aligned; for a recurrent layer, after them, its previous
@@ -847,15 +847,17 @@ static size_t nn_int8_buffer_size(nn_t *nn, int L)
 {
   int groups, group_len;
   quantized_scale_shape(nn, L, &groups, &group_len);
-  size_t extra = 0;
-  if (nn->layer_type[L] == LAYER_TYPE_CNN)
-    extra = nn_conv_padded_len(nn->config[L]) +
-            (NN_CONV_PAIRS ? 2 * (size_t)group_len + 3 + 2 * 2 * (((size_t)group_len + 3) / 4 * 4) : (size_t)group_len);
+  size_t inputs = nn->width[L - 1], extra = 0;
+  if (nn->layer_type[L] == LAYER_TYPE_CNN) {
+    if (nn_conv_padded_len(nn->config[L]))
+      inputs = nn_conv_padded_len(nn->config[L]);
+    extra = NN_CONV_PAIRS ? 2 * (size_t)group_len + 3 + 2 * 2 * (((size_t)group_len + 3) / 4 * 4) : (size_t)group_len;
+  }
   else if (nn_is_recurrent_layer_type(nn->layer_type[L]))
     extra = nn->width[L] + (NN_ROW_QUADS ? 3 + 2 * ((size_t)nn->width[L - 1] / 4 * 4 + (size_t)nn->width[L] / 4 * 4) : 0);
   else if (NN_ROW_QUADS && (nn->layer_type[L] == LAYER_TYPE_FC || nn->layer_type[L] == LAYER_TYPE_OUTPUT))
     extra = 3 + 2 * ((size_t)nn->width[L - 1] / 4 * 4);
-  return (size_t)nn->width[L - 1] + extra;
+  return inputs + extra;
 }
 
 // How many weight sums an 8-bit layer L has (see nn_sum_weight_rows()).
@@ -2218,7 +2220,12 @@ static const float *nn_bptt_bias_grad(nn_t *nn, int layer, const float *grad, in
 // that is NaN or infinite gives a scale of NaN, so that the layer's
 // outputs are NaN, as in a float model, instead of converting a NaN to an
 // integer, which is undefined.
-static NN_ALWAYS_INLINE float nn_quantize_inputs(const float *x, int n, uint8_t *q, int32_t *zero_point)
+//
+// nn_quantize_range() is the first half: it finds the scale, into
+// *scale, and returns false where every q is 0 (with a zero point of 0),
+// or true with *inv, what each input is multiplied by, and *zero_point.
+// nn_quantize_inputs() and nn_quantize_padded() write the q's from that.
+static NN_ALWAYS_INLINE bool nn_quantize_range(const float *x, int n, float *scale, float *inv_out, int32_t *zero_point)
 {
   const unsigned char *bytes = (const unsigned char *)x;
   float lo = 0.0f, hi = 0.0f;
@@ -2234,8 +2241,8 @@ static NN_ALWAYS_INLINE float nn_quantize_inputs(const float *x, int n, uint8_t 
   }
   *zero_point = 0;
   if (bad) {
-    memset(q, 0, (size_t)n);
-    return nn_nan();
+    *scale = nn_nan();
+    return false;
   }
   // Half the range, which can't overflow as hi - lo can when the inputs
   // span more than FLT_MAX. Halving is exact for all but subnormals, so
@@ -2245,20 +2252,38 @@ static NN_ALWAYS_INLINE float nn_quantize_inputs(const float *x, int n, uint8_t 
   volatile float half_hi = 0.5f * hi;
   const float half = half_hi - 0.5f * lo;
   if (!(half >= 1e-30f)) {
-    memset(q, 0, (size_t)n);
-    return 0.0f;
+    *scale = 0.0f;
+    return false;
   }
   const float inv = 127.5f / half;
   // rintf() is one instruction on a Cortex-M33's FPU, as on x86, where
   // lrintf() is a call. lo * inv is within [-255, 0], so z is a valid
-  // zero point, and each x * inv + z within [0, 255] up to rounding.
-  const int32_t z = (int32_t)rintf(-lo * inv);
-  for (int k = 0; k < n; k++) {
-    const int32_t v = (int32_t)rintf(x[k] * inv) + z;
-    q[k] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+  // zero point, and each x * inv + z within [0, 255] up to rounding (see
+  // nn_quantize_u8()).
+  *zero_point = (int32_t)rintf(-lo * inv);
+  *inv_out = inv;
+  *scale = half / 127.5f;
+  return true;
+}
+
+// One input, x, to 8 bits, given nn_quantize_range()'s inv and zero point.
+static NN_ALWAYS_INLINE uint8_t nn_quantize_u8(float x, float inv, int32_t z)
+{
+  const int32_t v = (int32_t)rintf(x * inv) + z;
+  return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+}
+
+static NN_ALWAYS_INLINE float nn_quantize_inputs(const float *x, int n, uint8_t *q, int32_t *zero_point)
+{
+  float scale, inv;
+  if (!nn_quantize_range(x, n, &scale, &inv, zero_point)) {
+    memset(q, 0, (size_t)n);
+    return scale;
   }
-  *zero_point = z;
-  return half / 127.5f;
+  const int32_t z = *zero_point;
+  for (int k = 0; k < n; k++)
+    q[k] = nn_quantize_u8(x[k], inv, z);
+  return scale;
 }
 
 // The sum of q[k] * w[k]: unsigned 8-bit inputs by signed 8-bit weights,
@@ -6053,43 +6078,43 @@ bool nn_prune_lightest_neuron(nn_t *nn)
   return nn_remove_neuron(nn, lightest_layer, lightest_index) == NN_ERROR_NONE;
 }
 
-// Copies a quantized CNN layer's inputs, q (in_channels planes of
-// in_h x in_w), into qp with a border of `padding` bytes of `pad`, the
-// zero point, which stands for 0, around each plane: (in_h + 2 padding)
-// x (in_w + 2 padding) bytes a channel. Then every receptive field lies
-// wholly inside qp, and nn_conv_field() copies it without checking each
-// byte for the border, which on a Cortex-M33 made a field touching it
-// over 4 times slower than one inside. Rows go 4 bytes at a time, since
-// memcpy()'s and memset()'s calls cost more than these short rows (see
-// nn_conv_field_k()).
-static void nn_conv_pad_u8(const cnn_t *cnn, const uint8_t *q, uint8_t pad, uint8_t *qp)
+// nn_quantize_inputs() for a CNN layer with padding: its inputs x
+// (in_channels planes of in_h x in_w) quantized the same way, into qp,
+// each plane with a border of `padding` bytes of the zero point, which
+// stands for 0, around it: (in_h + 2 padding) x (in_w + 2 padding) bytes
+// a channel. Then every receptive field lies wholly inside qp, and
+// nn_conv_field() copies it without checking each byte for the border,
+// which on a Cortex-M33 made a field touching it over 4 times slower
+// than one inside. Returns the scale, and the zero point in *zero_point.
+static float nn_quantize_padded(const cnn_t *cnn, const float *x, uint8_t *qp, int32_t *zero_point)
 {
     const int p = cnn->padding, in_w = cnn->in_w, pw = in_w + 2 * p;
+    float scale, inv;
+    if (!nn_quantize_range(x, cnn->in_channels * cnn->in_h * in_w, &scale, &inv, zero_point)) {
+        memset(qp, 0, nn_conv_padded_len(cnn)); // every q 0, and the zero point too
+        return scale;
+    }
+    const int32_t z = *zero_point;
+    const uint8_t pad = (uint8_t)z;
     for (int ic = 0; ic < cnn->in_channels; ++ic) {
         for (int t = 0; t < p * pw; ++t)
             *qp++ = pad; // the top border
-        for (int y = 0; y < cnn->in_h; ++y, q += in_w) {
+        for (int y = 0; y < cnn->in_h; ++y, x += in_w) {
             for (int t = 0; t < p; ++t)
                 *qp++ = pad;
-            int x = 0;
-            for (; x + 4 <= in_w; x += 4) {
-                uint32_t v;
-                memcpy(&v, q + x, 4);
-                memcpy(qp + x, &v, 4);
-            }
-            for (; x < in_w; ++x)
-                qp[x] = q[x];
-            qp += in_w;
+            for (int t = 0; t < in_w; ++t)
+                *qp++ = nn_quantize_u8(x[t], inv, z);
             for (int t = 0; t < p; ++t)
                 *qp++ = pad;
         }
         for (int t = 0; t < p * pw; ++t)
             *qp++ = pad; // the bottom border
     }
+    return scale;
 }
 
 // Copies output pixel (oy, ox)'s receptive field from a CNN layer's
-// padded quantized inputs qp (see nn_conv_pad_u8(); with no padding, the
+// padded quantized inputs qp (see nn_quantize_padded(); with no padding, the
 // inputs themselves) into `field`, contiguous, in the weights' own order:
 // every input channel's kernel_size^2 window. The rows are a few bytes
 // each (5, for a 5x5 kernel), too short for memcpy(): on a Cortex-M33 its
@@ -6301,20 +6326,21 @@ void nn_conv2d(nn_t *nn, int layer)
         // one integer dot product over in_c * kernel_size^2 bytes. A
         // padding tap gets the zero point, which stands for 0, so the zero
         // point correction below, by the full weight sum, holds there too.
-        const int n_in = in_c * cnn->in_h * cnn->in_w;
+        // With padding, the inputs are quantized into a plane with a
+        // border of the zero point (see nn_quantize_padded()). Then the
+        // field: nn_int8_buffer_size() makes room.
         const int field_len = in_c * row_len;
-        uint8_t *q = nn->input_quantized;
+        const uint8_t *qp = nn->input_quantized;
         int32_t zero_point;
-        const float in_scale = nn_quantize_inputs(nn->neuron[layer - 1], n_in, q, &zero_point);
-        // With padding, the inputs again with a border of the zero point
-        // (see nn_conv_pad_u8()), then the field: nn_int8_buffer_size()
-        // makes room.
-        const uint8_t *qp = q;
-        uint8_t *field = q + n_in;
+        float in_scale;
+        uint8_t *field;
         if (cnn->padding) {
-            nn_conv_pad_u8(cnn, q, (uint8_t)zero_point, field);
-            qp = field;
-            field += nn_conv_padded_len(cnn);
+            in_scale = nn_quantize_padded(cnn, nn->neuron[layer - 1], nn->input_quantized, &zero_point);
+            field = nn->input_quantized + nn_conv_padded_len(cnn);
+        } else {
+            const int n_in = in_c * cnn->in_h * cnn->in_w;
+            in_scale = nn_quantize_inputs(nn->neuron[layer - 1], n_in, nn->input_quantized, &zero_point);
+            field = nn->input_quantized + n_in;
         }
         const int8_t *wq = nn->weight_quantized[layer];
 #if NN_CONV_PAIRS
