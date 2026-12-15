@@ -2,7 +2,7 @@
   <img src="figures/banner.svg" alt="Fall Detection: watching a live accelerometer stream for the free-fall, impact and stillness of a fall, with three recurrent layers." width="100%">
 </p>
 
-> **Abstract.** A fall-detection pendant watches its wearer's movement continuously and has to tell a real fall from everything else a body does. A fall is a pattern over time — a brief free fall, a sharp impact, then a long stillness at an unusual orientation — so this example classifies a live 3-axis accelerometer stream one sample at a time with a recurrent network, and labels every timestep rather than a whole window. It trains three recurrent layer types on identical synthetic data: a plain RNN, a GRU and an LSTM, with 337 to 1,297 parameters. Over twenty training runs each, all three detected every test fall with no false alarms, every time. The plain RNN trains fastest, the GRU is the most accurate timestep by timestep, and the LSTM sits between them. The data is simulated, so these numbers measure the method, not a product.
+> **Abstract.** A fall-detection pendant watches its wearer's movement continuously and has to tell a real fall from everything else a body does. A fall is a pattern over time — a brief free fall, a sharp impact, then a long stillness at an unusual orientation — so this example classifies a live 3-axis accelerometer stream one sample at a time with a recurrent network, and labels every timestep rather than a whole window. It trains three recurrent layer types on identical synthetic data: a plain RNN, a GRU and an LSTM, with 337 to 1,297 parameters. Over twenty training runs each, every model detected every test fall, and 59 of the 60 raised no false alarm; the exception, one RNN, false-alarmed on one of 50 normal sequences. The plain RNN trains fastest, the GRU is the most accurate timestep by timestep but the slowest to train, and the LSTM is between them in training time and about as accurate as the RNN. The data is simulated, so these numbers measure the method, not a product.
 
 | | |
 |---|---|
@@ -10,7 +10,7 @@
 | **Data** | Synthetic, generated on the fly by `fall_data.[ch]`: daily-activity motion, with one fall spliced in at a random point in half the sequences |
 | **Model** | One recurrent layer of 16 units (RNN, GRU or LSTM) → sigmoid; 337 / 977 / 1,297 parameters |
 | **Hardware** | Any low-power microcontroller with a 3-axis accelerometer; the largest model is under 6 KB of float weights |
-| **Result** | All three: 100% of falls detected and 0 false alarms in 20 of 20 runs each |
+| **Result** | All three: 100% of falls detected in 20 of 20 runs each; no false alarms in 20 of 20 runs (GRU, LSTM) and 19 of 20 (RNN) |
 
 ## 1. The problem
 
@@ -84,25 +84,25 @@ Selecting on detection mistakes rather than on mean error matters here. A brief 
 
 ## 5. Results
 
-Each architecture was trained and tested twenty times, with a different random seed each run.
+Each architecture was trained and tested twenty times, with seeds 1-20 (`NN_SEED=<seed>` for both the training program and `test`; see [`../README.md`](../README.md)).
 
 <p align="center">
-  <img src="figures/runs.svg" alt="Dot plots of twenty runs per architecture. Training epochs before early stopping, on a log scale: RNN median 34 with two runs at the 500-epoch cap, GRU median 99, LSTM median 41. Per-timestep test accuracy: RNN and GRU median 100 percent, LSTM median 99.8 percent with a low of 98.7." width="900">
+  <img src="figures/runs.svg" alt="Dot plots of twenty runs per architecture. Training epochs before early stopping, on a log scale: RNN median 34 with two runs at the 500-epoch cap, GRU median 118.5 with one at the cap, LSTM median 53. Per-timestep test accuracy: RNN and GRU median 100 percent, LSTM median 99.97 percent; RNN and LSTM each have several runs between 98.6 and 99 percent." width="900">
 </p>
-<p align="center"><sub><b>Figure 6.</b> Twenty training runs per architecture, each tested on 100 fresh sequences. Each dot is one run; the bar is the median. Every run of every architecture detected all 50 falls with no false alarms, so detection isn't plotted.</sub></p>
+<p align="center"><sub><b>Figure 6.</b> Twenty training runs per architecture, each tested on 100 fresh sequences. Each dot is one run; the bar is the median. Every run of every architecture detected all 50 falls, and all but one (RNN, seed 20) raised no false alarm, so detection isn't plotted.</sub></p>
 
 | | RNN | GRU | LSTM |
 |---|---|---|---|
-| Runs with every fall detected and no false alarms | 20 of 20 | 20 of 20 | 20 of 20 |
-| Per-timestep accuracy, median (range) | 100.00% (99.69-100%) | 100.00% (99.93-100%) | 99.79% (98.74-100%) |
-| Training epochs, median (range) | 34 (16-500) | 99 (35-386) | 41 (18-187) |
+| Runs with every fall detected and no false alarms | 19 of 20 | 20 of 20 | 20 of 20 |
+| Per-timestep accuracy, median (range) | 100.00% (98.68-100%) | 100.00% (99.69-100%) | 99.97% (98.65-100%) |
+| Training epochs, median (range) | 34 (12-500) | 118.5 (40-500) | 53 (18-155) |
 | Mean detection latency | 0 timesteps | 0 timesteps | 0 timesteps |
 
-**All three detect falls reliably.** Every saved model, in all 60 runs, caught all 50 test falls and raised no false alarms. The free fall is unlike anything in normal activity, and every model flagged it at once: the mean time from onset to the first detection was 0.0 timesteps in every run, to the one decimal `test` prints.
+**All three detect falls reliably.** Every saved model, in all 60 runs, caught all 50 test falls, and 59 of them raised no false alarms. The exception, the RNN from seed 20, false-alarmed on one of the 50 normal sequences, and on ten more test sets (seeds 1001-1010) it missed 2 of 500 falls; it had made no mistakes on the 200 validation sequences, so validation gave no sign of it. On those ten extra test sets, the other 59 models detected all 500 falls with no false alarms. The free fall is unlike anything in normal activity, and every model flagged it at once: the mean time from onset to the first detection was 0.0 timesteps in every run, to the one decimal `test` prints.
 
-**The plain RNN is enough for this task, and trains fastest** (median 34 epochs, with Adam). Its hidden state is pushed through tanh at every step, but the evidence it needs — the free fall, the impact, and a magnitude that settles at 1 g with the axes at new values — is strong enough to hold. In two runs its validation error kept creeping down at zero mistakes until the 500-epoch cap; it costs a few seconds.
+**The plain RNN is nearly enough for this task, and trains fastest** (median 34 epochs, with Adam). Its hidden state is pushed through tanh at every step, but the evidence it needs — the free fall, the impact, and a magnitude that settles at 1 g with the axes at new values — is strong enough to hold. In two runs its validation error kept creeping down at zero mistakes until the 500-epoch cap; it costs a few seconds.
 
-**The GRU is the most accurate timestep by timestep** — 100.00% in 18 of 20 runs — but takes the longest to train, a median of 99 epochs with plain SGD. **The LSTM** trains in a median of 41 epochs and is slightly less exact timestep by timestep (median 99.79%, low 98.74%), without missing any detection. Per-timestep accuracy is the least important of these numbers: recall and false alarms are what a wearer would notice, and those are perfect for all three. Every run of all three trained in under 6 seconds on a desktop.
+**The GRU is the most accurate timestep by timestep** — 100.00% in 19 of 20 runs, against 11 for the RNN and 7 for the LSTM — but takes the longest to train, a median of 118.5 epochs with plain SGD, and one run reached the 500-epoch cap. **The LSTM** trains in a median of 53 epochs and is about as exact timestep by timestep as the RNN (median 99.97%, low 98.65%), without missing any detection. Per-timestep accuracy is the least important of these numbers: recall and false alarms are what a wearer would notice. Every run of all three trained in under 8 seconds on a desktop.
 
 **Backpropagating through more timesteps doesn't help here.** All three train with the library's default of one timestep (`nn_set_bptt_depth()` in `nn.h`). Four runs each at a depth of 20 timesteps, and at the full 150 with one update per sequence (exact backpropagation through time), again caught every fall with no false alarms. Per-timestep accuracy moved by fractions of a point, mostly downward at depth 150, and at depth 20 most runs trained to the 500-epoch cap. In a trial RNN run through all 150 timesteps with an update every sample, training was unstable: validation error swung between zero mistakes and 200 from one epoch to the next. The evidence of a fall is strong and local, so there is little for a longer gradient to teach.
 
@@ -131,40 +131,43 @@ make
 | `./train_lstm model_lstm.txt` | the same for the LSTM |
 | `./test model_rnn.txt` | tests any of the three on 50 normal and 50 fall sequences: per-timestep accuracy, recall, false alarms and latency |
 
-Nothing is downloaded, and every run synthesizes new data, so results vary a little from run to run. Use a different model file per architecture to keep all three.
+Nothing is downloaded, and every run synthesizes new data from its random seed, so results vary a little from run to run; `NN_SEED` repeats a run exactly (see [`../README.md`](../README.md)). Use a different model file per architecture to keep all three.
 
 The figures in this document are generated by `tools/docs/fall_detection.py`.
 
 ## Appendix B. Program output
 
-Each training program prints one example sequence of each kind before training (every third timestep, as acceleration magnitude and label). An excerpt of the fall sequence around its onset:
+Each training program prints its random seed, then one example sequence of each kind before training (every third timestep, as acceleration magnitude and label). An excerpt of the fall sequence around its onset:
 
 ```
 Sample FALL sequence (|accel| in g, every 3rd timestep):
   ...
-  t= 78: |a|=1.01  label=0
-  t= 81: |a|=1.03  label=0
-  t= 84: |a|=0.02  label=1      <- free fall: magnitude collapses toward 0
-  t= 87: |a|=0.02  label=1
-  t= 90: |a|=1.00  label=1      <- the impact came between t=87 and t=90 (not sampled at this stride)
-  t= 93: |a|=1.01  label=1      <- stillness: label stays 1 to the end of the window
+  t= 45: |a|=1.00  label=0
+  t= 48: |a|=1.07  label=0
+  t= 51: |a|=0.04  label=1      <- free fall: magnitude collapses toward 0
+  t= 54: |a|=0.03  label=1
+  t= 57: |a|=0.03  label=1
+  t= 60: |a|=0.99  label=1      <- the impact came between t=57 and t=60 (not sampled at this stride)
+  t= 63: |a|=1.00  label=1      <- stillness: label stays 1 to the end of the window
   ...
 ```
 
-`./train_rnn model_rnn.txt`, then `./test model_rnn.txt` (one of the twenty runs in figure 6):
+`NN_SEED=2 ./train_rnn model_rnn.txt`, then `NN_SEED=2 ./test model_rnn.txt` (seed 2 of the twenty in figure 6; seed 1 is one of the two that ran to the 500-epoch cap), with the sample sequences cut:
 
 ```
+Random seed: 2 (NN_SEED=2 repeats it)
+...
 train error, validation error, validation mistakes, learning rate
-0.01945, 0.01107, 0, 0.01000
-0.01014, 0.03653, 0, 0.01000
-0.01338, 0.00482, 1, 0.01000
+0.02017, 0.02060, 0, 0.01000
+0.01325, 0.01239, 0, 0.01000
+0.00027, 0.00341, 18, 0.01000
 ...
 0.00000, 0.00000, 0, 0.01000
 0.00000, 0.00000, 0, 0.01000
 No validation improvement for 10 epochs (best: 0 mistakes, error 0.00000) -- stopping early.
-Final (last epoch) train error: 0.000000, validation error: 0.000001
+Final (last epoch) train error: 0.000000, validation error: 0.000000
 Best validation (the model saved to disk): 0 mistakes, error 0.000000
-Training epochs: 34
+Training epochs: 45
 Validation set, last epoch's weights (./test evaluates the saved model on fresh data):
 Per-timestep accuracy: 30000/30000 = 100.00%
 Falls detected: 100/100
@@ -172,6 +175,7 @@ False alarms (normal sequences that ever triggered): 0/100
 Average detection latency (timesteps after true onset): 0.0
 ```
 ```
+Random seed: 2 (NN_SEED=2 repeats it)
 Test sequences: 50 normal, 50 fall (150 timesteps each, freshly synthesized)
 Per-timestep accuracy: 15000/15000 = 100.00%
 Falls detected (recall): 50/50 = 100.0%

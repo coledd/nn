@@ -24,20 +24,20 @@ ROOT = os.path.join(os.path.dirname(__file__), "..", "..", "examples", "fall_det
 OUT = os.path.join(ROOT, "figures")
 MODELS = ["RNN", "GRU", "LSTM"]
 
-# Measured with the shipped code: twenty train + test runs per architecture
-# (train_<arch>, then test on 50 normal + 50 fall sequences). Every run
-# detected all 50 falls with no false alarms, so only epochs and
-# per-timestep accuracy vary.
+# Measured with the shipped code: train_<arch>, then test (50 normal + 50
+# fall sequences), both with NN_SEED=1..20, one run per seed in that order.
+# Every run detected all 50 falls; one (RNN, seed 20) raised one false
+# alarm. So only epochs and per-timestep accuracy are plotted.
 RUNS = {
-    "RNN": {"epochs": [34, 25, 65, 96, 104, 500, 34, 24, 26, 83, 54, 500, 17, 66, 40, 25, 28, 16, 33, 33],
-            "accuracy": [100.00, 99.99, 100.00, 100.00, 100.00, 100.00, 99.99, 100.00, 99.99, 100.00,
-                         100.00, 100.00, 100.00, 100.00, 100.00, 99.69, 99.99, 99.99, 100.00, 99.87]},
-    "GRU": {"epochs": [101, 386, 278, 97, 74, 199, 118, 36, 35, 185, 114, 43, 89, 90, 84, 86, 113, 89, 148, 185],
-            "accuracy": [100.00, 100.00, 100.00, 100.00, 100.00, 100.00, 100.00, 99.99, 100.00, 100.00,
-                         100.00, 100.00, 100.00, 100.00, 100.00, 99.93, 100.00, 100.00, 100.00, 100.00]},
-    "LSTM": {"epochs": [83, 29, 18, 116, 46, 127, 19, 38, 37, 187, 24, 35, 52, 27, 18, 29, 105, 90, 44, 104],
-             "accuracy": [99.83, 99.75, 99.69, 99.73, 98.74, 100.00, 99.33, 99.95, 99.49, 100.00,
-                          99.55, 99.97, 99.97, 98.98, 99.20, 99.63, 99.93, 99.99, 99.95, 100.00]},
+    "RNN": {"epochs": [500, 45, 97, 21, 27, 12, 14, 18, 194, 27, 41, 69, 22, 26, 59, 25, 44, 500, 57, 15],
+            "accuracy": [100.00, 100.00, 100.00, 100.00, 98.68, 98.87, 98.98, 100.00, 100.00, 98.79,
+                         100.00, 100.00, 99.95, 99.31, 100.00, 99.51, 100.00, 100.00, 99.59, 99.95]},
+    "GRU": {"epochs": [112, 227, 112, 40, 79, 144, 500, 192, 139, 48, 438, 62, 95, 129, 139, 57, 117, 68, 120, 195],
+            "accuracy": [100.00, 100.00, 100.00, 100.00, 100.00, 100.00, 100.00, 100.00, 100.00, 99.69,
+                         100.00, 100.00, 100.00, 100.00, 100.00, 100.00, 100.00, 100.00, 100.00, 100.00]},
+    "LSTM": {"epochs": [57, 98, 39, 18, 67, 134, 23, 20, 95, 49, 97, 37, 24, 31, 140, 155, 66, 41, 25, 138],
+             "accuracy": [99.24, 99.99, 99.97, 98.67, 100.00, 100.00, 99.17, 99.93, 100.00, 99.98,
+                          100.00, 99.85, 98.65, 99.89, 99.99, 100.00, 99.96, 100.00, 98.89, 100.00]},
 }
 
 HARNESS = r"""
@@ -72,7 +72,7 @@ def make_banner():
            ["Watching a live accelerometer stream for the free-fall,",
             "impact and stillness of a fall, with three recurrent layers."],
            [("100%", "falls detected,", "all 60 runs"),
-            ("0", "false alarms,", "all 60 runs"),
+            ("0", "false alarms,", "59 of 60 runs"),
             ("337", "parameters,", "smallest model")],
            ["3-axis accelerometer", "Synthetic data", "RNN · GRU · LSTM", "150-step windows", "Per-timestep labels"])
 
@@ -126,7 +126,7 @@ def runs_figure():
     axes[0].set_ylim(10, 700)
     axes[0].set_yticks([10, 20, 50, 100, 200, 500], ["10", "20", "50", "100", "200", "500"])
     axes[0].minorticks_off()
-    axes[0].annotate("500-epoch cap", (0.0, 500), xytext=(0.3, 560), fontsize=8.5, color=INK_2, va="center")
+    axes[0].annotate("500-epoch cap", (0.0, 500), xytext=(0.16, 560), fontsize=8.5, color=INK_2, va="center")
     axes[1].set_ylim(98.5, 100.1)
     axes[1].set_yticks([98.5, 99.0, 99.5, 100.0])
     axes[1].yaxis.set_major_formatter(lambda v, _: f"{v:.1f}%")
