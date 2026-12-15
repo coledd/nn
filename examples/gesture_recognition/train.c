@@ -84,7 +84,13 @@ int main(int argc, char *argv[]) {
   int num_inputs = NUM_AXES;
   int num_outputs = GESTURE_COUNT;
   int hidden_units = 16;
-  float learning_rate = 0.05f;
+  // For nn_set_optimizer()'s NN_OPTIMIZER_ADAM below. With plain SGD at
+  // 0.05, the validation error swung by 10x between epochs, and early
+  // stopping saved a broken model now and then: over 100 seeds (NN_SEED, see
+  // example_seed.h), 85 classified all 200 test windows correctly, and 5
+  // got 150 or fewer right. With Adam at 0.005, 495 of 500 seeds got all
+  // 200 and the other 5 got 199, in a median of 14 epochs instead of 16.
+  float learning_rate = 0.005f;
   float annealing = 1.0f;
   // End of tunable parameters
   nn_t *nn;
@@ -146,6 +152,9 @@ int main(int argc, char *argv[]) {
       return 1;
     }
   }
+  // Selected for a resumed model too: the optimizer isn't saved to the
+  // model file (see nn_set_optimizer() in nn.h).
+  nn_set_optimizer(nn, NN_OPTIMIZER_ADAM, 0.9f, 0.999f, 1e-8f);
   // See ../character_recognition/train_cnn.c's identical block for why
   // this baseline matters when resuming an existing model.
   float best_validation_error = FLT_MAX;
