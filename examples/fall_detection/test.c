@@ -23,8 +23,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <time.h>
 #include "fall_data.h"
+#include "example_seed.h"
 #include "nn.h"
 
 #define SEQUENCES_PER_CLASS 50 // freshly-synthesized test sequences per class (normal / fall)
@@ -48,7 +48,8 @@ int main(int argc, char *argv[]) {
     nn_free(model);
     return 1;
   }
-  srand((unsigned)time(NULL));
+  // NN_SEED, or the clock (see example_seed.h).
+  example_seed();
 
   static float window[SEQUENCE_LEN][NUM_AXES];
   static float label[SEQUENCE_LEN];

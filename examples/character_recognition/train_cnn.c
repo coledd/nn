@@ -15,9 +15,9 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <time.h>
 #include "data_prep.h"
 #include "augment.h"
+#include "example_seed.h"
 #include "nn.h"
 
 // A fixed validation-error target doesn't mean much across different loss
@@ -69,8 +69,8 @@ int main(int argc, char *argv[]) {
   float validation_error = 1.0f;
   float total_train_error = 0.0f;
   float total_validation_err = 0.0f;
-  // Set the random seed
-  srand((unsigned)time(NULL));
+  // NN_SEED, or the clock (see example_seed.h).
+  example_seed();
   // Load the training data into memory
   train_data = data_load("train.csv", num_inputs, num_outputs);
   if (train_data == NULL) {

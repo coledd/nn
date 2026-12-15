@@ -36,8 +36,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include "machine_sim.h"
+#include "example_seed.h"
 #include "nn.h"
 
 // See ../character_recognition/train_fc.c's identical constants for the
@@ -168,7 +168,8 @@ int main(int argc, char *argv[]) {
   int epochs = 0;
   float train_error = 1.0f;
   float validation_error = 1.0f;
-  srand((unsigned)time(NULL));
+  // NN_SEED, or the clock (see example_seed.h).
+  example_seed();
   print_sample_fingerprints();
 
   printf("Simulating %d training machines and %d validation machines (%d snapshots each)...\n",

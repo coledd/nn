@@ -30,8 +30,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <time.h>
 #include "machine_sim.h"
+#include "example_seed.h"
 #include "nn.h"
 
 #define TEST_MACHINES 100
@@ -219,7 +219,8 @@ int main(int argc, char *argv[]) {
     return 1;
   }
   printf("Model inputs: %s\n\n", num_inputs == HM_INPUTS_WITH_BASELINE ? "present fingerprint + change from baseline" : "present fingerprint only (--present-only)");
-  srand((unsigned)time(NULL));
+  // NN_SEED, or the clock (see example_seed.h).
+  example_seed();
   snapshot_accuracy(model, num_inputs);
   run_to_failure(model, num_inputs);
   nn_free(model);

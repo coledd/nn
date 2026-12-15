@@ -4,6 +4,8 @@
 
 Eight self-contained examples of building, training and evaluating a network with this library, each written up as a short technical paper: the application, the device it would run on, the data, the method, measured results, how it fits on a microcontroller, and its limitations. Each has its own Makefile (`cd examples/<name> && make`, which builds the shared library from the top-level Makefile as needed) and generates, simulates or downloads its own training data.
 
+Training starts from a random seed, which each training and test program prints when it starts. Results vary from seed to seed, which is why the papers report several runs. To repeat a run exactly, set `NN_SEED` to its seed, as in `NN_SEED=12345 ./train model.txt`: with the same data and build, the model comes out the same to the bit.
+
 Read in order, they also tell a story. Each example needs a little more memory, or a little more realism, than the last, and the layer type tracks that escalation. The last two turn it around: their networks are among the simplest in the set, because the work has moved into a signal-processing front end and into what each input is compared against — the same machine's own past, or the same wearer's own calibration.
 
 | # | Example | Layer type | Task | Parameters |

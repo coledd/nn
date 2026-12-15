@@ -21,8 +21,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <time.h>
 #include "gesture_data.h"
+#include "example_seed.h"
 #include "nn.h"
 
 // See train.c's identical constants for the early-stopping rationale.
@@ -91,7 +91,8 @@ int main(int argc, char *argv[]) {
   int epochs = 0;
   float train_error = 1.0f;
   float validation_error = 1.0f;
-  srand((unsigned)time(NULL));
+  // NN_SEED, or the clock (see example_seed.h).
+  example_seed();
   print_sample_gestures();
 
   // A fixed validation set, generated once (unlike the training windows

@@ -40,8 +40,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <time.h>
 #include "fall_data.h"
+#include "example_seed.h"
 #include "nn.h"
 
 // Early stopping keeps the epoch that makes the fewest detection mistakes
@@ -154,7 +154,8 @@ int main(int argc, char *argv[]) {
   int epochs = 0;
   float train_error = 1.0f;
   float validation_error = 1.0f;
-  srand((unsigned)time(NULL));
+  // NN_SEED, or the clock (see example_seed.h).
+  example_seed();
   print_sample_sequences();
 
   // A fixed validation set (half normal-activity, half fall sequences),

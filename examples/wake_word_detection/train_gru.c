@@ -27,8 +27,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <time.h>
 #include "data_prep.h"
+#include "example_seed.h"
 #include "nn.h"
 #include "wake_word_data.h"
 
@@ -120,7 +120,8 @@ int main(int argc, char *argv[]) {
   int epochs = 0;
   float train_error = 1.0f;
   float validation_error = 1.0f;
-  srand((unsigned)time(NULL));
+  // NN_SEED, or the clock (see example_seed.h).
+  example_seed();
 
   train_data = data_load("train.csv", num_inputs, num_outputs);
   if (train_data == NULL) {

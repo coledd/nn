@@ -20,8 +20,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <time.h>
 #include "gesture_data.h"
+#include "example_seed.h"
 #include "nn.h"
 
 #define WINDOWS_PER_CLASS 50 // freshly-synthesized test windows per gesture class
@@ -45,7 +45,8 @@ int main(int argc, char *argv[]) {
     nn_free(model);
     return 1;
   }
-  srand((unsigned)time(NULL));
+  // NN_SEED, or the clock (see example_seed.h).
+  example_seed();
 
   // confusion[actual][predicted]
   int confusion[GESTURE_COUNT][GESTURE_COUNT] = {{0}};
