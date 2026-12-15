@@ -1570,12 +1570,56 @@ static NN_ALWAYS_INLINE void nn_conv_grid_back4(float *restrict d, const float *
     d[o] += w0 * l0[o] + w1 * l1[o] + w2 * l2[o] + w3 * l3[o];
 }
 
+// A 3x3 kernel row's three taps of the input gradient at once: d[o], for
+// o in [0, n + 2), gets tap 0's sum over b of w[b * 3] * l_b[o], then tap
+// 1's of w[b * 3 + 1] * l_b[o - 1], then tap 2's -- the same terms in the
+// same order as nn_conv_grid_back4() at d, d + 1 and d + 2, but with d[o]
+// kept in a register between them instead of stored and loaded again:
+// 1.1x to 2.2x faster on the examples' 3x3 layers. (On a 5x5 row, the
+// 20 weights crowd out the sums, and it was slower than a tap at a time.)
+// l_b[-1] and l_b[-2] must be zeros: the previous channel's extra grid
+// columns, or for the first, the two kept before it. Not inlined: inside
+// nn_conv_backward() its 12 weights and loss pointers didn't fit in the
+// registers left, and reloading them made it 1.5x slower than a tap at a
+// time.
+__attribute__((noinline)) static void nn_conv_grid_back4_row3(float *restrict d, const float *restrict l0,
+                                                              const float *restrict l1, const float *restrict l2,
+                                                              const float *restrict l3, const float *w, int n)
+{
+  float w0[3], w1[3], w2[3], w3[3];
+  for (int kx = 0; kx < 3; ++kx) {
+    w0[kx] = w[kx];
+    w1[kx] = w[3 + kx];
+    w2[kx] = w[6 + kx];
+    w3[kx] = w[9 + kx];
+  }
+  for (int o = 0; o < n + 2; ++o) {
+    float a = d[o];
+    for (int kx = 0; kx < 3; ++kx)
+      a += w0[kx] * l0[o - kx] + w1[kx] * l1[o - kx] + w2[kx] * l2[o - kx] + w3[kx] * l3[o - kx];
+    d[o] = a;
+  }
+}
+
+// nn_conv_grid_back4_row3() for one output channel.
+static NN_ALWAYS_INLINE void nn_conv_grid_back1_row3(float *restrict d, const float *restrict l, const float *w,
+                                                     int n)
+{
+  for (int o = 0; o < n + 2; ++o) {
+    float a = d[o];
+    for (int kx = 0; kx < 3; ++kx)
+      a += w[kx] * l[o - kx];
+    d[o] = a;
+  }
+}
+
 // nn_conv_backward() for a stride-1 layer, on the padded grid (see
 // nn_conv_grid()): the loss goes onto the grid with its extra columns
-// zero, and each tap adds into a padded copy of the input gradient, whose
-// interior is then added into grad_in. Each input's gradient gets the
-// same terms in the same order as from the row loops (the zeros add
-// nothing), so the same results, but for the sign of a zero. Returns
+// zero, and each tap adds into a padded copy of the input gradient (a
+// 3x3 kernel's a row of three taps at a time), whose interior is then
+// added into grad_in. Each input's gradient gets the same terms in the
+// same order as from the row loops (the zeros add nothing), so the same
+// results, but for the sign of a zero. Returns
 // false, having done nothing, for another stride or if it can't get its
 // scratch space.
 static bool nn_conv_backward_padded(nn_t *nn, int layer, float *grad_in)
@@ -1586,11 +1630,13 @@ static bool nn_conv_backward_padded(nn_t *nn, int layer, float *grad_in)
   const int in_c = cnn->in_channels, out_c = cnn->out_channels, k = cnn->kernel_size, p = cnn->padding;
   const int x_out = cnn->out_w, y_out = cnn->out_h, plane_out = x_out * y_out, row_len = k * k;
   const nn_conv_grid_t g = nn_conv_grid(cnn);
-  float *lp = nn_conv_scratch(nn, (size_t)out_c * g.grid + (size_t)in_c * g.pplane);
-  if (!lp)
+  // The loss's grid follows two zeros, for nn_conv_grid_back4_row3().
+  const size_t len = 2 + (size_t)out_c * g.grid + (size_t)in_c * g.pplane;
+  float *scratch = nn_conv_scratch(nn, len);
+  if (!scratch)
     return false;
-  float *gp = lp + (size_t)out_c * g.grid;
-  memset(lp, 0, ((size_t)out_c * g.grid + (size_t)in_c * g.pplane) * sizeof(float));
+  memset(scratch, 0, len * sizeof(float));
+  float *lp = scratch + 2, *gp = lp + (size_t)out_c * g.grid;
   for (int oc = 0; oc < out_c; ++oc)
     for (int oy = 0; oy < y_out; ++oy)
       memcpy(lp + (size_t)oc * g.grid + oy * g.pw, nn->loss[layer] + (size_t)oc * plane_out + oy * x_out,
@@ -1602,6 +1648,20 @@ static bool nn_conv_backward_padded(nn_t *nn, int layer, float *grad_in)
     const float *l = lp + (size_t)oc * g.grid;
     for (int ic = 0; ic < in_c; ++ic) {
       float *dst = gp + (size_t)ic * g.pplane;
+      if (k == 3) {
+        for (int ky = 0; ky < 3; ++ky) {
+          float w[4 * 3];
+          for (int b = 0; b < nb; ++b)
+            for (int kx = 0; kx < 3; ++kx)
+              w[b * 3 + kx] = nn->weight[layer][((oc + b) * in_c + ic) * 9 + ky * 3 + kx];
+          float *d = dst + ky * g.pw;
+          if (nb == 4)
+            nn_conv_grid_back4_row3(d, l, l + g.grid, l + 2 * g.grid, l + 3 * g.grid, w, g.n);
+          else
+            nn_conv_grid_back1_row3(d, l, w, g.n);
+        }
+        continue;
+      }
       for (int ky = 0; ky < k; ++ky)
         for (int kx = 0; kx < k; ++kx) {
           float w[4];
