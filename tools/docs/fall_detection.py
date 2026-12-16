@@ -26,12 +26,12 @@ MODELS = ["RNN", "GRU", "LSTM"]
 
 # Measured with the shipped code: train_<arch>, then test (50 normal + 50
 # fall sequences), both with NN_SEED=1..20, one run per seed in that order.
-# Every run detected all 50 falls; one (RNN, seed 20) raised one false
-# alarm. So only epochs and per-timestep accuracy are plotted.
+# Every run detected all 50 falls with no false alarms, so only epochs and
+# per-timestep accuracy vary.
 RUNS = {
-    "RNN": {"epochs": [500, 45, 97, 21, 27, 12, 14, 18, 194, 27, 41, 69, 22, 26, 59, 25, 44, 500, 57, 15],
-            "accuracy": [100.00, 100.00, 100.00, 100.00, 98.68, 98.87, 98.98, 100.00, 100.00, 98.79,
-                         100.00, 100.00, 99.95, 99.31, 100.00, 99.51, 100.00, 100.00, 99.59, 99.95]},
+    "RNN": {"epochs": [32, 32, 24, 20, 60, 95, 122, 500, 41, 40, 500, 62, 72, 33, 88, 133, 19, 246, 77, 500],
+            "accuracy": [99.44, 100.00, 100.00, 99.31, 100.00, 100.00, 100.00, 100.00, 100.00, 100.00,
+                         100.00, 100.00, 100.00, 99.99, 100.00, 100.00, 100.00, 100.00, 100.00, 100.00]},
     "GRU": {"epochs": [112, 227, 112, 40, 79, 144, 500, 192, 139, 48, 438, 62, 95, 129, 139, 57, 117, 68, 120, 195],
             "accuracy": [100.00, 100.00, 100.00, 100.00, 100.00, 100.00, 100.00, 100.00, 100.00, 99.69,
                          100.00, 100.00, 100.00, 100.00, 100.00, 100.00, 100.00, 100.00, 100.00, 100.00]},
@@ -72,7 +72,7 @@ def make_banner():
            ["Watching a live accelerometer stream for the free-fall,",
             "impact and stillness of a fall, with three recurrent layers."],
            [("100%", "falls detected,", "all 60 runs"),
-            ("0", "false alarms,", "59 of 60 runs"),
+            ("0", "false alarms,", "all 60 runs"),
             ("337", "parameters,", "smallest model")],
            ["3-axis accelerometer", "Synthetic data", "RNN · GRU · LSTM", "150-step windows", "Per-timestep labels"])
 

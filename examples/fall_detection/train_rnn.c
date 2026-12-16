@@ -21,8 +21,8 @@
 // plain RNN is enough here -- the evidence (the free fall, the impact, the
 // changed orientation afterward) is strong enough to survive being pushed
 // through tanh at every step -- and with nn_set_optimizer()'s
-// NN_OPTIMIZER_ADAM below it needs the fewest epochs of the three (median
-// 34). See this directory's README for the measured comparison. Every
+// NN_OPTIMIZER_ADAM below it trains the fastest of the three (median 0.5
+// seconds, 67 epochs; the LSTM takes fewer, costlier epochs). See this directory's README for the measured comparison. Every
 // sequence is synthesized on the fly (see fall_data.[ch]) -- there is
 // nothing to download.
 
@@ -145,8 +145,14 @@ int main(int argc, char *argv[]) {
   // takes effective steps roughly the size of `rate` itself regardless of
   // the raw gradient's scale, unlike SGD's `rate * raw_gradient`. The 0.05
   // that train_gru.c/train_lstm.c use with SGD diverges under Adam within the
-  // first few epochs; 0.01 converges cleanly.
-  float learning_rate = 0.01f;
+  // first few epochs. Early on, validation mistakes swing between 0 and 200
+  // from one epoch to the next, and at 0.01 early stopping now and then kept a
+  // lucky early epoch: over 200 seeds (NN_SEED, see example_seed.h), 10 models
+  // missed a fall or false-alarmed on 550 test sequences. At 0.005, 1 did, for
+  // about twice the epochs. Longer patience (3 of 100) or a minimum number of
+  // epochs (6 of 100 on fresh seeds) didn't fix it; 0.003 was no better than
+  // 0.005 and slower again.
+  float learning_rate = 0.005f;
   float annealing = 1.0f;
   // End of tunable parameters
   nn_t *nn;

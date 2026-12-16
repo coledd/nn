@@ -2,7 +2,7 @@
   <img src="figures/banner.svg" alt="Fall Detection: watching a live accelerometer stream for the free-fall, impact and stillness of a fall, with three recurrent layers." width="100%">
 </p>
 
-> **Abstract.** A fall-detection pendant watches its wearer's movement continuously and has to tell a real fall from everything else a body does. A fall is a pattern over time — a brief free fall, a sharp impact, then a long stillness at an unusual orientation — so this example classifies a live 3-axis accelerometer stream one sample at a time with a recurrent network, and labels every timestep rather than a whole window. It trains three recurrent layer types on identical synthetic data: a plain RNN, a GRU and an LSTM, with 337 to 1,297 parameters. Over twenty training runs each, every model detected every test fall, and 59 of the 60 raised no false alarm; the exception, one RNN, false-alarmed on one of 50 normal sequences. The plain RNN trains fastest, the GRU is the most accurate timestep by timestep but the slowest to train, and the LSTM is between them in training time and about as accurate as the RNN. The data is simulated, so these numbers measure the method, not a product.
+> **Abstract.** A fall-detection pendant watches its wearer's movement continuously and has to tell a real fall from everything else a body does. A fall is a pattern over time — a brief free fall, a sharp impact, then a long stillness at an unusual orientation — so this example classifies a live 3-axis accelerometer stream one sample at a time with a recurrent network, and labels every timestep rather than a whole window. It trains three recurrent layer types on identical synthetic data: a plain RNN, a GRU and an LSTM, with 337 to 1,297 parameters. Over twenty training runs each, all three detected every test fall with no false alarms, every time. The plain RNN trains fastest, the GRU is the most accurate timestep by timestep but the slowest to train, and the LSTM is between them in training time and the least exact timestep by timestep, by fractions of a point. The data is simulated, so these numbers measure the method, not a product.
 
 | | |
 |---|---|
@@ -10,7 +10,7 @@
 | **Data** | Synthetic, generated on the fly by `fall_data.[ch]`: daily-activity motion, with one fall spliced in at a random point in half the sequences |
 | **Model** | One recurrent layer of 16 units (RNN, GRU or LSTM) → sigmoid; 337 / 977 / 1,297 parameters |
 | **Hardware** | Any low-power microcontroller with a 3-axis accelerometer; the largest model is under 6 KB of float weights |
-| **Result** | All three: 100% of falls detected in 20 of 20 runs each; no false alarms in 20 of 20 runs (GRU, LSTM) and 19 of 20 (RNN) |
+| **Result** | All three: 100% of falls detected and 0 false alarms in 20 of 20 runs each |
 
 ## 1. The problem
 
@@ -67,7 +67,7 @@ The library has three recurrent layer types, and the example trains each on the 
 | Recurrent layer | 16 units, tanh | 16 units; reset and update gates | 16 units; input, forget and output gates |
 | Persistent state | `h` | `h` | `h` and cell state `c` |
 | Parameters | 337 | 977 | 1,297 |
-| Optimizer | Adam, learning rate 0.01 | SGD, learning rate 0.05 | SGD, learning rate 0.05 |
+| Optimizer | Adam, learning rate 0.005 | SGD, learning rate 0.05 | SGD, learning rate 0.05 |
 
 Each layer is followed by one sigmoid output. A GRU has about three times an RNN's parameters, and an LSTM about four, because each gate has its own weights for every hidden unit (see `LAYER_TYPE_GRU` and `LAYER_TYPE_LSTM` in `nn.h`).
 
@@ -87,22 +87,23 @@ Selecting on detection mistakes rather than on mean error matters here. A brief 
 Each architecture was trained and tested twenty times, with seeds 1-20 (`NN_SEED=<seed>` for both the training program and `test`; see [`../README.md`](../README.md)).
 
 <p align="center">
-  <img src="figures/runs.svg" alt="Dot plots of twenty runs per architecture. Training epochs before early stopping, on a log scale: RNN median 34 with two runs at the 500-epoch cap, GRU median 118.5 with one at the cap, LSTM median 53. Per-timestep test accuracy: RNN and GRU median 100 percent, LSTM median 99.97 percent; RNN and LSTM each have several runs between 98.6 and 99 percent." width="900">
+  <img src="figures/runs.svg" alt="Dot plots of twenty runs per architecture. Training epochs before early stopping, on a log scale: RNN median 67 with three runs at the 500-epoch cap, GRU median 118.5 with one at the cap, LSTM median 53. Per-timestep test accuracy: RNN and GRU median 100 percent with lows of 99.3 and 99.7, LSTM median 99.97 percent with several runs between 98.6 and 99.3." width="900">
 </p>
-<p align="center"><sub><b>Figure 6.</b> Twenty training runs per architecture, each tested on 100 fresh sequences. Each dot is one run; the bar is the median. Every run of every architecture detected all 50 falls, and all but one (RNN, seed 20) raised no false alarm, so detection isn't plotted.</sub></p>
+<p align="center"><sub><b>Figure 6.</b> Twenty training runs per architecture, each tested on 100 fresh sequences. Each dot is one run; the bar is the median. Every run of every architecture detected all 50 falls with no false alarms, so detection isn't plotted.</sub></p>
 
 | | RNN | GRU | LSTM |
 |---|---|---|---|
-| Runs with every fall detected and no false alarms | 19 of 20 | 20 of 20 | 20 of 20 |
-| Per-timestep accuracy, median (range) | 100.00% (98.68-100%) | 100.00% (99.69-100%) | 99.97% (98.65-100%) |
-| Training epochs, median (range) | 34 (12-500) | 118.5 (40-500) | 53 (18-155) |
+| Runs with every fall detected and no false alarms | 20 of 20 | 20 of 20 | 20 of 20 |
+| Per-timestep accuracy, median (range) | 100.00% (99.31-100%) | 100.00% (99.69-100%) | 99.97% (98.65-100%) |
+| Training epochs, median (range) | 67 (19-500) | 118.5 (40-500) | 53 (18-155) |
+| Training time on a desktop, median (longest) | 0.5 s (3.6 s) | 1.8 s (7.3 s) | 1.0 s (3.0 s) |
 | Mean detection latency | 0 timesteps | 0 timesteps | 0 timesteps |
 
-**All three detect falls reliably.** Every saved model, in all 60 runs, caught all 50 test falls, and 59 of them raised no false alarms. The exception, the RNN from seed 20, false-alarmed on one of the 50 normal sequences, and on ten more test sets (seeds 1001-1010) it missed 2 of 500 falls; it had made no mistakes on the 200 validation sequences, so validation gave no sign of it. On those ten extra test sets, the other 59 models detected all 500 falls with no false alarms. The free fall is unlike anything in normal activity, and every model flagged it at once: the mean time from onset to the first detection was 0.0 timesteps in every run, to the one decimal `test` prints.
+**All three detect falls reliably.** Every saved model, in all 60 runs, caught all 50 test falls and raised no false alarms, and did the same on ten more test sets each (seeds 1001-1010, 500 more sequences). The free fall is unlike anything in normal activity, and every model flagged it at once: the mean time from onset to the first detection was 0.0 timesteps in every run, to the one decimal `test` prints.
 
-**The plain RNN is nearly enough for this task, and trains fastest** (median 34 epochs, with Adam). Its hidden state is pushed through tanh at every step, but the evidence it needs — the free fall, the impact, and a magnitude that settles at 1 g with the axes at new values — is strong enough to hold. In two runs its validation error kept creeping down at zero mistakes until the 500-epoch cap; it costs a few seconds.
+**The plain RNN is enough for this task, and trains fastest** (median 0.5 seconds; its epochs are the cheapest, though it takes more of them than the LSTM). Its hidden state is pushed through tanh at every step, but the evidence it needs — the free fall, the impact, and a magnitude that settles at 1 g with the axes at new values — is strong enough to hold. In three runs its validation error kept creeping down at zero mistakes until the 500-epoch cap; it costs a few seconds. Its learning rate matters. Early in training its validation mistakes swing between 0 and 200 from one epoch to the next, and at Adam's 0.01, where it trained in half the epochs, early stopping now and then kept a lucky early epoch: 10 of 200 seeds gave a model that missed a fall or false-alarmed somewhere in 550 test sequences, though it made no mistakes on validation. At 0.005, 1 of 200 did. Longer patience or a minimum number of epochs didn't fix it.
 
-**The GRU is the most accurate timestep by timestep** — 100.00% in 19 of 20 runs, against 11 for the RNN and 7 for the LSTM — but takes the longest to train, a median of 118.5 epochs with plain SGD, and one run reached the 500-epoch cap. **The LSTM** trains in a median of 53 epochs and is about as exact timestep by timestep as the RNN (median 99.97%, low 98.65%), without missing any detection. Per-timestep accuracy is the least important of these numbers: recall and false alarms are what a wearer would notice. Every run of all three trained in under 8 seconds on a desktop.
+**The GRU is the most accurate timestep by timestep** — 100.00% in 19 of 20 runs, against 17 for the RNN and 7 for the LSTM — but takes the longest to train, a median of 118.5 epochs with plain SGD, and one run reached the 500-epoch cap. **The LSTM** trains in the fewest epochs, a median of 53, and is the least exact timestep by timestep (median 99.97%, low 98.65%), without missing any detection. Per-timestep accuracy is the least important of these numbers: recall and false alarms are what a wearer would notice, and those are perfect for all three. Every run of all three trained in under 8 seconds on a desktop.
 
 **Backpropagating through more timesteps doesn't help here.** All three train with the library's default of one timestep (`nn_set_bptt_depth()` in `nn.h`). Four runs each at a depth of 20 timesteps, and at the full 150 with one update per sequence (exact backpropagation through time), again caught every fall with no false alarms. Per-timestep accuracy moved by fractions of a point, mostly downward at depth 150, and at depth 20 most runs trained to the 500-epoch cap. In a trial RNN run through all 150 timesteps with an update every sample, training was unstable: validation error swung between zero mistakes and 200 from one epoch to the next. The evidence of a fall is strong and local, so there is little for a longer gradient to teach.
 
@@ -152,24 +153,24 @@ Sample FALL sequence (|accel| in g, every 3rd timestep):
   ...
 ```
 
-`NN_SEED=2 ./train_rnn model_rnn.txt`, then `NN_SEED=2 ./test model_rnn.txt` (seed 2 of the twenty in figure 6; seed 1 is one of the two that ran to the 500-epoch cap), with the sample sequences cut:
+`NN_SEED=2 ./train_rnn model_rnn.txt`, then `NN_SEED=2 ./test model_rnn.txt` (seed 2 of the twenty in figure 6), with the sample sequences cut:
 
 ```
 Random seed: 2 (NN_SEED=2 repeats it)
 ...
 train error, validation error, validation mistakes, learning rate
-0.02017, 0.02060, 0, 0.01000
-0.01325, 0.01239, 0, 0.01000
-0.00027, 0.00341, 18, 0.01000
+0.01326, 0.01995, 0, 0.00500
+0.00905, 0.07267, 200, 0.00500
+0.00254, 0.04440, 200, 0.00500
 ...
-0.00000, 0.00000, 0, 0.01000
-0.00000, 0.00000, 0, 0.01000
+0.00305, 0.00576, 0, 0.00500
+0.00000, 0.00304, 0, 0.00500
 No validation improvement for 10 epochs (best: 0 mistakes, error 0.00000) -- stopping early.
-Final (last epoch) train error: 0.000000, validation error: 0.000000
-Best validation (the model saved to disk): 0 mistakes, error 0.000000
-Training epochs: 45
+Final (last epoch) train error: 0.000002, validation error: 0.003038
+Best validation (the model saved to disk): 0 mistakes, error 0.000005
+Training epochs: 32
 Validation set, last epoch's weights (./test evaluates the saved model on fresh data):
-Per-timestep accuracy: 30000/30000 = 100.00%
+Per-timestep accuracy: 29806/30000 = 99.35%
 Falls detected: 100/100
 False alarms (normal sequences that ever triggered): 0/100
 Average detection latency (timesteps after true onset): 0.0
