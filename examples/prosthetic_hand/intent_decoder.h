@@ -68,7 +68,7 @@ extern const char *intent_names[INTENT_COUNT];
 // everyone else. In mini-batches of 16: Adam's per-weight update is most
 // of a training step's time on a Cortex-M33 (a square root and a divide
 // per weight), so updating once per 16 vectors fine-tunes one repetition
-// in 6.8 seconds instead of 15 on an STM32U585 at 160MHz. A larger batch
+// in 5.7 seconds instead of 15 on an STM32U585 at 160MHz. A larger batch
 // needs a larger rate (16 at 0.0005 lost 1-3 points); at 0.002, accuracy
 // matched one vector at a time, 0.0005, on seeds 1-5.
 #define ID_FINE_TUNE_EPOCHS 10

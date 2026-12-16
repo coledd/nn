@@ -4037,11 +4037,25 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
           nn->weight_adj[i][j * row_len + row_len_in + k] = recur_scale * h_prev[k];
       }
     } else {
-      // FC / output layers
+      // FC / output layers. When mini-batching, straight into the batch's
+      // sum, skipping weight_adj: the weights don't change until the batch
+      // is applied, so there's nothing to wait for, and writing each
+      // gradient out only to read it back and add it in took 8 cycles a
+      // weight on a Cortex-M33 (a fifth of a fine-tuning step).
       const int row_len = (int)nn->width[i - 1];
-      for (j = 0; j < (int)nn->width[i]; j++)
-        for (k = 0; k < row_len; k++)
-          nn->weight_adj[i][j * row_len + k] = nn->loss[i][j] * nn->neuron[i - 1][k];
+      const float *in = nn->neuron[i - 1];
+      if (nn->batch_size > 1) {
+        for (j = 0; j < (int)nn->width[i]; j++) {
+          float *sum = nn->weight_grad_sum[i] + j * row_len;
+          const float l = nn->loss[i][j];
+          for (k = 0; k < row_len; k++)
+            sum[k] += l * in[k];
+        }
+      } else {
+        for (j = 0; j < (int)nn->width[i]; j++)
+          for (k = 0; k < row_len; k++)
+            nn->weight_adj[i][j * row_len + k] = nn->loss[i][j] * in[k];
+      }
     }
   }
   // Add each recurrent layer's earlier-timestep weight gradients (see
@@ -4090,8 +4104,9 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
       quantized_layer_shape(nn, i, &rows, &row_len, &bias_count);
       int total = rows * row_len;
       nn_param_update(nn, i, false, nn->weight_adj[i], total, rate);
-    } else {
-      // FC / output layers
+    } else if (nn->batch_size <= 1) {
+      // FC / output layers (already added to the batch's sum above when
+      // mini-batching)
       int total = (int)nn->width[i] * (int)nn->width[i - 1];
       nn_param_update(nn, i, false, nn->weight_adj[i], total, rate);
     }
