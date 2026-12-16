@@ -181,9 +181,9 @@ Unlike the other examples, this firmware trains: fine-tuning needs `nn_train()`,
 
 **Model.** The shared model goes to flash in float (`../../export model.bin model.inplace --inplace`, 17.8KB). At calibration, `nn_load_model_inplace_copy()` copies it into RAM, where fine-tuning can change it. The fine-tuned model can stay in float — inference is 4,423 multiply-adds every 50ms — or be quantized in place with `nn_quantize()`. Quantization cost nothing measurable here: across seeds 1-5, int8 was within 0.15 points of float (seed 1: 68.05% → 68.12% intact, 45.53% → 45.55% amputee, 1 rep).
 
-**RAM.** The calibration data is the largest buffer: one repetition is at most 810 feature vectors in this data (104KB). The model in RAM is 18KB, plus an 18KB gradient buffer and, while fine-tuning runs, 35KB of Adam state (freed when it returns). `emg_features_t` is 12.8KB (the 200ms ring of samples), plus 12.8KB of static scratch. That's about 200KB of the U585's 786KB during calibration, and about 60KB once the calibration buffer is released.
+**RAM.** The calibration data is the largest buffer: one repetition is at most 810 feature vectors in this data (104KB). On the board, the model loaded into RAM took 37,080 bytes of heap (its weights and their gradient buffer, 18KB each), and fine-tuning added 35,480 bytes of Adam state, freed when it returns: a peak heap of 72.6KB. The stack never went past 2KB. `intent_decoder_t` is 13.4KB, most of it `emg_features_t`'s 200ms ring of samples, plus 12.8KB of static scratch. That's about 200KB of the U585's 786KB during calibration, and about 60KB once the calibration buffer is released.
 
-**Calibration time.** Fine-tuning on one repetition is about 8,000 training steps, around half a billion floating-point operations. By an operation count, that's 10-20 seconds at 160MHz, during which the hand stays still — not measured on hardware.
+**Calibration time.** Measured on an STM32U585 at 160MHz (the STEVAL-STWINBX1), with amputee subject 1's recorded features: fine-tuning on one repetition, 668 feature vectors and so 6,680 training steps, took **15.1 seconds**, 2.25ms a step, during which the hand stays still. At this data's largest repetition, 810 vectors, that's about 18 seconds. Four repetitions (2,708 vectors) took 61 seconds, on top of the extra minutes of prompting they need. `intent_decoder_calibrate()` takes 39ms, and one decision afterwards 0.22ms of the 50ms between windows. Those times are with `-Ofast`, as the library builds on the desktop; with `make stm32`'s `-Os`, fine-tuning took twice as long (29.7 seconds) and a decision 0.42ms.
 
 **Firmware loop.** On the device, `replay.c`'s calibration and control loop becomes:
 
@@ -224,7 +224,7 @@ for (;;) {
 
 The functions not defined in this repository are the board-specific parts: the ADS1298 driver, the prompting user interface (an app, or tones and vibration in the socket), and the motor drivers. `in_steady_hold()` drops the first and last half-second of each prompt, so calibration doesn't learn the transitions as the movement.
 
-This example hasn't been run on hardware; the sizes above come from the cross-compiler.
+The sizes above come from the cross-compiler. Calibration, fine-tuning and decisions have been run on the board, from recorded features, and agree with the desktop: given the same random order of calibration vectors (newlib's `rand()` isn't glibc's, so the harness supplied its own on both), the shared model fine-tuned there made the same decision as the one fine-tuned on the desktop on all 1,423 of subject 1's test windows (with one repetition or four), its probabilities within 0.0001. The live half, the ADS1298 and `emg_features` fed sample by sample, hasn't been run on hardware.
 
 ## 7. Limitations
 
