@@ -36,7 +36,7 @@ def make_banner():
            ["Decoding hand and wrist movements from forearm",
             "muscle signals, calibrated to each wearer on the device."],
            [("77%", "window accuracy,", "intact, 4 reps"),
-            ("−67%", "wrong movements", "with rejection"),
+            ("−65%", "wrong movements", "with rejection"),
             ("4.4K", "parameters,", "fine-tuned on-device")],
            ["Surface EMG", "Ninapro DB2 + DB3", "51 people, 11 amputees", "STM32U585 + ADS1298", "FC network"])
 
@@ -146,11 +146,11 @@ def activation_heatmap():
 def calibration_curves():
     reps = [1, 2, 4]
     groups = [("Intact subjects (8 held out)", {
-                  "LDA": [63.8, 68.7, 71.2], "NN, from scratch": [65.4, 73.0, 77.5],
-                  "NN, shared model fine-tuned": [67.0, 73.2, 77.0], "NN, shared model as is": [51.0, 50.4, 50.3]}),
+                  "LDA": [63.8, 68.7, 71.2], "NN, from scratch": [65.2, 73.0, 76.6],
+                  "NN, shared model fine-tuned": [67.2, 73.5, 77.4], "NN, shared model as is": [51.2, 50.4, 50.3]}),
               ("Amputees (11 held out)", {
-                  "LDA": [44.1, 50.2, 55.2], "NN, from scratch": [43.7, 51.8, 56.4],
-                  "NN, shared model fine-tuned": [44.9, 52.4, 57.6], "NN, shared model as is": [23.9, 25.1, 25.8]})]
+                  "LDA": [44.1, 50.2, 55.2], "NN, from scratch": [44.3, 51.0, 55.6],
+                  "NN, shared model fine-tuned": [44.5, 52.4, 58.0], "NN, shared model as is": [23.8, 25.3, 25.8]})]
     colors = {"LDA": SERIES[0], "NN, from scratch": SERIES[1], "NN, shared model fine-tuned": SERIES[2],
               "NN, shared model as is": MUTED}
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.1), sharey=True)
@@ -177,10 +177,10 @@ def calibration_curves():
 def control_tradeoff():
     """replay.c's sweep: what confidence rejection trades."""
     thresholds = ["none", "0.7", "0.8", "0.9"]
-    groups = [("Intact subjects", {"correct": [60.0, 51.1, 47.1, 41.8], "wrong movement": [26.6, 14.9, 10.8, 6.9],
-                                   "movement at rest": [17.2, 10.1, 7.7, 4.6], "response (s)": [0.439, 0.565, 0.637, 0.765]}),
-              ("Amputees", {"correct": [39.8, 28.8, 25.1, 19.9], "wrong movement": [49.7, 23.9, 17.9, 11.4],
-                            "movement at rest": [47.1, 21.4, 15.0, 8.8], "response (s)": [0.559, 0.883, 1.111, 1.366]})]
+    groups = [("Intact subjects", {"correct": [59.8, 51.1, 47.3, 42.0], "wrong movement": [26.6, 14.9, 11.2, 7.1],
+                                   "movement at rest": [17.2, 10.2, 7.9, 5.0], "response (s)": [0.426, 0.571, 0.646, 0.739]}),
+              ("Amputees", {"correct": [39.9, 29.0, 25.1, 19.8], "wrong movement": [49.6, 24.2, 18.2, 11.4],
+                            "movement at rest": [47.3, 21.7, 15.2, 8.7], "response (s)": [0.534, 0.899, 1.050, 1.406]})]
     colors = {"correct": SERIES[2], "wrong movement": SERIES[7], "movement at rest": SERIES[1]}
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.1), sharey=True)
     x = np.arange(4)
@@ -214,8 +214,8 @@ def control_tradeoff():
 
 def electrodes():
     counts = ["8\nforearm ring", "10\n+ finger flexor,\nextensor", "12\n+ biceps,\ntriceps"]
-    groups = [("Intact subjects", [71.2, 73.2, 78.1], [77.0, 78.9, 80.3]),
-              ("Amputees", [55.2, 57.3, 62.6], [57.6, 58.1, 62.0])]
+    groups = [("Intact subjects", [71.2, 73.2, 78.1], [77.4, 78.1, 81.5]),
+              ("Amputees", [55.2, 57.3, 62.6], [58.0, 57.7, 64.0])]
     fig, axes = plt.subplots(1, 2, figsize=(11, 3.9), sharey=True)
     x = np.arange(3)
     w = 0.2
@@ -241,15 +241,15 @@ TIMELINE = {
     "HAND_OPEN": ("....................OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO....................",
                ".................................................OOOOOOOOOOOO...S.SS.....O..SSSSSS..............OOOOO..............SSSS........................................."),
     "HAND_CLOSE": ("....................CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC....................",
-                ".......................CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC..................."),
+                "......................CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC..................."),
     "WRIST_PRONATION": ("....................PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP....................",
-                     ".........................................S...PPPPP.............PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP............................................."),
+                     "...............................PPP.......S...PPPP..............PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP............................................"),
     "WRIST_SUPINATION": ("....................SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS....................",
                       "P.........PPPPPPPPPPPPPPPPP.S................SSSSSS....SSSSSSSSSSSSSS.OOOOOOOOO............................PPPP.........P"),
     "WRIST_FLEXION": ("....................FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF....................",
                    "................................EEEEEEE...FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF..EEEEEEEEEEEE......................"),
     "WRIST_EXTENSION": ("....................EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE....................",
-                     "...............................E.......EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE..................."),
+                     ".......................................EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE..................."),
 }
 CHAR_INTENT = {".": 0, "O": 1, "C": 2, "P": 3, "S": 4, "F": 5, "E": 6}
 

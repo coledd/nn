@@ -1075,6 +1075,34 @@ static __attribute__((noinline)) void nn_fc_grad_add(nn_t *nn, int layer)
   }
 }
 
+// Backpropagates a loss through a weight matrix: out[j], for j < n, =
+// the sum over k < rows of g[k] * w[k * row_len + j] -- the first n
+// columns of each row. Row by row, four rows at a time, instead of one
+// column at a time: a column is row_len floats apart in memory, so its
+// dot product couldn't be vectorized, and backpropagating through a
+// CNN's 784-to-120 FC layer took four times as long as its forward pass
+// (13% of a training step on the desktop). Four rows a pass also keeps
+// the M33 to five loads and a store per four multiply-adds, instead of
+// eight loads.
+static void nn_loss_back(float *restrict out, const float *restrict g, const float *restrict w, int rows,
+                         int row_len, int n)
+{
+  memset(out, 0, (size_t)n * sizeof(float));
+  int k = 0;
+  for (; k + 4 <= rows; k += 4) {
+    const float g0 = g[k], g1 = g[k + 1], g2 = g[k + 2], g3 = g[k + 3];
+    const float *w0 = w + (size_t)k * row_len, *w1 = w0 + row_len, *w2 = w1 + row_len, *w3 = w2 + row_len;
+    for (int j = 0; j < n; j++)
+      out[j] += g0 * w0[j] + g1 * w1[j] + g2 * w2[j] + g3 * w3[j];
+  }
+  for (; k < rows; k++) {
+    const float g0 = g[k];
+    const float *w0 = w + (size_t)k * row_len;
+    for (int j = 0; j < n; j++)
+      out[j] += g0 * w0[j];
+  }
+}
+
 // Applies the mean of the batch_count gradients summed so far as one
 // optimizer step, then zeroes the sums for the next batch.
 static void nn_batch_apply(nn_t *nn, float rate)
@@ -3791,13 +3819,8 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
       // skipped (truncated BPTT depth 1 -- see LAYER_TYPE_RNN's comment in
       // nn.h and forward_propagation()'s LAYER_TYPE_RNN case).
       const int row_len = (int)nn->width[i] + (int)nn->width[i + 1];
-      for (j = 0; j < (int)nn->width[i]; j++) {
-        sum = 0.0f;
-        for (k = 0; k < (int)nn->width[i + 1]; k++) {
-          sum += nn->loss[i + 1][k] * nn->weight[i + 1][k * row_len + j];
-        }
-        nn->loss[i][j] = sum;
-      }
+      nn_loss_back(nn->loss[i], nn->loss[i + 1], nn->weight[i + 1], (int)nn->width[i + 1], row_len,
+                   (int)nn->width[i]);
       nn_activate_derivative(nn->activation[i], nn->preact[i], nn->loss[i], (int)nn->width[i]);
     } else if (nn->layer_type[i + 1] == LAYER_TYPE_LSTM) {
       // Same idea as the RNN-next-layer case above, but layer i+1's flat
@@ -3809,13 +3832,8 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
       // the RNN case (truncated BPTT depth 1).
       const int hidden_next = (int)nn->width[i + 1];
       const int row_len = (int)nn->width[i] + hidden_next;
-      for (j = 0; j < (int)nn->width[i]; j++) {
-        sum = 0.0f;
-        for (k = 0; k < 4 * hidden_next; k++) {
-          sum += nn->lstm_gate_grad[i + 1][k] * nn->weight[i + 1][k * row_len + j];
-        }
-        nn->loss[i][j] = sum;
-      }
+      nn_loss_back(nn->loss[i], nn->lstm_gate_grad[i + 1], nn->weight[i + 1], 4 * hidden_next, row_len,
+                   (int)nn->width[i]);
       nn_activate_derivative(nn->activation[i], nn->preact[i], nn->loss[i], (int)nn->width[i]);
     } else if (nn->layer_type[i + 1] == LAYER_TYPE_GRU) {
       // Same idea as the LSTM-next-layer case above, but layer i+1's flat
@@ -3827,32 +3845,20 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
       // RNN/LSTM cases (truncated BPTT depth 1).
       const int hidden_next = (int)nn->width[i + 1];
       const int row_len = (int)nn->width[i] + hidden_next;
-      for (j = 0; j < (int)nn->width[i]; j++) {
-        sum = 0.0f;
-        for (k = 0; k < 3 * hidden_next; k++) {
-          sum += nn->gru_gate_grad[i + 1][k] * nn->weight[i + 1][k * row_len + j];
-        }
-        nn->loss[i][j] = sum;
-      }
+      nn_loss_back(nn->loss[i], nn->gru_gate_grad[i + 1], nn->weight[i + 1], 3 * hidden_next, row_len,
+                   (int)nn->width[i]);
       nn_activate_derivative(nn->activation[i], nn->preact[i], nn->loss[i], (int)nn->width[i]);
     } else {
       // Layer i+1's flat weight buffer has a row per its own neuron, each
       // row_len = width[i] wide (its previous layer's width, i.e. ours).
+      // loss[i+1] already has layer i+1's own activation derivative baked
+      // in (it was applied when loss[i+1] was computed, whether at
+      // output-layer init above or in this same branch one recursion level
+      // up) -- do not re-apply it here. The chain rule does call for our
+      // own derivative, applied straight after.
       const int row_len = (int)nn->width[i];
-      for (j = 0; j < (int)nn->width[i]; j++) {
-        sum = 0.0f;
-        for (k = 0; k < (int)nn->width[i + 1]; k++) {
-          // loss[i+1][k] already has layer i+1's own activation derivative
-          // baked in (it was applied when loss[i+1] was computed, whether
-          // at output-layer init above or in this same branch one
-          // recursion level up) -- do not re-apply it here.
-          sum += nn->loss[i + 1][k] * nn->weight[i + 1][k * row_len + j];
-        }
-        // The chain rule dictates that we should multiply the summed loss by the
-        // derivative of the activation at the current neuron, not only during
-        // weight updates, but immediately when calculating loss[i][j].
-        nn->loss[i][j] = sum;
-      }
+      nn_loss_back(nn->loss[i], nn->loss[i + 1], nn->weight[i + 1], (int)nn->width[i + 1], row_len,
+                   (int)nn->width[i]);
       nn_activate_derivative(nn->activation[i], nn->preact[i], nn->loss[i], (int)nn->width[i]);
     }
   }

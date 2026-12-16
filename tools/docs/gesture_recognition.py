@@ -110,7 +110,9 @@ def traces(gen):
 def running_accuracy(tmp):
     """Share of windows whose running classification is already right, by timestep."""
     model = os.path.join(tmp, "gesture_model.txt")
-    subprocess.run([os.path.join(ROOT, "train"), model], check=True, stdout=subprocess.DEVNULL)
+    # Seed 1, the run the README's appendix shows, so the figure can be made again exactly.
+    subprocess.run([os.path.join(ROOT, "train"), model], check=True, stdout=subprocess.DEVNULL,
+                   env={**os.environ, "NN_SEED": "1"})
     src = os.path.join(tmp, "probe.c")
     open(src, "w").write(PROBE_C)
     probe = os.path.join(tmp, "probe")

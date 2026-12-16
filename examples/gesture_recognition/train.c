@@ -87,9 +87,9 @@ int main(int argc, char *argv[]) {
   // For nn_set_optimizer()'s NN_OPTIMIZER_ADAM below. With plain SGD at
   // 0.05, the validation error swung by 10x between epochs, and early
   // stopping saved a broken model now and then: over 100 seeds (NN_SEED, see
-  // example_seed.h), 85 classified all 200 test windows correctly, and 5
-  // got 150 or fewer right. With Adam at 0.005, 495 of 500 seeds got all
-  // 200 and the other 5 got 199, in a median of 14 epochs instead of 16.
+  // example_seed.h), 88 classified all 200 test windows correctly, and 5
+  // got 150 or fewer right. With Adam at 0.005, 492 of 500 seeds got all
+  // 200 and the other 8 got 197-199, in a median of 14 epochs instead of 17.
   float learning_rate = 0.005f;
   float annealing = 1.0f;
   // End of tunable parameters
