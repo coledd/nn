@@ -100,9 +100,10 @@ static float run_sequence(nn_t *nn, float window[SEQUENCE_LEN][NUM_AXES], float 
 // number of mistakes. Mean error alone is the wrong thing to select on: a
 // brief spike above 0.5 during normal activity costs a single timestep's
 // worth of error but is a whole false alarm, so the lowest-error epoch can
-// be one that false-alarms -- measured over 60 training runs per
-// architecture, selecting on error kept such a model in up to a third of
-// runs, and selecting on mistakes kept none.
+// be one that false-alarms. With this 200-sequence validation set that is
+// rare: over seeds 1-60 per architecture (NN_SEED, see example_seed.h), the
+// two rules chose the same epoch in 179 of 180 runs, and in the other (a
+// GRU) the lowest-error epoch failed 10 of 500 extra test sequences.
 static int validate(nn_t *nn, float window[][SEQUENCE_LEN][NUM_AXES], float label[][SEQUENCE_LEN],
                     const bool *is_fall, int count, float *error)
 {
