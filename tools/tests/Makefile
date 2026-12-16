@@ -69,19 +69,27 @@ HAVE_ARM_CC := $(shell command -v $(ARM_CC) 2>/dev/null)
 # round differently in the last bit. Needs $(ARM_CC) and QEMU; skipped
 # without either. It uses tools/bench/device's startup code and QEMU board.
 QEMU ?= qemu-system-arm
+M33_CPU = -mcpu=cortex-m33 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard
 HAVE_QEMU := $(shell command -v $(QEMU) 2>/dev/null)
 DEVICE = ../bench/device
 DSP_ELFS = test_dsp_Os_dsp.elf test_dsp_Os_nodsp.elf test_dsp_O2_dsp.elf test_dsp_O2_nodsp.elf
+# test_grad_m33: test_grad itself, training's gradients against finite
+# differences, on a Cortex-M33 in QEMU: nn.c built as firmware gets it
+# (single-precision FPU, -fshort-enums by default, newlib, one output at a
+# time in convolutions, nn.c's own exp()), at -Ofast as the device
+# benchmark builds it and at -Os as the prosthetic hand's make stm32 does.
+# Built with glibc_rand.c, so it trains the same models as on the desktop.
+GRAD_M33_ELFS = test_grad_m33_Ofast.elf test_grad_m33_Os.elf
 ifneq ($(HAVE_ARM_CC),)
 ifneq ($(HAVE_QEMU),)
-PROGRAMS += $(DSP_ELFS)
+PROGRAMS += $(DSP_ELFS) $(GRAD_M33_ELFS)
 # newlib-nano if the toolchain has it, as tools/bench/device does.
 DSP_NANO := $(if $(wildcard $(shell $(ARM_CC) -mcpu=cortex-m33 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard \
 	-print-file-name=libc_nano.a)),-specs=nano.specs)
 endif
 endif
 
-.PHONY: all test warnings dsp clean
+.PHONY: all test warnings dsp grad_m33 clean
 
 all: $(PROGRAMS)
 
@@ -136,6 +144,8 @@ test: $(PROGRAMS)
 	./test_mnist ./prepare_mnist 2> test_mnist.log || status=1; \
 	if [ -n "$(HAVE_ARM_CC)" ] && [ -n "$(HAVE_QEMU)" ]; then $(MAKE) --no-print-directory dsp || status=1; \
 	else echo "test_dsp: skipped ($(ARM_CC) or $(QEMU) not installed)"; fi; \
+	if [ -n "$(HAVE_ARM_CC)" ] && [ -n "$(HAVE_QEMU)" ]; then $(MAKE) --no-print-directory grad_m33 || status=1; \
+	else echo "test_grad_m33: skipped ($(ARM_CC) or $(QEMU) not installed)"; fi; \
 	if [ $$status -eq 0 ]; then echo "All tests passed."; else echo "Some tests FAILED."; fi; \
 	exit $$status
 
@@ -181,6 +191,37 @@ test_dsp_%.elf: test_dsp.c ../../nn.c ../../nn.h $(DEVICE)/startup.c $(DEVICE)/s
 		-I$(DEVICE) test_dsp.c ../../nn.c $(DEVICE)/startup.c $(DEVICE)/syscalls.c $(DEVICE)/board_qemu.c \
 		$(DSP_NANO) -specs=nosys.specs -Wl,--gc-sections -Wl,--no-warn-rwx-segments -L$(DEVICE) \
 		-T $(DEVICE)/qemu_an505.ld -lm -o $@
+
+# Runs test_grad_m33's builds in QEMU, each printing test_grad's summary
+# line (as test_grad_m33 -Ofast / -Os); its FAIL lines, if any, are in
+# test_grad_m33_<optimization>.log.
+grad_m33: $(GRAD_M33_ELFS)
+	@status=0; \
+	for opt in Ofast Os; do \
+		timeout 120 $(QEMU) -M mps2-an505 -nographic -semihosting -kernel test_grad_m33_$$opt.elf \
+			> test_grad_m33_$$opt.log 2>&1 || status=1; \
+		line=$$(grep '^test_grad_m33: ' test_grad_m33_$$opt.log | tr -d '\r'); \
+		if [ -n "$$line" ]; then echo "$${line%%:*} -$$opt:$${line#*:}"; \
+		else echo "FAIL test_grad_m33: the -$$opt build didn't finish in QEMU (see test_grad_m33_$$opt.log)"; status=1; fi; \
+	done; \
+	exit $$status
+
+# nn.c as firmware gets it, at the stem's optimization; the test program
+# at -O2, as on the desktop (see TEST_CFLAGS). Kept, like nn.o, rather
+# than deleted as intermediates.
+.SECONDARY: nn_m33_Ofast.o nn_m33_Os.o
+nn_m33_%.o: ../../nn.c ../../nn.h
+	$(ARM_CC) $(M33_CPU) -$* -Wall -Wextra -ffunction-sections -fdata-sections -I../.. -c $< -o $@
+
+test_grad_m33.o: test_grad.c test.h ../../nn.h
+	$(ARM_CC) $(M33_CPU) -O2 -g -Wall -Wextra -ffunction-sections -fdata-sections -I../.. -Dmain=test_main -c $< -o $@
+
+test_grad_m33_%.elf: test_grad_m33.o target_main.c glibc_rand.c nn_m33_%.o $(DEVICE)/startup.c $(DEVICE)/syscalls.c \
+		$(DEVICE)/board_qemu.c $(DEVICE)/board.h $(DEVICE)/qemu_an505.ld $(DEVICE)/sections.ld
+	$(ARM_CC) $(M33_CPU) -O2 -Wall -Wextra -ffunction-sections -fdata-sections -I$(DEVICE) -DTEST_NAME='"test_grad_m33"' \
+		test_grad_m33.o target_main.c glibc_rand.c nn_m33_$*.o $(DEVICE)/startup.c $(DEVICE)/syscalls.c \
+		$(DEVICE)/board_qemu.c $(DSP_NANO) $(if $(DSP_NANO),-u _printf_float) -specs=nosys.specs -Wl,--gc-sections \
+		-Wl,--no-warn-rwx-segments -L$(DEVICE) -T $(DEVICE)/qemu_an505.ld -lm -o $@
 
 data_prep.o: ../../data_prep.c ../../data_prep.h
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -238,6 +279,6 @@ test_grad_pixels: test_grad.c test.h nn_pixels.o
 	$(CC) $(filter-out -flto,$(TEST_CFLAGS)) test_grad.c nn_pixels.o $(TEST_LDFLAGS) -o $@
 
 clean:
-	$(RM) $(PROGRAMS) test_models_clang test_grad_clang $(DSP_ELFS)
-	$(RM) nn.o nn_clang.o nn_nolto.o nn_short.o nn_pixels.o data_prep.o *.log
+	$(RM) $(PROGRAMS) test_models_clang test_grad_clang $(DSP_ELFS) $(GRAD_M33_ELFS)
+	$(RM) nn.o nn_clang.o nn_nolto.o nn_short.o nn_pixels.o nn_m33_*.o test_grad_m33.o data_prep.o *.log
 	$(RM) -r enum_files

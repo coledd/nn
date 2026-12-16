@@ -12,3 +12,6 @@ test_mnist
 prepare_mnist
 test_dsp_*.elf
 *.log
+test_grad_m33_*.elf
+nn_m33_*.o
+test_grad_m33.o
