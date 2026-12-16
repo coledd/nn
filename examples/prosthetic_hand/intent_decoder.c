@@ -95,10 +95,12 @@ void intent_decoder_standardize(const intent_decoder_t *id, const float *feature
 }
 
 nn_error_t intent_decoder_fine_tune(const intent_decoder_t *id, nn_t *nn, const float *features, const int *labels,
-                                    int n, int epochs, float rate, float *scratch)
+                                    int n, int epochs, float rate, int batch, float *scratch)
 {
   float *input = scratch, *target = scratch + EF_FEATURES;
   nn_error_t err = nn_set_optimizer(nn, NN_OPTIMIZER_ADAM, 0.9f, 0.999f, 1e-8f);
+  if (err == NN_ERROR_NONE)
+    err = nn_set_batch_size(nn, batch);
   for (int e = 0; e < epochs && err == NN_ERROR_NONE; e++) {
     // A fresh random order each pass, without an index array: stepping
     // through 0..n-1 by a random stride coprime with n visits every
@@ -125,10 +127,15 @@ nn_error_t intent_decoder_fine_tune(const intent_decoder_t *id, nn_t *nn, const 
         break;
     }
   }
-  // Back to plain SGD, which frees Adam's two moment buffers (twice the
-  // model's size) for the rest of the session, after a failed step too.
+  // The last, partial batch.
+  if (err == NN_ERROR_NONE)
+    nn_train_flush(nn, rate);
+  // Back to one vector at a time and plain SGD, which frees the batch's
+  // gradient sums and Adam's two moment buffers (three times the model's
+  // size) for the rest of the session, after a failed step too.
   // (If Adam's buffers didn't fit at all, nn_set_optimizer() has already
   // switched to SGD.) Switching to SGD can't fail on a writable model.
+  nn_set_batch_size(nn, 1);
   nn_set_optimizer(nn, NN_OPTIMIZER_SGD, 0.0f, 0.0f, 0.0f);
   return err;
 }

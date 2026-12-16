@@ -126,11 +126,12 @@ static void print_confusion(const char *title, int confusion[INTENT_COUNT][INTEN
 }
 
 // intent_decoder_fine_tune(), exiting with a message if it fails.
-static void fine_tune(const intent_decoder_t *id, nn_t *nn, const rowset_t *cal, int epochs, float rate,
+static void fine_tune(const intent_decoder_t *id, nn_t *nn, const rowset_t *cal, int epochs, float rate, int batch,
                       float *scratch)
 {
   nn_error_t err = nn == NULL ? NN_ERROR_FILE_READ
-                              : intent_decoder_fine_tune(id, nn, cal->x, cal->label, cal->rows, epochs, rate, scratch);
+                              : intent_decoder_fine_tune(id, nn, cal->x, cal->label, cal->rows, epochs, rate, batch,
+                                                         scratch);
   if (err != NN_ERROR_NONE) {
     printf("Error: Fine-tuning failed (nn_error_t %d)\n", (int)err);
     exit(1);
@@ -186,13 +187,13 @@ int main(int argc, char *argv[])
         mean[METHOD_LDA][c] += lda_accuracy(&cal_std, &test);
 
         nn_t *nn = new_network();
-        fine_tune(&id, nn, &cal, SCRATCH_EPOCHS, SCRATCH_RATE, scratch);
+        fine_tune(&id, nn, &cal, SCRATCH_EPOCHS, SCRATCH_RATE, 1, scratch);
         mean[METHOD_SCRATCH][c] += nn_accuracy(nn, &test, NULL);
         nn_free(nn);
 
         nn = nn_load_model(model_path);
         mean[METHOD_SHARED][c] += nn_accuracy(nn, &test, NULL);
-        fine_tune(&id, nn, &cal, ID_FINE_TUNE_EPOCHS, ID_FINE_TUNE_RATE, scratch);
+        fine_tune(&id, nn, &cal, ID_FINE_TUNE_EPOCHS, ID_FINE_TUNE_RATE, ID_FINE_TUNE_BATCH, scratch);
         float tuned = nn_accuracy(nn, &test, c == 0 ? confusion : NULL);
         mean[METHOD_TUNED][c] += tuned;
         per_subject[c][s] = tuned;

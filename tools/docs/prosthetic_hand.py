@@ -35,8 +35,8 @@ def make_banner():
            "Prosthetic Hand",
            ["Decoding hand and wrist movements from forearm",
             "muscle signals, calibrated to each wearer on the device."],
-           [("78%", "window accuracy,", "intact, 4 reps"),
-            ("−55%", "wrong movements", "with rejection"),
+           [("77%", "window accuracy,", "intact, 4 reps"),
+            ("−67%", "wrong movements", "with rejection"),
             ("4.4K", "parameters,", "fine-tuned on-device")],
            ["Surface EMG", "Ninapro DB2 + DB3", "51 people, 11 amputees", "STM32U585 + ADS1298", "FC network"])
 
@@ -147,10 +147,10 @@ def calibration_curves():
     reps = [1, 2, 4]
     groups = [("Intact subjects (8 held out)", {
                   "LDA": [63.8, 68.7, 71.2], "NN, from scratch": [65.4, 73.0, 77.5],
-                  "NN, shared model fine-tuned": [68.0, 74.1, 77.6], "NN, shared model as is": [49.9, 49.9, 50.0]}),
+                  "NN, shared model fine-tuned": [67.0, 73.2, 77.0], "NN, shared model as is": [51.0, 50.4, 50.3]}),
               ("Amputees (11 held out)", {
                   "LDA": [44.1, 50.2, 55.2], "NN, from scratch": [43.7, 51.8, 56.4],
-                  "NN, shared model fine-tuned": [45.5, 53.1, 57.4], "NN, shared model as is": [22.8, 25.1, 26.0]})]
+                  "NN, shared model fine-tuned": [44.9, 52.4, 57.6], "NN, shared model as is": [23.9, 25.1, 25.8]})]
     colors = {"LDA": SERIES[0], "NN, from scratch": SERIES[1], "NN, shared model fine-tuned": SERIES[2],
               "NN, shared model as is": MUTED}
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.1), sharey=True)
@@ -177,10 +177,10 @@ def calibration_curves():
 def control_tradeoff():
     """replay.c's sweep: what confidence rejection trades."""
     thresholds = ["none", "0.7", "0.8", "0.9"]
-    groups = [("Intact subjects", {"correct": [60.8, 53.6, 50.2, 45.4], "wrong movement": [26.0, 16.3, 13.1, 8.7],
-                                   "movement at rest": [18.5, 11.6, 9.1, 6.4], "response (s)": [0.417, 0.563, 0.612, 0.709]}),
-              ("Amputees", {"correct": [40.1, 30.8, 27.2, 22.2], "wrong movement": [47.9, 25.6, 19.5, 13.0],
-                            "movement at rest": [45.8, 24.9, 19.0, 12.5], "response (s)": [0.529, 0.816, 0.961, 1.220]})]
+    groups = [("Intact subjects", {"correct": [60.0, 51.1, 47.1, 41.8], "wrong movement": [26.6, 14.9, 10.8, 6.9],
+                                   "movement at rest": [17.2, 10.1, 7.7, 4.6], "response (s)": [0.439, 0.565, 0.637, 0.765]}),
+              ("Amputees", {"correct": [39.8, 28.8, 25.1, 19.9], "wrong movement": [49.7, 23.9, 17.9, 11.4],
+                            "movement at rest": [47.1, 21.4, 15.0, 8.8], "response (s)": [0.559, 0.883, 1.111, 1.366]})]
     colors = {"correct": SERIES[2], "wrong movement": SERIES[7], "movement at rest": SERIES[1]}
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.1), sharey=True)
     x = np.arange(4)
@@ -190,7 +190,7 @@ def control_tradeoff():
             ax.plot(x, s[name], color=colors[name], marker="o", markersize=6,
                     markeredgecolor=style.SURFACE, markeredgewidth=1.5, label=name)
         # End labels, pushed apart where two lines end less than 3.5 points
-        # apart (amputees at 0.9: 13% and 12.5%).
+        # apart.
         ends = sorted((s[name][-1], name) for name in names)
         ys = [v for v, _ in ends]
         for i in range(1, len(ys)):
@@ -214,8 +214,8 @@ def control_tradeoff():
 
 def electrodes():
     counts = ["8\nforearm ring", "10\n+ finger flexor,\nextensor", "12\n+ biceps,\ntriceps"]
-    groups = [("Intact subjects", [71.2, 73.2, 78.1], [77.6, 79.5, 81.3]),
-              ("Amputees", [55.2, 57.3, 62.6], [57.4, 57.4, 61.8])]
+    groups = [("Intact subjects", [71.2, 73.2, 78.1], [77.0, 78.9, 80.3]),
+              ("Amputees", [55.2, 57.3, 62.6], [57.6, 58.1, 62.0])]
     fig, axes = plt.subplots(1, 2, figsize=(11, 3.9), sharey=True)
     x = np.arange(3)
     w = 0.2
@@ -239,17 +239,17 @@ def electrodes():
 # 50ms decision; see the README's sample output).
 TIMELINE = {
     "HAND_OPEN": ("....................OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO....................",
-               ".......................................OOOO....OOOOOOOOOOOOS..SSSSSSSSSSS...SSSSSSOOOOOOOOOCCCC...OOO..........................................................."),
+               ".................................................OOOOOOOOOOOO...S.SS.....O..SSSSSS..............OOOOO..............SSSS........................................."),
     "HAND_CLOSE": ("....................CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC....................",
-                ".......................CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC............."),
+                ".......................CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC..................."),
     "WRIST_PRONATION": ("....................PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP....................",
-                     "......PP.....PPPPPPPPPPPP...................PPPPPPP.....PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP............................................"),
+                     ".........................................S...PPPPP.............PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP............................................."),
     "WRIST_SUPINATION": ("....................SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS....................",
-                      "PP........PPPPPPPPPPPPPPPPP...............OOOOO.......SSSSSSSSSSSSSSSSSOOOOOOOOOOOOOOOOO...................PPPPP.....PPPP"),
+                      "P.........PPPPPPPPPPPPPPPPP.S................SSSSSS....SSSSSSSSSSSSSS.OOOOOOOOO............................PPPP.........P"),
     "WRIST_FLEXION": ("....................FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF....................",
-                   "..............................EEEEEEEEE...FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF.EEEEEEEEEEEE......................"),
+                   "................................EEEEEEE...FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF..EEEEEEEEEEEE......................"),
     "WRIST_EXTENSION": ("....................EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE....................",
-                     "..............................EEE.......EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEFFF..............."),
+                     "...............................E.......EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE..................."),
 }
 CHAR_INTENT = {".": 0, "O": 1, "C": 2, "P": 3, "S": 4, "F": 5, "E": 6}
 
