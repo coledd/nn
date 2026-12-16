@@ -1055,6 +1055,26 @@ static void nn_param_update(nn_t *nn, int layer, bool is_bias, const float *grad
   }
 }
 
+// When mini-batching, an FC or output layer's weight gradients go
+// straight into the batch's sum, skipping weight_adj: the weights don't
+// change until the batch is applied, so there's nothing to wait for, and
+// writing each gradient out only to read it back and add it in took 8
+// cycles a weight on a Cortex-M33 (a fifth of a fine-tuning step). Kept
+// out of line: inlined into nn_train_checked(), it changed how the
+// compiler laid out that whole function, and unbatched training of a
+// small RNN ran 3.5% slower on the desktop.
+static __attribute__((noinline)) void nn_fc_grad_add(nn_t *nn, int layer)
+{
+  const int rows = (int)nn->width[layer], row_len = (int)nn->width[layer - 1];
+  const float *in = nn->neuron[layer - 1];
+  for (int j = 0; j < rows; j++) {
+    float *sum = nn->weight_grad_sum[layer] + (size_t)j * row_len;
+    const float l = nn->loss[layer][j];
+    for (int k = 0; k < row_len; k++)
+      sum[k] += l * in[k];
+  }
+}
+
 // Applies the mean of the batch_count gradients summed so far as one
 // optimizer step, then zeroes the sums for the next batch.
 static void nn_batch_apply(nn_t *nn, float rate)
@@ -4038,23 +4058,14 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
       }
     } else {
       // FC / output layers. When mini-batching, straight into the batch's
-      // sum, skipping weight_adj: the weights don't change until the batch
-      // is applied, so there's nothing to wait for, and writing each
-      // gradient out only to read it back and add it in took 8 cycles a
-      // weight on a Cortex-M33 (a fifth of a fine-tuning step).
-      const int row_len = (int)nn->width[i - 1];
-      const float *in = nn->neuron[i - 1];
+      // sum instead (see nn_fc_grad_add()).
       if (nn->batch_size > 1) {
-        for (j = 0; j < (int)nn->width[i]; j++) {
-          float *sum = nn->weight_grad_sum[i] + j * row_len;
-          const float l = nn->loss[i][j];
-          for (k = 0; k < row_len; k++)
-            sum[k] += l * in[k];
-        }
+        nn_fc_grad_add(nn, i);
       } else {
+        const int row_len = (int)nn->width[i - 1];
         for (j = 0; j < (int)nn->width[i]; j++)
           for (k = 0; k < row_len; k++)
-            nn->weight_adj[i][j * row_len + k] = nn->loss[i][j] * in[k];
+            nn->weight_adj[i][j * row_len + k] = nn->loss[i][j] * nn->neuron[i - 1][k];
       }
     }
   }
