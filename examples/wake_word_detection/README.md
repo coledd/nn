@@ -2,7 +2,7 @@
   <img src="figures/banner.svg" alt="Wake Word Detection: listening for one spoken word in a second of audio, with log-mel features and a small CNN." width="100%">
 </p>
 
-> **Abstract.** A voice-controlled device has to notice when it's being addressed without streaming its microphone anywhere or keeping a power-hungry speech recognizer awake. This example builds that always-on listener: it turns each second of 16 kHz audio into 49 frames of 20 log-mel energies, normalized per clip, and a 14,818-parameter convolutional network (CNN) reads the whole second as a 49 × 20 image and decides whether it was the wake word, "marvin". It trains and tests on real recordings from Google's Speech Commands dataset, split by speaker with the dataset's own lists, so every test clip is a voice the network never heard. Over five training runs, with the decision threshold set on validation data for at most 1% false accepts, it missed 4.1–6.2% of 195 test "marvin" clips and was falsely triggered by 0.6–1.0% of 10,853 other clips. On a continuous 5.7-hour stream of the same test speech, scanned every 100 ms the way a listener runs, it caught 86–91% of the wake words at 6–8 false wake-ups per hour (four of five runs; the fifth never got down to 10 per hour on the validation stream). That took training on one-second windows cut from runs of words laid end to end; trained on whole clips alone, the same network woke falsely 17 to 55 times an hour even at its strictest threshold. A second-stage check, waking only when the CNN and a small GRU both agree for three windows in a row, brought all five runs under 1 false wake-up per hour on that stream (0.2–0.5) while catching 72–83% of the wake words. A 5,121-parameter GRU that reads the clip one frame at a time, trained with backpropagation through all 49 frames, misses 6–10% at the 1% false-accept point. Quantized to int8 the CNN takes 16 KB of flash and about 83 KiB of RAM, against the GRU's 2.3 KiB.
+> **Abstract.** A voice-controlled device has to notice when it's being addressed without streaming its microphone anywhere or keeping a power-hungry speech recognizer awake. This example builds that always-on listener: it turns each second of 16 kHz audio into 49 frames of 20 log-mel energies, normalized per clip, and a 14,818-parameter convolutional network (CNN) reads the whole second as a 49 × 20 image and decides whether it was the wake word, "marvin". It trains and tests on real recordings from Google's Speech Commands dataset, split by speaker with the dataset's own lists, so every test clip is a voice the network never heard. Over five training runs, with the decision threshold set on validation data for at most 1% false accepts, it missed 3.1–8.7% (median 4.6%) of 195 test "marvin" clips and was falsely triggered by 0.85–1.02% of 10,853 other clips. On a continuous 5.7-hour stream of the same test speech, scanned every 100 ms the way a listener runs, it caught 86–92% of the wake words at 5.5–7.6 false wake-ups per hour. That took training on one-second windows cut from runs of words laid end to end; trained on whole clips alone, the same network woke falsely 17 to 55 times an hour even at its strictest threshold. Waking only after three windows in a row reach the threshold brought all five runs under 1 false wake-up per hour on that stream (0.2–0.9) while catching 71–88% of the wake words; requiring a small GRU to agree as well did about as well, not clearly better. A 5,121-parameter GRU that reads the clip one frame at a time, trained with backpropagation through all 49 frames, misses 6–8% at the 1% false-accept point. Quantized to int8 the CNN takes 16 KB of flash and about 83 KiB of RAM, against the GRU's 2.3 KiB.
 
 | | |
 |---|---|
@@ -10,7 +10,7 @@
 | **Data** | Google Speech Commands v0.02 (CC BY 4.0), downloaded by the Makefile, split by speaker: training on 1,710 "marvin" clips (plus time-shifted copies), 9,274 other-word and background-noise clips, and 20,520 one-second windows cut from runs of training words; testing on 195 "marvin" and 10,853 others from unseen speakers, as clips and as a continuous stream |
 | **Model** | 49 × 20 log-mel image → 3 × (3 × 3 conv + 2 × 2 max pool) → softmax 2; 14,818 parameters. Baseline: GRU 32 → sigmoid, 5,121 parameters, backpropagated through all 49 frames |
 | **Hardware** | An always-on microcontroller with a MEMS microphone, in front of a larger system it wakes; 16 KB of flash and ~83 KiB of RAM for the int8 CNN |
-| **Result** | Per clip, at a threshold set on validation: 4.1–6.2% false rejects at 0.6–1.0% false accepts (5 runs). On a 5.7-hour test stream at 20 dB SNR: 86–91% of wake words caught at 6–8 false wake-ups per hour (4 of 5 runs); with a CNN + GRU check over three windows, 72–83% at 0.2–0.5 per hour (5 of 5) |
+| **Result** | Per clip, at a threshold set on validation: 3.1–8.7% false rejects at 0.85–1.02% false accepts (5 runs). On a 5.7-hour test stream at 20 dB SNR: 86–92% of wake words caught at 5.5–7.6 false wake-ups per hour (5 of 5 runs); waking on three windows in a row, 71–88% at 0.2–0.9 per hour (5 of 5) |
 
 ## 1. The problem
 
@@ -100,86 +100,86 @@ The baseline reads the same features one 20-value frame per call into a 32-unit 
 
 `train_cnn` uses plain SGD at a learning rate of 0.002, multiplied by 0.95 each epoch, and stops once validation error hasn't improved for 5 epochs, keeping the best model. Because validation holds about 50 negatives per wake-word clip, both trainers average its error *per class* — the mean over "marvin" clips and the mean over everything else, weighted equally. A plain average would be almost entirely about false accepts, and early stopping would favor a model that rarely fires at all.
 
-`test` scores a model of either kind: the false-reject rate (wake-word clips it missed) and false-accept rate (other clips it fired on) at a chosen threshold, then both rates across thresholds from 0.05 to 0.95. `stream` scores it the way a listener runs instead (section 5.3). Weight initialization and shuffling aren't seeded, so every training run differs.
+`test` scores a model of either kind: the false-reject rate (wake-word clips it missed) and false-accept rate (other clips it fired on) at a chosen threshold, then both rates across thresholds from 0.05 to 0.95. `stream` scores it the way a listener runs instead (section 5.3). Weight initialization and shuffling start from the training program's random seed, so runs differ unless it's repeated with `NN_SEED` (see [`../README.md`](../README.md)).
 
 ## 5. Results
 
-Five runs of each trainer, each tested on the same 11,048 held-out clips from speakers none of the models trained on, and then on a continuous stream made from them. Overall accuracy isn't a useful number here — 98% of test clips aren't the wake word, so accuracy is roughly 100% minus the false-accept rate — so the two error rates are reported separately.
+Five runs of each trainer, with seeds 1–5 (`NN_SEED=1` to `5`), each tested on the same 11,048 held-out clips from speakers none of the models trained on, and then on a continuous stream made from them. Overall accuracy isn't a useful number here — 98% of test clips aren't the wake word, so accuracy is roughly 100% minus the false-accept rate — so the two error rates are reported separately.
 
 ### 5.1 At a threshold of 0.5
 
 <p align="center">
-  <img src="figures/runs.svg" alt="Dot plot of five CNN and five GRU runs at threshold 0.5 on 11,048 test clips. False-reject rate: CNN 2.6 to 5.6 percent, median 3.6; GRU 4.1 to 8.2 percent, median 4.6. False-accept rate: CNN 1.0 to 3.1 percent, median 1.1; GRU 1.1 to 2.4 percent, median 1.9." width="760">
+  <img src="figures/runs.svg" alt="Dot plot of five CNN and five GRU runs at threshold 0.5 on 11,048 test clips. False-reject rate: CNN 3.1 to 6.2 percent, median 3.6; GRU 3.1 to 5.6 percent, median 5.1. False-accept rate: CNN 0.87 to 1.84 percent, median 0.96; GRU 1.23 to 1.74 percent, median 1.43." width="760">
 </p>
 <p align="center"><sub><b>Figure 4.</b> Five training runs of each network at the default threshold. Each dot is one run; the bar is the median.</sub></p>
 
 | | CNN (14,818 parameters) | GRU (5,121 parameters) |
 |---|---|---|
-| False-reject rate (missed "marvin"), median (range) | **3.6%** (2.6–5.6) | 4.6% (4.1–8.2) |
-| False-accept rate (other audio taken for it), median (range) | **1.1%** (1.0–3.1) | 1.9% (1.1–2.4) |
+| False-reject rate (missed "marvin"), median (range) | **3.6%** (3.1–6.2) | 5.1% (3.1–5.6) |
+| False-accept rate (other audio taken for it), median (range) | **0.96%** (0.87–1.84) | 1.43% (1.23–1.74) |
 
 The CNN is ahead on both, though not by much; the GRU gets close with a third of the parameters and 2.3 KiB of RAM against the CNN's 83 KiB (section 6). Two training changes got both networks here. The GRU needs backpropagation through the whole clip: trained one frame at a time, the library's default, it missed 11.8% and false-triggered on 9.4% (medians of five runs). And the stream windows of section 3, added for the sake of section 5.3, also helped on clips: trained on whole clips alone, the CNN missed 4.6% at 2.8% false accepts.
 
 ### 5.2 Choosing the threshold
 
 <p align="center">
-  <img src="figures/tradeoff.svg" alt="False-reject rate against false-accept rate, on a log scale, as the threshold moves from 0.05 to 0.95, for one CNN run and one GRU run. The CNN curve runs from 0.5 percent missed at 5.8 percent false accepts to 8.7 percent missed at 0.15 percent; the GRU curve lies just above it, from 1 percent missed at 7.6 percent false accepts to 11 percent missed at 0.16 percent. Five black diamonds mark the five CNN runs at their validation-chosen thresholds, at 4 to 6 percent missed and 0.6 to 1.0 percent false accepts." width="760">
+  <img src="figures/tradeoff.svg" alt="False-reject rate against false-accept rate, on a log scale, as the threshold moves from 0.05 to 0.95, for one CNN run and one GRU run (seed 1 of each). The CNN curve runs from none missed at 7.0 percent false accepts to 10.8 percent missed at 0.07 percent; the GRU curve lies above it, from 1.5 percent missed at 6.1 percent false accepts to 12.8 percent missed at 0.33 percent. Five black diamonds mark the five CNN runs at their validation-chosen thresholds, at 3 to 9 percent missed and 0.85 to 1.02 percent false accepts." width="760">
 </p>
 <p align="center"><sub><b>Figure 5.</b> The trade-off every wake-word detector makes. Raising the threshold moves each curve up and to the left: fewer false accepts, more missed wake words. The open circles mark 0.5; the diamonds are the five CNN runs at thresholds chosen on validation data.</sub></p>
 
 The threshold decides where on that curve a product sits, and the right point depends on the product: a doorbell can afford a few false wake-ups, a device that starts recording when it wakes can't. With 10,000 validation clips, the threshold can be chosen on validation data and trusted to carry over. For each CNN run, the lowest threshold giving at most 1% false accepts on validation was applied unchanged to the test set:
 
-| Run | Threshold (chosen on validation) | False-reject rate | False-accept rate |
+| Run (seed) | Threshold (chosen on validation) | False-reject rate | False-accept rate |
 |---|---|---|---|
-| 1 | 0.75 | 5.1% | 0.92% |
-| 2 | 0.50 | 5.6% | 0.96% |
-| 3 | 0.90 | 6.2% | 0.57% |
-| 4 | 0.60 | 4.1% | 0.81% |
-| 5 | 0.55 | 5.1% | 0.84% |
+| 1 | 0.50 | 4.6% | 0.87% |
+| 2 | 0.65 | 5.6% | 0.85% |
+| 3 | 0.50 | 3.1% | 0.96% |
+| 4 | 0.65 | 8.7% | 0.88% |
+| 5 | 0.45 | 3.6% | 1.02% |
 
-All five land within about two points of each other: **about 5% of wake words missed at under 1% false accepts**, on voices the network never heard. Trained on whole clips alone, the same network missed 7.2–8.2% at this operating point. The thresholds themselves vary from run to run (0.50–0.90), which is why each model needs its own, set on validation rather than fixed in code. The GRU's five runs all reach 1% on validation too, at thresholds of 0.70–0.90, and miss 6.2–9.7% of the test wake words, median 8.7%.
+**A median of 4.6% of wake words missed at about 1% false accepts** (3.1–8.7%; 0.85–1.02%), on voices the network never heard; run 4 is the outlier. Trained on whole clips alone, the same network missed 7.2–8.2% at this operating point. The thresholds themselves vary from run to run (0.45–0.65), which is why each model needs its own, set on validation rather than fixed in code. The GRU's five runs all reach 1% on validation too, at thresholds of 0.75–0.90, and miss 6.2–8.2% of the test wake words, median 7.2%.
 
-`predict` shows the same decision on single files. With run 4's model, a "marvin" clip scores 1.000 and a "house" clip from the same speaker 0.00003.
+`predict` shows the same decision on single files. With run 1's model, a "marvin" clip scores 1.000 and a "house" clip from the same speaker 0.0001.
 
 ### 5.3 On a continuous stream
 
 A clip test can't say how often a device wakes up per hour, because a device never sees clips. `stream.c` builds what it does see. It lays all 11,005 test clips (195 of them "marvin") end to end in a shuffled order, with 250–1500 ms gaps, over the test stretch of the background recordings looped underneath, 5.7 hours in all. Then it slides a one-second window along it every 100 ms, computing each window's features exactly as for a clip, normalization included. A window at or above the threshold wakes the detector, which then ignores the next second, so one utterance wakes it once. A wake-up whose window overlaps a "marvin" detects it; any other wake-up is false.
 
 <p align="center">
-  <img src="figures/stream.svg" alt="Missed wake words against false wake-ups per hour, on a log scale, on the 5.7-hour test stream at 20 dB signal-to-noise ratio, as the threshold moves from 0.05 to 0.995. The CNN trained on whole clips only, dashed, never gets below 25 false wake-ups per hour, where it misses 16 percent. The CNN trained with streaming windows reaches 3.7 per hour at 11 percent missed and 6.4 per hour at 9 percent. The GRU with streaming windows reaches lower false-wake-up rates only by missing far more, 26 percent at 1 per hour. Four black diamonds mark four CNN runs at thresholds chosen on a validation stream, at 6 to 8 false wake-ups per hour and 9 to 14 percent missed. A fourth curve, the CNN confirmed by a GRU over three windows in a row, runs close to the CNN's down to about 3 per hour and continues below it to 0.2 per hour at 27 percent missed; five black squares mark its five runs at thresholds chosen for at most 1 false wake-up per hour, at 0.2 to 0.5 per hour and 17 to 28 percent missed." width="760">
+  <img src="figures/stream.svg" alt="Missed wake words against false wake-ups per hour, on a log scale, on the 5.7-hour test stream at 20 dB signal-to-noise ratio, as the threshold moves from 0.05 to 0.995. The CNN trained on whole clips only, dashed, never gets below 25 false wake-ups per hour, where it misses 16 percent. The CNN trained with streaming windows reaches 5.7 per hour at 8 percent missed and 2.7 per hour at 11 percent. The GRU with streaming windows lies above it, missing 19 percent at 5.7 per hour. Five black diamonds mark the five CNN runs at thresholds chosen on a validation stream, at 5.5 to 7.6 false wake-ups per hour and 8 to 14 percent missed. Two more curves wake only after three windows in a row: the CNN alone and the CNN confirmed by the GRU. Both continue below 1 per hour, the CNN alone a few points lower, reaching 0.2 per hour at 15 percent missed against the pair's 20. Five black squares mark the five pairs, and five open triangles the five CNNs alone, at thresholds chosen for at most 1 false wake-up per hour: 0.2 to 0.9 per hour, at 16 to 22 percent missed for the pairs and 12 to 29 percent for the CNNs alone." width="760">
 </p>
-<p align="center"><sub><b>Figure 6.</b> The same trade-off on a stream: missed wake words against false wake-ups per hour. Each curve is one run; the diamonds and squares are runs at thresholds chosen on a validation stream (section 5.4).</sub></p>
+<p align="center"><sub><b>Figure 6.</b> The same trade-off on a stream: missed wake words against false wake-ups per hour. Each curve is one run (seed 1, except the dashed one); the diamonds, squares and triangles are all five runs at thresholds chosen on a validation stream (sections 5.3 and 5.4).</sub></p>
 
 The threshold is chosen the same way as for clips, but on a stream built from the validation speakers and the validation background: the lowest threshold at which that stream gives at most 10 false wake-ups per hour. Applied unchanged to the test stream, at 20 dB signal-to-noise ratio:
 
-| | CNN, 5 runs | GRU, 5 runs | CNN trained on whole clips only, 5 runs |
+| | CNN, 5 runs (seeds 1–5) | GRU, 5 runs (seeds 1–5) | CNN trained on whole clips only, 5 earlier runs |
 |---|---|---|---|
-| Runs reaching ≤10 false wake-ups/h on validation | 4 | 5 | 0 (none at any threshold up to 0.995) |
-| Thresholds chosen | 0.97–0.99 | 0.97–0.995 | — |
-| Wake words caught, median (range) | **89.8%** (86.2–90.8) | 79.5% (74.9–84.1) | at 0.995: 81–88% |
-| False wake-ups per hour, median (range) | **7.2** (6.4–8.3) | 4.8 (4.2–7.6) | at 0.995: 17–55 |
+| Runs reaching ≤10 false wake-ups/h on validation | 5 | 5 | 0 (none at any threshold up to 0.995) |
+| Thresholds chosen | 0.96–0.995 | 0.98–0.995 | — |
+| Wake words caught, median (range) | **89.7%** (85.6–91.8) | 82.1% (61.0–82.6) | at 0.995: 81–88% |
+| False wake-ups per hour, median (range) | 5.7 (5.5–7.6) | 5.7 (3.5–7.8) | at 0.995: 17–55 |
 
-With the background at 60 dB, nearly silent between words, the CNN's four runs catch 82–91% at 6–12 false wake-ups per hour; the clip-trained CNN wakes falsely 73–203 times an hour there even at 0.995. Near-silence is the harder case for a clip-trained model, probably because per-clip normalization stretches whatever is in a quiet window, the tail of a word or a breath, to the same scale as a word.
+With the background at 60 dB, nearly silent between words, four of the CNN's five runs reach the target on validation, and catch 80–93% at 6.2–8.1 false wake-ups per hour; the clip-trained CNN wakes falsely 73–203 times an hour there even at 0.995. Near-silence is the harder case for a clip-trained model, probably because per-clip normalization stretches whatever is in a quiet window, the tail of a word or a breath, to the same scale as a word.
 
-So a stream test finds what a clip test can't. The clip-trained CNN looked almost as good per clip (7.7% missed at 1% false accepts), and on a stream it was unusable: run 4, at the threshold chosen for it per clip (0.70), caught 99.5% of the wake words but woke falsely 513 times an hour. Training on stream-like windows fixed most of that, but 6–8 false wake-ups an hour is still more than a product wants.
+So a stream test finds what a clip test can't. The clip-trained CNN looked almost as good per clip (7.7% missed at 1% false accepts), and on a stream it was unusable: run 4, at the threshold chosen for it per clip (0.70), caught 99.5% of the wake words but woke falsely 513 times an hour. Training on stream-like windows fixed most of that, but 5–8 false wake-ups an hour is still more than a product wants.
 
 ### 5.4 A second-stage check
 
 Two checks before waking, neither needing new training, both scored by `stream` from the same per-window probabilities:
 
 - **Several windows in a row.** The window moves 100 ms at a time, so a spoken "marvin" stays in view for several windows and keeps scoring high, while many chance matches last a single window. Waking only after two or three consecutive windows reach the threshold costs 100–200 ms of delay.
-- **A second model.** The GRU of section 4.3 confirms the CNN: the device wakes only when both score at or above the threshold on the same window. The two networks look at the audio differently, a whole image against frame by frame, and on this stream requiring both cut false wake-ups far more than it cut detections. On a device the GRU only has to run when the CNN has already fired.
+- **A second model.** The GRU of section 4.3 confirms the CNN: the device wakes only when both score at or above the threshold on the same window. The two networks look at the audio differently, a whole image against frame by frame, so a chance match for one is often not a match for the other. On a device the GRU only has to run when the CNN has already fired.
 
 `wake_word_detector_step()` in `wake_word_data.h` is the rule, as firmware would run it, and `stream` scores through it. With the threshold set on the validation stream for at most 1 false wake-up per hour and applied to the test stream:
 
 | Detector, five runs each | Runs reaching the target on validation | 20 dB SNR: caught, median (range) | 20 dB SNR: false wake-ups/h, median (range) | 60 dB SNR: caught | 60 dB SNR: false wake-ups/h |
 |---|---|---|---|---|---|
-| CNN, one window (section 5.3) | 0 at either SNR | — | — | — | — |
-| CNN, 3 windows in a row | 4 at 20 dB, 5 at 60 dB | 80.5% (69.7–86.7) | 0.62 (0.35–0.71) | 83.1% | 0.35 |
-| GRU, 3 windows in a row | 3 at both | 51.3% (48.7–62.6) | 0.18 (0.18–0.53) | 52.3% | 0.18 |
-| **CNN + GRU, 3 windows in a row** | **5 at both** | **77.4% (72.3–83.1)** | **0.53 (0.18–0.53)** | **84.6%** (82.1–87.7) | **0.18** (0.18–1.77) |
+| CNN, one window (section 5.3) | 1 at both | 66.2% | 0.53 | 67.2% | 0.71 |
+| **CNN, 3 windows in a row** | **5 at both** | **82.1% (70.8–88.2)** | **0.35 (0.18–0.88)** | **85.6%** (81.5–89.7) | **0.88** (0.18–1.77) |
+| GRU, 3 windows in a row | 2 at 20 dB, 1 at 60 dB | 50.3% (42.1–58.5) | 0.71 | 41.5% | 0.53 |
+| **CNN + GRU, 3 windows in a row** | **5 at both** | **82.6% (77.9–84.1)** | **0.53 (0.18–0.88)** | **86.7%** (84.1–88.7) | **0.71** (0.18–1.41) |
 
-The combined check is the only one for which every run reached the target on validation at both noise levels. On the test stream all five stayed under 1 false wake-up per hour at 20 dB, missing about one wake word in five, and four of five at 60 dB. With a looser target of 3 per hour, it catches 85.6% (84.1–88.7) at 1.4 per hour at 20 dB, and 90.3% at 2.3 per hour at 60 dB. These rates rest on few events: 0.5 per hour over a 5.7-hour stream is three false wake-ups, so a run's rate could easily be half or double that on another stream. And validation doesn't always carry over at these counts: at 60 dB one pair's validation stream gave 0.78 per hour and its test stream 1.77.
+Both three-window checks reached the target on validation in every run at both noise levels, and on the test stream they did about equally well: at 20 dB the CNN alone caught a median of 82.1% at 0.35 false wake-ups per hour, the pair 82.6% at 0.53. Along the whole curve the two trade places run by run by a few points: at or under 1 false wake-up per hour on the test stream, at any threshold, the CNN alone catches 77–88% at 20 dB and the pair 79–87%. The pair varied less from run to run at 20 dB (77.9–84.1% against 70.8–88.2%); otherwise, on these five seeds, the GRU's confirmation bought little over waiting for three windows, and it costs a second model. (In earlier, unseeded runs the CNN alone reached the target on validation in only four of five at 20 dB, and the pair in all five, so the pair may still be the safer choice; five runs can't settle it.) With a looser target of 3 per hour, the pair catches 88.2% (82.6–89.7) at 2.7 per hour at 20 dB, and 90.8% (89.7–93.8) at 3.2 per hour at 60 dB. These rates rest on few events: 0.5 per hour over a 5.7-hour stream is three false wake-ups, so a run's rate could easily be half or double that on another stream. And validation doesn't always carry over at these counts: at 60 dB two pairs and two CNNs that met the target on validation went over 1 per hour on the test stream, the worst at 1.77.
 
 **An earlier version of this example** used the GRU alone, split the data randomly by clip, and tested on 441 clips, about half of them "marvin". It reported 85% accuracy, with false-reject and false-accept rates of 16% and 14%. A random split puts the same speakers in training and test, so that figure was optimistic; on the speaker split, that same GRU and data scored 82–84%.
 
@@ -192,9 +192,9 @@ On the device, `audio_features.[ch]` and `../../fft.[ch]` run against the microp
 | **Flash**, int8, `export --inplace` | **15,640 bytes** | 5,852 bytes |
 | **RAM**, model loaded with `nn_load_model_inplace()`, on a Cortex-M33 | **~83 KiB** | ~2.3 KiB |
 | **Compute** per one-second window | ~1.8 million multiply-adds (44 ms on a 160 MHz Cortex-M33) | ~250,000 multiply-adds, over 49 calls (10.5 ms) |
-| Accuracy cost of int8 (CNN run 4, GRU run 3; threshold 0.5) | almost none: 3.6% / 1.08% → 3.6% / 1.11% | 4.6% / 1.52% → 5.1% / 1.51% |
+| Accuracy cost of int8 (seed 1 of each; threshold 0.5) | almost none: 4.6% / 0.87% → 4.1% / 0.87% | almost none: 4.6% / 1.58% → 4.6% / 1.55% |
 
-Flash and RAM were measured on the quantized, exported models, RAM and times on an STM32U585 (a Cortex-M33 at 160 MHz) with the weights in flash. To build one:
+Over all five seeds of each, int8 moved the false-reject rate by at most one test clip (0.5 points) and the false-accept rate by at most 0.03 points. Flash and RAM were measured on the quantized, exported models, RAM and times on an STM32U585 (a Cortex-M33 at 160 MHz) with the weights in flash. To build one:
 
 ```
 ../../quantize wake_word_cnn.txt wake_word_cnn_q.txt
@@ -245,80 +245,82 @@ The figures in this document are generated by `tools/docs/wake_word_detection.py
 
 ## Appendix B. Program output
 
-`./train_cnn wake_word_cnn.txt` (run 4 of the five in section 5; the validation error is the per-class average of section 4.4):
+`NN_SEED=1 ./train_cnn wake_word_cnn.txt` (run 1 of the five in section 5; the validation error is the per-class average of section 4.4):
 
 ```
+Random seed: 1 (NN_SEED=1 repeats it)
 Creating new model.
 train error, validation error, learning rate
-0.22159, 0.21565, 0.00200
-0.08983, 0.13623, 0.00190
-0.06312, 0.11839, 0.00181
-0.05204, 0.16175, 0.00171
-0.04620, 0.14698, 0.00163
-0.03989, 0.13160, 0.00155
-0.03414, 0.09342, 0.00147
-0.03122, 0.13752, 0.00140
-0.02764, 0.11830, 0.00133
-0.02490, 0.13150, 0.00126
-0.02383, 0.13795, 0.00120
-0.02071, 0.12920, 0.00114
-No validation improvement for 5 epochs (best: 0.09342) -- stopping early.
-Final (last epoch) train error: 0.020711, validation error: 0.129195
-Best validation error (the model saved to disk): 0.093424
+0.22135, 0.14854, 0.00200
+0.09273, 0.12438, 0.00190
+0.06741, 0.11114, 0.00181
+0.05397, 0.13237, 0.00171
+0.04654, 0.11744, 0.00163
+0.03954, 0.12117, 0.00155
+0.03600, 0.10518, 0.00147
+0.03280, 0.11319, 0.00140
+0.02846, 0.12108, 0.00133
+0.02688, 0.13559, 0.00126
+0.02431, 0.13013, 0.00120
+0.02203, 0.11930, 0.00114
+No validation improvement for 5 epochs (best: 0.10518) -- stopping early.
+Final (last epoch) train error: 0.022029, validation error: 0.119296
+Best validation error (the model saved to disk): 0.105175
 Training epochs: 12
 ```
 
-`./test wake_word_cnn.txt validation.csv`, the rows around 1% false accepts (the lowest threshold at or under it is 0.60):
+`./test wake_word_cnn.txt validation.csv`, the rows around 1% false accepts (the lowest threshold at or under it is 0.50):
 
 ```
 threshold, false-reject %, false-accept %
 ...
-0.50, 5.6, 1.26
-0.55, 5.6, 1.14
-0.60, 5.6, 0.96
+0.40, 6.7, 1.41
+0.45, 6.7, 1.14
+0.50, 6.7, 0.96
 ...
 ```
 
-`./test wake_word_cnn.txt test.csv 0.6`:
+`./test wake_word_cnn.txt test.csv 0.5`:
 
 ```
-test.csv: 11048 clips (195 wake word, 10853 other), threshold 0.60
-Accuracy: 10952/11048 = 99.13%
-False-reject rate (missed wake word): 8/195 = 4.1%
-False-accept rate (wrongly triggered): 88/10853 = 0.81%
+test.csv: 11048 clips (195 wake word, 10853 other), threshold 0.50
+Accuracy: 10945/11048 = 99.07%
+False-reject rate (missed wake word): 9/195 = 4.6%
+False-accept rate (wrongly triggered): 94/10853 = 0.87%
 
 threshold, false-reject %, false-accept %
-0.05, 0.5, 5.84
-0.10, 1.0, 4.13
-0.15, 1.0, 3.34
-0.20, 2.6, 2.79
-0.25, 2.6, 2.33
-0.30, 2.6, 1.95
-0.35, 3.6, 1.72
-0.40, 3.6, 1.47
-0.45, 3.6, 1.29
-0.50, 3.6, 1.08
-0.55, 4.1, 0.96
-0.60, 4.1, 0.81
-0.65, 4.1, 0.66
-0.70, 4.6, 0.63
-0.75, 4.6, 0.53
-0.80, 4.6, 0.45
-0.85, 5.6, 0.33
-0.90, 6.7, 0.21
-0.95, 8.7, 0.15
+0.05, 0.0, 7.01
+0.10, 0.5, 4.61
+0.15, 0.5, 3.35
+0.20, 1.5, 2.56
+0.25, 1.5, 2.07
+0.30, 1.5, 1.70
+0.35, 1.5, 1.39
+0.40, 3.1, 1.13
+0.45, 4.1, 1.00
+0.50, 4.6, 0.87
+0.55, 5.6, 0.76
+0.60, 6.2, 0.64
+0.65, 6.7, 0.56
+0.70, 6.7, 0.43
+0.75, 6.7, 0.35
+0.80, 8.2, 0.26
+0.85, 8.7, 0.22
+0.90, 10.3, 0.17
+0.95, 10.8, 0.07
 ```
 
-`./stream dataset validation 20 wake_word_cnn.txt`, the top rows of its one-window table (the lowest threshold at or under 10 false wake-ups per hour is 0.99):
+`./stream dataset validation 20 wake_word_cnn.txt`, the top rows of its one-window table (the lowest threshold at or under 10 false wake-ups per hour is 0.98):
 
 ```
 wake_word_cnn.txt, 1 consecutive window
 threshold, detected %, missed %, false wake-ups, per hour
 ...
-0.970, 93.3, 6.7, 113, 22.01
-0.980, 92.3, 7.7, 80, 15.58
-0.990, 91.3, 8.7, 50, 9.74
-0.995, 90.8, 9.2, 34, 6.62
+0.960, 93.3, 6.7, 65, 12.66
+0.970, 92.3, 7.7, 57, 11.10
+0.980, 91.8, 8.2, 47, 9.15
+0.990, 90.3, 9.7, 28, 5.45
+0.995, 88.7, 11.3, 14, 2.73
 ```
 
 `./stream dataset test 20 wake_word_cnn.txt`, selected rows:
@@ -330,22 +332,22 @@ Window: 1 s every 100 ms, 1000 ms hold-off after each trigger
 wake_word_cnn.txt, 1 consecutive window
 threshold, detected %, missed %, false wake-ups, per hour
 ...
-0.500, 97.4, 2.6, 1552, 274.15
+0.500, 97.4, 2.6, 485, 85.67
 ...
-0.950, 94.4, 5.6, 124, 21.90
-0.970, 93.3, 6.7, 84, 14.84
-0.980, 93.3, 6.7, 64, 11.31
-0.990, 90.8, 9.2, 36, 6.36
-0.995, 89.2, 10.8, 21, 3.71
+0.950, 92.8, 7.2, 74, 13.07
+0.970, 91.8, 8.2, 41, 7.24
+0.980, 91.8, 8.2, 32, 5.65
+0.990, 90.8, 9.2, 19, 3.36
+0.995, 89.2, 10.8, 15, 2.65
 ```
 
 `./predict wake_word_cnn.txt` on a "marvin" clip and a "house" clip from the same speaker:
 
 ```
 $ ./predict wake_word_cnn.txt dataset/marvin/00b01445_nohash_0.wav
-Wake-word probability: 1.00000
+Wake-word probability: 0.99999
 $ ./predict wake_word_cnn.txt dataset/house/00b01445_nohash_0.wav
-Wake-word probability: 0.00003
+Wake-word probability: 0.00013
 ```
 
 ## References
