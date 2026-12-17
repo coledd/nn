@@ -1,6 +1,6 @@
 # Example checks
 
-`make check-examples` (in the repository root) retrains the examples' published seed runs from scratch, in parallel, and checks that each comes out byte for byte the same as the one the examples' READMEs describe. It's for changes that shouldn't alter any result, such as a speedup that does the same arithmetic in the same order: if every run comes out the same, none of the READMEs' figures need updating. It takes a few minutes.
+`make check-examples` (in the repository root) retrains the examples' published seed runs from scratch, in parallel, and checks that each comes out byte for byte the same as the one the examples' READMEs describe. It's for changes that shouldn't alter any result, such as a speedup that does the same arithmetic in the same order: if every run comes out the same, none of the READMEs' figures need updating. It takes about seven minutes, most of it image classification.
 
 | Run | Command, in its example's directory | Needs |
 |---|---|---|
@@ -8,6 +8,8 @@
 | `character_recognition_fc` | `NN_SEED=5 ./train_fc` | the same |
 | `fall_detection` | `NN_SEED=2 ./train_rnn`, then `NN_SEED=2 ./test` on the model (its output is checked too) | nothing |
 | `gesture_recognition` | `NN_SEED=1 ./train` | nothing |
+| `image_classification` | `NN_SEED=1 ./train`, then `./test` on the model (its output is checked too) | `train.csv`, `validation.csv`, `test.csv`, `test_oxford.csv`, `test_oxford_labels.txt` (`make`) |
+| `object_detection` | `NN_SEED=2 ./train`, then `./test` on the model (its output is checked too) | `train.csv`, `validation.csv`, `test.csv`, `validation_boxes.txt`, `test_boxes.txt` (`make`) |
 | `predictive_maintenance` | `NN_SEED=1 ./train` | nothing |
 | `predictive_maintenance_present_only` | `NN_SEED=1 ./train --present-only` | nothing |
 | `prosthetic_hand` | `NN_SEED=1 ./train`, then `./test` on the model (its output is checked too) | `features.csv` (`prepare_data`) |

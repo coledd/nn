@@ -124,8 +124,8 @@ def photos():
 
 def accuracy():
     """test.c's output for the reference model (seed 1), with the overall range across seeds 1-5."""
-    groups = [("Kaggle test set\n(balanced; guessing 50%)", 86.04, (84.8, 86.8), 83.8, 88.3, 50.0),
-              ("Oxford-IIIT test set\n(2:1 dogs; always \"dog\" 67.8%)", 83.84, (83.8, 86.4), 73.5, 88.8, 67.8)]
+    groups = [("Kaggle test set\n(balanced; guessing 50%)", 85.76, (84.2, 86.9), 85.8, 85.7, 50.0),
+              ("Oxford-IIIT test set\n(2:1 dogs; always \"dog\" 67.8%)", 83.84, (83.8, 86.3), 74.6, 88.2, 67.8)]
     fig, ax = plt.subplots(figsize=(9.5, 4.0))
     w = 0.12
     for g, (name, overall, (lo, hi), cat, dog, baseline) in enumerate(groups):
@@ -150,10 +150,10 @@ def accuracy():
 
 def breeds():
     """test.c's per-breed table, reference model (seed 1): the five hardest and four easiest breeds."""
-    rows = [("Bengal", "cat", 54.0), ("Sphynx", "cat", 60.0), ("Scottish Terrier", "dog", 64.6),
-            ("Persian", "cat", 69.0), ("Egyptian Mau", "cat", 71.1),
-            ("Beagle", "dog", 97.0), ("German Shorthaired", "dog", 97.0),
-            ("English Setter", "dog", 98.0), ("Saint Bernard", "dog", 98.0)]
+    rows = [("Bengal", "cat", 61.0), ("Scottish Terrier", "dog", 66.7), ("Sphynx", "cat", 67.0),
+            ("Persian", "cat", 68.0), ("Egyptian Mau", "cat", 69.1),
+            ("Basset Hound", "dog", 97.0), ("English Setter", "dog", 97.0),
+            ("Beagle", "dog", 98.0), ("Saint Bernard", "dog", 99.0)]
     fig, ax = plt.subplots(figsize=(9.5, 4.2))
     ys = list(range(len(rows)))
     ys = [y if y < 5 else y + 0.8 for y in ys]  # a gap between the hardest and the easiest

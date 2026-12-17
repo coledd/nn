@@ -18,8 +18,15 @@ UPDATE=0
 OUT=$(mktemp -d "${TMPDIR:-/tmp}/check_examples.XXXXXX") || exit 1
 trap 'rm -rf "${OUT:?}"' EXIT
 
-for d in character_recognition fall_detection gesture_recognition predictive_maintenance prosthetic_hand wake_word_detection; do
-  if ! make -s -C "$EX/$d" > "$OUT/build_$d.log" 2>&1; then
+# Only the programs the runs use: a plain make would also prepare the
+# data, downloading the dataset if it's missing.
+for t in "character_recognition train_cnn train_fc" "fall_detection train_rnn test" "gesture_recognition train" \
+         "image_classification train test" "object_detection train test" "predictive_maintenance train" \
+         "prosthetic_hand train test" "wake_word_detection train_cnn test"; do
+  set -- $t
+  d=$1
+  shift
+  if ! make -s -C "$EX/$d" "$@" > "$OUT/build_$d.log" 2>&1; then
     echo "build failed: examples/$d (see below)"
     cat "$OUT/build_$d.log"
     exit 1
@@ -35,6 +42,8 @@ RUNS=(
   "character_recognition_fc|character_recognition|train.csv validation.csv|NN_SEED=5 ./train_fc \$OUT/character_recognition_fc.txt"
   "fall_detection|fall_detection||NN_SEED=2 ./train_rnn \$OUT/fall_detection.txt && NN_SEED=2 ./test \$OUT/fall_detection.txt > \$OUT/fall_detection_test"
   "gesture_recognition|gesture_recognition||NN_SEED=1 ./train \$OUT/gesture_recognition.txt"
+  "image_classification|image_classification|train.csv validation.csv test.csv test_oxford.csv test_oxford_labels.txt|NN_SEED=1 ./train \$OUT/image_classification.txt && ./test \$OUT/image_classification.txt > \$OUT/image_classification_test"
+  "object_detection|object_detection|train.csv validation.csv test.csv validation_boxes.txt test_boxes.txt|NN_SEED=2 ./train \$OUT/object_detection.txt && ./test \$OUT/object_detection.txt > \$OUT/object_detection_test"
   "predictive_maintenance|predictive_maintenance||NN_SEED=1 ./train \$OUT/predictive_maintenance.txt"
   "predictive_maintenance_present_only|predictive_maintenance||NN_SEED=1 ./train --present-only \$OUT/predictive_maintenance_present_only.txt"
   "prosthetic_hand|prosthetic_hand|features.csv|NN_SEED=1 ./train \$OUT/prosthetic_hand.bin && ./test \$OUT/prosthetic_hand.bin > \$OUT/prosthetic_hand_test"

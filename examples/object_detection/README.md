@@ -2,7 +2,7 @@
   <img src="figures/banner.svg" alt="Object Detection: finding and counting red cells, white cells and platelets in a microscope photo of a blood smear." width="100%">
 </p>
 
-> **Abstract.** A complete blood count is, at its core, counting: red cells, white cells and platelets in a known volume of blood. This example trains a 15,763-parameter fully convolutional network to find and count all three in a microscope photo of a stained blood smear, using the public BCCD dataset of 364 labeled photos. Instead of predicting boxes, the network outputs one coarse heatmap per class whose peaks mark cell centers, so detection needs no changes to the library. On BCCD's held-out test photos, averaged over five trained models, it finds every one of the 71 labeled white cells, reaches 77% F1 on red cells with a total count within 5% of the labeled one, and 73% F1 on platelets. Quantized to int8 it fits in 17 KB of flash and about 84 KiB of RAM. The dataset's labels miss many cells, which limits what any score against them can show; the numbers are reported as measured, with that limit quantified.
+> **Abstract.** A complete blood count is, at its core, counting: red cells, white cells and platelets in a known volume of blood. This example trains a 15,763-parameter fully convolutional network to find and count all three in a microscope photo of a stained blood smear, using the public BCCD dataset of 364 labeled photos. Instead of predicting boxes, the network outputs one coarse heatmap per class whose peaks mark cell centers, so detection needs no changes to the library. On BCCD's held-out test photos, averaged over five trained models, it finds every one of the 71 labeled white cells, reaches 77% F1 on red cells with a total count within 5% of the labeled one, and 72% F1 on platelets. Quantized to int8 it fits in 17 KB of flash and about 84 KiB of RAM. The dataset's labels miss many cells, which limits what any score against them can show; the numbers are reported as measured, with that limit quantified.
 
 | | |
 |---|---|
@@ -10,7 +10,7 @@
 | **Data** | BCCD (Blood Cell Count and Detection): 364 photos of stained smears with a labeled box around each cell; MIT license; downloaded by the Makefile |
 | **Model** | Fully convolutional network, 64×48 RGB input → three 16×12 center heatmaps (1×1 convolution + sigmoid); 15,763 parameters |
 | **Hardware** | Any microcontroller with ≥256 KiB of RAM and a camera on a microscope; 16,636 bytes of flash for the int8 model |
-| **Result** | Test-set F1, mean of five models: white cells 97.3% (all 71 found), red cells 77.4%, platelets 72.5% |
+| **Result** | Test-set F1, mean of five models: white cells 97.3% (all 71 found), red cells 77.3%, platelets 72.3% |
 
 ## 1. The problem
 
@@ -108,20 +108,20 @@ The trade-off is that there are no boxes, just centers, and two objects of the s
 Scored on BCCD's 72-photo test split at the 0.4 threshold, averaged over five independently trained models, with seeds 1–5 (`NN_SEED`, see [`../README.md`](../README.md)); ranges in parentheses. Figures 3, 5 and 7 and appendix B use one *reference model*, the median of the five by red-cell and by platelet F1: seed 2. A detection is a hit if its center falls inside a labeled box of the same class (see `test.c`). "Count MAE" is the mean absolute difference, per photo, between the number of detections and the number of labeled objects.
 
 <p align="center">
-  <img src="figures/results.svg" alt="Grouped bars of test precision and recall per class, mean of five models: red cells 77 and 78 percent, white cells 95 and 100, platelets 74 and 72; ranges are widest for platelets, 70 to 76 percent precision and 67 to 75 percent recall." width="760">
+  <img src="figures/results.svg" alt="Grouped bars of test precision and recall per class, mean of five models: red cells 77 and 78 percent, white cells 95 and 100, platelets 73 and 72; ranges are widest for platelets, 69 to 76 percent precision and 67 to 75 percent recall." width="760">
 </p>
 <p align="center"><sub><b>Figure 6.</b> Test-set precision and recall per class, mean of five trained models; the ticks span the five models' range (white cells: identical for all five).</sub></p>
 
 | Class | Precision | Recall | F1 | Count MAE per photo | Total count (labeled) |
 |---|---|---|---|---|---|
-| Red blood cells | 76.7% (75.1–79.2) | 78.1% (76.3–79.6) | **77.4%** (76.7–78.3) | 2.88 (of ~11 per photo) | 819 (805) |
+| Red blood cells | 76.7% (75.0–79.2) | 78.1% (76.4–79.5) | **77.3%** (76.7–78.2) | 2.89 (of ~11 per photo) | 820 (805) |
 | White blood cells | 94.7% (all five) | 100% (all five) | **97.3%** (all five) | 0.06 | 75 (71) |
-| Platelets | 73.5% (70.0–75.8) | 71.6% (66.7–75.4) | **72.5%** (69.7–75.4) | 0.40 | 67 (69) |
+| Platelets | 73.1% (69.0–75.8) | 71.6% (66.7–75.4) | **72.3%** (69.7–75.4) | 0.41 | 68 (69) |
 
 What those numbers mean depends heavily on the labels, so class by class:
 
 - **White cells: in fact every one found, with no false alarms.** All five models found every one of the 71 labeled white cells, and all five made the same 4 "false positive" detections. All 4 are real white cells the labels miss: in `BloodImage_00135` the white cell is boxed as a platelet, and in `00171`, `00178`, and `00327` it has no box at all. Against what is actually in the photos, every model found all 75 white cells and nothing else.
-- **Red cells: close in total, ±3 per photo, partly because of the labels.** Over the whole test set every model's count is within 5% of the labels' (819 detected on average, 775–840, vs. 805 labeled), but a single photo's count is off by ~2.9 cells out of ~11. Part of that is the labels. Three test photos (`00249`, `00303`, `00327`) have no red-cell boxes at all, though each is full of red cells, so every detection in them (34, for the reference model) counts as a false positive. Leaving out just those three photos raises that model's red-cell precision from 76.1% to 79.3%. Other photos have scattered unlabeled cells too: four of the eleven red-cell detections in figure 7 are real cells with no box. The misses are the model's own: they concentrate in clumps of overlapping cells, which at 64×48 often merge into one blob with one peak.
+- **Red cells: close in total, ±3 per photo, partly because of the labels.** Over the whole test set every model's count is within 5% of the labels' (820 detected on average, 777–841, vs. 805 labeled), but a single photo's count is off by ~2.9 cells out of ~11. Part of that is the labels. Three test photos (`00249`, `00303`, `00327`) have no red-cell boxes at all, though each is full of red cells, so every detection in them (35, for the reference model) counts as a false positive. Leaving out just those three photos raises that model's red-cell precision from 75.9% to 79.2%. Other photos have scattered unlabeled cells too: four of the eleven red-cell detections in figure 7 are real cells with no box. The misses are the model's own: they concentrate in clumps of overlapping cells, which at 64×48 often merge into one blob with one peak.
 - **Platelets: the hardest class, and the noisiest number.** A platelet is ~4 pixels across at the network's 64×48 input, and the models find only 72% of them on average. F1 also varies most between models (70–75%). With only 69 platelets in the test set, each one is worth 1.4 points of recall.
 
 <p align="center">
@@ -133,7 +133,7 @@ What those numbers mean depends heavily on the labels, so class by class:
 
 | Resource | Cost |
 |---|---|
-| **Flash** | **16,636 bytes**, quantized to int8 and exported with `export --inplace`. Quantization cost little accuracy. Over the five models, int8 found the same white cells and moved red-cell F1 by at most 0.2 points; platelet F1 was unchanged or up to 1.6 points lower, from a few more platelet detections (the reference model: 73.0% → 71.4%, 71 detections against 68, of 69 labeled). |
+| **Flash** | **16,636 bytes**, quantized to int8 and exported with `export --inplace`. Quantization cost little accuracy. Over the five models, int8 found the same white cells and moved red-cell F1 by at most 0.2 points; platelet F1 was unchanged for three of them and 0.5 and 1.5 points lower for the other two (one more platelet detected, one fewer found); the reference model's was unchanged at 72.5%. |
 | **RAM** | About **84 KiB** on a Cortex-M33: a model loaded with `nn_load_model_inplace()` keeps its weights in flash, and its activations in two buffers that every layer shares, each as wide as the widest layer it holds. Plus the caller's 36 KiB input buffer. That fits a 256 KiB-RAM microcontroller. |
 | **Compute** | About **4.0 million** multiply-adds per photo: 82 ms on an STM32U585, a Cortex-M33 at 160 MHz, with the int8 model's weights in flash (measured). |
 
@@ -163,7 +163,7 @@ The first `make` downloads the dataset and builds the CSVs.
 
 | Command | What it does |
 |---|---|
-| `./train model.txt` | trains the detector; one run took 1 minute for 22 epochs on one desktop CPU core, with the machine otherwise idle |
+| `./train model.txt` | trains the detector; the reference model took 52 seconds for 20 epochs on one desktop CPU core, with the machine otherwise idle |
 | `./test model.txt [threshold]` | sweeps the peak threshold on `validation.csv`, then scores `test.csv` at `HEATMAP_THRESHOLD` (0.4) or the given threshold |
 | `./predict model.txt <photo> [threshold]` | prints each class's count, each detection, and the 16×12 grid of detected classes |
 
@@ -179,29 +179,29 @@ Training log (`NN_SEED=2 ./train model.txt`):
 Random seed: 2 (NN_SEED=2 repeats it)
 Creating new model.
 train error, validation error, learning rate
-5.98845, 5.09223, 0.00100
-4.73500, 4.24372, 0.00100
-4.30076, 4.01123, 0.00100
-4.09616, 3.94078, 0.00100
-3.97279, 3.84667, 0.00100
-3.88726, 3.81300, 0.00100
-3.81596, 3.78331, 0.00100
-3.75116, 3.73897, 0.00100
-3.69818, 3.67308, 0.00100
-3.65565, 3.69124, 0.00100
-3.61560, 3.64268, 0.00100
-3.58296, 3.68425, 0.00100
-3.54776, 3.65193, 0.00100
-3.52080, 3.63734, 0.00100
+5.98849, 5.09207, 0.00100
+4.73486, 4.24320, 0.00100
+4.30069, 4.01087, 0.00100
+4.09618, 3.94016, 0.00100
+3.97276, 3.84644, 0.00100
+3.88717, 3.81330, 0.00100
+3.81589, 3.78346, 0.00100
+3.75103, 3.73891, 0.00100
+3.69807, 3.67310, 0.00100
+3.65554, 3.68947, 0.00100
+3.61553, 3.64245, 0.00100
+3.58292, 3.68608, 0.00100
+3.54778, 3.65071, 0.00100
+3.52074, 3.63615, 0.00100
 3.49451, 3.61106, 0.00100
-3.47064, 3.80823, 0.00100
-3.44792, 3.64489, 0.00100
-3.42449, 3.67348, 0.00100
-3.40365, 3.63027, 0.00100
-3.38435, 3.62724, 0.00100
+3.47065, 3.80769, 0.00100
+3.44782, 3.64532, 0.00100
+3.42439, 3.67163, 0.00100
+3.40349, 3.62973, 0.00100
+3.38409, 3.62672, 0.00100
 No validation improvement for 5 epochs (best: 3.61106) -- stopping early.
-Final (last epoch) train error: 3.384352, validation error: 3.627239
-Best validation error (the model saved to disk): 3.611060
+Final (last epoch) train error: 3.384087, validation error: 3.626715
+Best validation error (the model saved to disk): 3.611057
 Training epochs: 20
 ```
 
@@ -210,21 +210,21 @@ Training epochs: 20
 ```
 Threshold sweep on validation.csv (87 photos), F1 per class:
 threshold        RBC       WBC  platelet
-0.1            73.9%     98.9%     67.3%
-0.2            75.8%     99.4%     71.7%
-0.3            77.1%     99.4%     72.3%
+0.1            73.9%     98.9%     67.0%
+0.2            75.7%     99.4%     71.7%
+0.3            77.0%     99.4%     72.3%
 0.4            77.8%     99.4%     73.3%
-0.5            76.7%     99.4%     72.3%
-0.6            73.0%     98.9%     71.2%
-0.7            64.5%     97.1%     70.5%
-0.8            51.7%     83.4%     62.2%
-0.9            28.8%     46.0%     36.5%
+0.5            77.0%     99.4%     73.1%
+0.6            72.9%     98.9%     71.2%
+0.7            64.5%     97.1%     70.9%
+0.8            51.7%     82.7%     61.8%
+0.9            28.7%     46.0%     36.5%
 
 test.csv (72 photos, BCCD's published test split), threshold 0.40:
 class      precision    recall        F1  count MAE count (vs. labeled)
-RBC            76.1%     78.5%     77.3%       2.86      831 (805)
+RBC            75.9%     78.3%     77.1%       2.88      830 (805)
 WBC            94.7%    100.0%     97.3%       0.06       75 (71)
-platelet       73.5%     72.5%     73.0%       0.40       68 (69)
+platelet       72.5%     72.5%     72.5%       0.42       69 (69)
 ```
 
 `./predict model.txt dataset/BCCD/JPEGImages/BloodImage_00007.jpg`, the photo shown in figure 7. The grid at the bottom is the network's 16×12 output grid, with the class detected in each cell (R, W, or P):
@@ -234,7 +234,7 @@ RBC: 11
 WBC: 1
 platelet: 1
 
-RBC       at ( 571,   72)  score 0.76
+RBC       at ( 571,   72)  score 0.75
 RBC       at ( 424,  147)  score 0.44
 RBC       at (  92,  173)  score 0.48
 RBC       at ( 452,  221)  score 0.68
@@ -242,7 +242,7 @@ RBC       at ( 546,  231)  score 0.61
 RBC       at (  71,  343)  score 0.89
 RBC       at ( 222,  338)  score 0.79
 RBC       at ( 415,  350)  score 0.54
-RBC       at ( 545,  351)  score 0.87
+RBC       at ( 545,  350)  score 0.87
 RBC       at ( 133,  415)  score 0.48
 RBC       at ( 577,  415)  score 0.78
 WBC       at ( 313,  180)  score 0.75
