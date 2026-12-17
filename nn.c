@@ -955,7 +955,29 @@ static bool nn_attach_int8_state(nn_t *nn)
 // that layer's own weight_moment1[i]/weight_moment2[i] (or
 // bias_moment1[i]/bias_moment2[i] for a bias update) -- unused (and may be
 // NULL) under NN_OPTIMIZER_SGD.
-static void nn_optimizer_apply(nn_t *nn, float *param, const float *grad, float *moment1, float *moment2, int total, float rate)
+// Adam's bias corrections for the current step, computed once per update
+// rather than once per call of nn_optimizer_step(): two powf()s each.
+typedef struct {
+  float bias_correction1, bias_correction2;
+} nn_optimizer_step_t;
+
+static nn_optimizer_step_t nn_optimizer_begin(const nn_t *nn)
+{
+  nn_optimizer_step_t st = {1.0f, 1.0f};
+  if (nn->optimizer == NN_OPTIMIZER_ADAM) {
+    st.bias_correction1 = 1.0f - powf(nn->optimizer_momentum, (float)nn->adam_step);
+    st.bias_correction2 = 1.0f - powf(nn->optimizer_beta2, (float)nn->adam_step);
+  }
+  return st;
+}
+
+// nn_optimizer_apply()'s loop. Kept out of line so that, called on a
+// gradient nn_fc_optimizer_apply() has just computed, the compiler can't
+// fold that computation into this one and reorder the arithmetic: the
+// result stays the same to the bit as applying a stored gradient.
+static __attribute__((noinline)) void nn_optimizer_step(const nn_t *nn, const nn_optimizer_step_t *st, float *param,
+                                                        const float *grad, float *moment1, float *moment2, int total,
+                                                        float rate)
 {
   switch (nn->optimizer) {
     case NN_OPTIMIZER_MOMENTUM:
@@ -968,8 +990,8 @@ static void nn_optimizer_apply(nn_t *nn, float *param, const float *grad, float 
       const float beta1 = nn->optimizer_momentum;
       const float beta2 = nn->optimizer_beta2;
       const float epsilon = nn->optimizer_epsilon;
-      const float bias_correction1 = 1.0f - powf(beta1, (float)nn->adam_step);
-      const float bias_correction2 = 1.0f - powf(beta2, (float)nn->adam_step);
+      const float bias_correction1 = st->bias_correction1;
+      const float bias_correction2 = st->bias_correction2;
       for (int idx = 0; idx < total; idx++) {
         moment1[idx] = beta1 * moment1[idx] + (1.0f - beta1) * grad[idx];
         moment2[idx] = beta2 * moment2[idx] + (1.0f - beta2) * grad[idx] * grad[idx];
@@ -984,6 +1006,52 @@ static void nn_optimizer_apply(nn_t *nn, float *param, const float *grad, float 
       for (int idx = 0; idx < total; idx++)
         param[idx] += grad[idx] * rate;
       break;
+  }
+}
+
+static void nn_optimizer_apply(nn_t *nn, float *param, const float *grad, float *moment1, float *moment2, int total, float rate)
+{
+  const nn_optimizer_step_t st = nn_optimizer_begin(nn);
+  nn_optimizer_step(nn, &st, param, grad, moment1, moment2, total, rate);
+}
+
+// Gradients nn_fc_optimizer_apply() computes at a time, on the stack.
+#define NN_FC_GRAD_CHUNK 256
+
+// One optimizer step for an FC or output layer's weights, training one
+// sample at a time. Each weight's gradient is loss[j] * input[k];
+// computing it a chunk at a time, just before it's used, skips writing
+// all of them to weight_adj and reading them back: on the desktop, 20% of
+// an FC network's SGD training step, 6% of its Adam step, and 1-3% of a
+// CNN's.
+static void nn_fc_optimizer_apply(nn_t *nn, int layer, float rate)
+{
+  const nn_optimizer_step_t st = nn_optimizer_begin(nn);
+  const int row_len = (int)nn->width[layer - 1];
+  const size_t total = (size_t)nn->width[layer] * row_len;
+  const float *in = nn->neuron[layer - 1], *loss = nn->loss[layer];
+  float grad[NN_FC_GRAD_CHUNK];
+  // A chunk runs on across rows, so a layer of short rows still takes few
+  // calls: each costs a few dozen instructions, a lot next to a 32-weight
+  // row on a microcontroller.
+  int j = 0, k = 0;
+  for (size_t at = 0; at < total; at += NN_FC_GRAD_CHUNK) {
+    const int n = total - at < NN_FC_GRAD_CHUNK ? (int)(total - at) : NN_FC_GRAD_CHUNK;
+    for (int c = 0; c < n;) {
+      const int m = row_len - k < n - c ? row_len - k : n - c;
+      const float l = loss[j];
+      for (int t = 0; t < m; t++)
+        grad[c + t] = l * in[k + t];
+      c += m;
+      k += m;
+      if (k == row_len) {
+        k = 0;
+        j++;
+      }
+    }
+    nn_optimizer_step(nn, &st, nn->weight[layer] + at, grad,
+                      nn->weight_moment1[layer] ? nn->weight_moment1[layer] + at : NULL,
+                      nn->weight_moment2[layer] ? nn->weight_moment2[layer] + at : NULL, n, rate);
   }
 }
 
@@ -4064,15 +4132,10 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
       }
     } else {
       // FC / output layers. When mini-batching, straight into the batch's
-      // sum instead (see nn_fc_grad_add()).
-      if (nn->batch_size > 1) {
+      // sum (see nn_fc_grad_add()); one sample at a time, computed as the
+      // optimizer applies them below (see nn_fc_optimizer_apply()).
+      if (nn->batch_size > 1)
         nn_fc_grad_add(nn, i);
-      } else {
-        const int row_len = (int)nn->width[i - 1];
-        for (j = 0; j < (int)nn->width[i]; j++)
-          for (k = 0; k < row_len; k++)
-            nn->weight_adj[i][j * row_len + k] = nn->loss[i][j] * nn->neuron[i - 1][k];
-      }
     }
   }
   // Add each recurrent layer's earlier-timestep weight gradients (see
@@ -4090,7 +4153,9 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
   // nn_optimizer_apply()). Once weight_adj is filled, this pass is
   // identical mechanically regardless of which layer type produced it --
   // just a different element count -- so every branch below only computes
-  // `total` and defers the actual update to the shared helper.
+  // `total` and defers the actual update to the shared helper. FC and
+  // OUTPUT layers leave weight_adj unused: nn_fc_optimizer_apply() computes
+  // their gradients as it applies them.
   for (i = (int)nn->depth - 1; i > 0; i--) {
     if (nn->layer_type[i] == LAYER_TYPE_CNN) {
       cnn_t *cnn = nn->config[i];
@@ -4124,8 +4189,7 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
     } else if (nn->batch_size <= 1) {
       // FC / output layers (already added to the batch's sum above when
       // mini-batching)
-      int total = (int)nn->width[i] * (int)nn->width[i - 1];
-      nn_param_update(nn, i, false, nn->weight_adj[i], total, rate);
+      nn_fc_optimizer_apply(nn, i, rate);
     }
   }
   // This timestep becomes history for the next nn_train() call.
