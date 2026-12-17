@@ -39,11 +39,11 @@ The always-on listener in front of a voice-controlled device: each second of rea
 
 <a href="image_classification/README.md"><img src="image_classification/figures/banner.svg" alt="Example 05, Image Classification" width="100%"></a>
 
-The decision a camera-equipped pet door makes on its own microcontroller: cat or dog. A 25K-parameter CNN trained on about 23,000 ordinary photos from two public datasets, preprocessed by the same code that would run on the device, scores **86% on a balanced test set** — and fits in 36 KB of flash quantized to int8. Accuracy is broken down per breed, all 37 of them.
+The decision a camera-equipped pet door makes on its own microcontroller: cat or dog. A 25K-parameter CNN trained on about 23,000 ordinary photos from two public datasets, preprocessed by the same code that would run on the device, scores **86% on a balanced test set** — and fits in 26 KB of flash quantized to int8. Accuracy is broken down per breed, all 37 of them.
 
 <a href="object_detection/README.md"><img src="object_detection/figures/banner.svg" alt="Example 06, Object Detection" width="100%"></a>
 
-Finds and counts the red cells, white cells and platelets in a microscope photo of a blood smear, the job of a handheld blood analyzer. Instead of boxes, the network outputs one coarse heatmap per class whose peaks mark cell centers, so detection needs no change to the library. It finds **every labeled white cell** in the test set, with F1 of 77% on red cells and 72% on platelets against labels that themselves miss many cells.
+Finds and counts the red cells, white cells and platelets in a microscope photo of a blood smear, the job of a handheld blood analyzer. Instead of boxes, the network outputs one coarse heatmap per class whose peaks mark cell centers, so detection needs no change to the library. It finds **every labeled white cell** in the test set, with F1 of 77% on red cells and 73% on platelets against labels that themselves miss many cells.
 
 <a href="predictive_maintenance/README.md"><img src="predictive_maintenance/figures/banner.svg" alt="Example 07, Predictive Maintenance" width="100%"></a>
 

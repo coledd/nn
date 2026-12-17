@@ -2,7 +2,7 @@
   <img src="figures/banner.svg" alt="Image Classification: telling a cat from a dog in an ordinary photo, on the microcontroller in a camera-equipped pet door." width="100%">
 </p>
 
-> **Abstract.** A camera-equipped pet door has to decide, on the spot and on its own microcontroller, whether the animal in front of it is the cat it should let in or the dog it should keep out. This example trains a 25,042-parameter convolutional network for that decision on about 23,300 ordinary pet photos from two public datasets, Kaggle Cats and Dogs and Oxford-IIIT Pet. Each photo is cropped and area-averaged to 48×48 RGB pixels by the same preprocessing code that would run on the device. Over five training runs it classifies 85.2–86.7% of a balanced held-out test set correctly (guessing scores 50%) and 83.9–84.9% of Oxford's dog-heavy test set (always answering "dog" scores 67.8%). Quantized to int8 it occupies 26 KB of flash and needs about 100 KiB of RAM. Roughly one photo in seven is still misclassified; the numbers are reported as measured.
+> **Abstract.** A camera-equipped pet door has to decide, on the spot and on its own microcontroller, whether the animal in front of it is the cat it should let in or the dog it should keep out. This example trains a 25,042-parameter convolutional network for that decision on about 23,300 ordinary pet photos from two public datasets, Kaggle Cats and Dogs and Oxford-IIIT Pet. Each photo is cropped and area-averaged to 48×48 RGB pixels by the same preprocessing code that would run on the device. Over five training runs it classifies 84.8–86.8% of a balanced held-out test set correctly (median 86.0%; guessing scores 50%) and 83.8–86.4% of Oxford's dog-heavy test set (median 84.0%; always answering "dog" scores 67.8%). Quantized to int8 it occupies 26 KB of flash and needs about 100 KiB of RAM. Roughly one photo in seven is still misclassified; the numbers are reported as measured.
 
 | | |
 |---|---|
@@ -10,7 +10,7 @@
 | **Data** | Kaggle Cats and Dogs (25,000 photos) and Oxford-IIIT Pet (~7,400 photos of 37 breeds), downloaded by the Makefile |
 | **Model** | 4-stage CNN (5×5 and 3×3 convolutions, GELU, max pooling) → global average pooling → softmax 2; 25,042 parameters |
 | **Hardware** | Any microcontroller with ≥256 KiB of RAM and a camera; 26,220 bytes of flash for the int8 model |
-| **Result** | 86.2% average accuracy on the balanced Kaggle test set, 84.4% on the Oxford test set (five runs) |
+| **Result** | Test accuracy, median of five runs: 86.0% on the balanced Kaggle test set (84.8–86.8%), 84.0% on the Oxford test set (83.8–86.4%) |
 
 ## 1. The problem
 
@@ -94,35 +94,45 @@ The two test sets answer different questions:
 
 ## 5. Results
 
-Training isn't seeded, so every run lands somewhere different. Five runs of the current code scored **85.2–86.7%** (average 86.2%) on the balanced Kaggle test and **83.9–84.9%** (average 84.4%) on the Oxford test. The figures show one representative run; [appendix B](#appendix-b-program-output) has its full output.
+Five training runs, with seeds 1–5 (`NN_SEED`, see [`../README.md`](../README.md)), each scored on the same two test sets. Random initialization and shuffling make every run a little different:
+
+| Seed | Epochs | Kaggle test | Kaggle cats | Kaggle dogs | Oxford test | Oxford cats | Oxford dogs |
+|---|---|---|---|---|---|---|---|
+| **1** | 21 | **86.04%** | 83.8% | 88.3% | **83.84%** | 73.5% | 88.8% |
+| 2 | 22 | 84.80% | 85.0% | 84.6% | 84.36% | 78.1% | 87.3% |
+| 3 | 19 | 85.40% | 88.8% | 82.0% | 83.89% | 82.6% | 84.5% |
+| 4 | 19 | 86.80% | 86.2% | 87.4% | 86.37% | 77.7% | 90.5% |
+| 5 | 18 | 86.08% | 86.7% | 85.4% | 84.03% | 78.4% | 86.7% |
+
+That is **84.8–86.8%** (median 86.0%) on the balanced Kaggle test and **83.8–86.4%** (median 84.0%) on the Oxford test. The rest of this document uses one *reference model*, the median run on the Kaggle test: seed 1. [Appendix B](#appendix-b-program-output) has its full output.
 
 ### 5.1 Accuracy
 
 <p align="center">
-  <img src="figures/accuracy.svg" alt="Grouped bars for the two test sets. Kaggle: overall 86.4 percent, cats 87.2, dogs 85.5, against a 50 percent guessing baseline. Oxford: overall 84.2 percent, cats 77.3, dogs 87.5, against a 67.8 percent always-dog baseline." width="900">
+  <img src="figures/accuracy.svg" alt="Grouped bars for the two test sets. Kaggle: overall 86.0 percent, cats 83.8, dogs 88.3, against a 50 percent guessing baseline. Oxford: overall 83.8 percent, cats 73.5, dogs 88.8, against a 67.8 percent always-dog baseline." width="900">
 </p>
-<p align="center"><sub><b>Figure 4.</b> Accuracy of one trained model on the two held-out test sets, overall and per class. The tick on each overall bar spans the five-run range; dashed lines mark each test set's trivial baseline.</sub></p>
+<p align="center"><sub><b>Figure 4.</b> Accuracy of the reference model on the two held-out test sets, overall and per class. The tick on each overall bar spans the five-run range; dashed lines mark each test set's trivial baseline.</sub></p>
 
-Roughly one photo in seven is misclassified. On the balanced Kaggle test the errors are nearly even between the classes (87.2% of cats and 85.5% of dogs correct in this run). On Oxford the model leans toward "dog": averaged over the five runs it catches 74.8% of cats and 89.0% of dogs. Figure 5 shows which breeds account for most of it.
+Roughly one photo in seven is misclassified. On the balanced Kaggle test the errors are even between the classes when averaged over the five runs (86.1% of cats and 85.6% of dogs correct), but a single run can lean several points either way: the reference model gets 83.8% of cats and 88.3% of dogs right, seed 3's model 88.8% and 82.0%. On Oxford every run leans toward "dog": averaged over the five runs it catches 78.0% of cats and 87.6% of dogs. Figure 5 shows which breeds account for most of it.
 
 ### 5.2 By breed
 
 <p align="center">
-  <img src="figures/breeds.svg" alt="Horizontal bars of per-breed accuracy on the Oxford test set: Sphynx 51 percent, Scottish Terrier 63, Bengal 71, Japanese Chin 71, Egyptian Mau 73; English Setter 96, English Cocker Spaniel 97, Saint Bernard 97, Basset Hound 98." width="820">
+  <img src="figures/breeds.svg" alt="Horizontal bars of per-breed accuracy on the Oxford test set: Bengal 54 percent, Sphynx 60, Scottish Terrier 65, Persian 69, Egyptian Mau 71; Beagle 97, German Shorthaired 97, English Setter 98, Saint Bernard 98." width="820">
 </p>
-<p align="center"><sub><b>Figure 5.</b> Per-breed accuracy on the Oxford test set, the five hardest and the four easiest breeds, from the same run (about 100 test photos per breed).</sub></p>
+<p align="center"><sub><b>Figure 5.</b> Per-breed accuracy on the Oxford test set, the five hardest and the four easiest breeds, from the reference model (about 100 test photos per breed).</sub></p>
 
-The hardest breeds are the plausible ones:
+The hardest breeds are the plausible ones, and three of them, Bengal, Sphynx and Scottish Terrier, are among the five hardest in every run:
 
-- **Unusual-looking cats:** hairless Sphynx is the hardest (51%), then Bengal with its leopard-like spots and the slender Egyptian Mau (71–73%).
-- **Small or fluffy dogs:** Scottish Terrier (63%), Japanese Chin (71%).
-- **Easiest:** large hounds, setters and spaniels such as Basset Hound (98%), Saint Bernard and English Cocker Spaniel (97%).
+- **Unusual-looking cats:** Bengal with its leopard-like spots is the hardest (54%), then hairless Sphynx (60%), the long-haired Persian (69%) and the slender Egyptian Mau (71%).
+- **Small or fluffy dogs:** Scottish Terrier (65%) is the only dog among the five hardest; Japanese Chin and Keeshond come next (77–79%).
+- **Easiest:** setters, pointers, hounds and large dogs such as English Setter and Saint Bernard (98%), Beagle and German Shorthaired (97%).
 
 ## 6. Running on the device
 
 | Resource | Cost |
 |---|---|
-| **Flash** | **26,220 bytes**, quantized to int8 and exported with `export --inplace`. Quantization cost no measurable accuracy: on a freshly trained model, 85.40% / 84.22% on the two test sets vs. the float model's 85.40% / 84.27% (2 of 3,669 Oxford photos). |
+| **Flash** | **26,220 bytes**, quantized to int8 and exported with `export --inplace`. Quantization costs no measurable accuracy: over the five runs each int8 model is within 5 of 2,500 Kaggle photos and 4 of 3,669 Oxford photos of its float model, some up and some down. The reference model goes from 86.04% / 83.84% on the two test sets to 85.92% / 83.95%. |
 | **RAM** | About **100 KiB** on a Cortex-M33: a model loaded with `nn_load_model_inplace()` keeps its weights in flash, and its activations in two buffers that every layer shares, each as wide as the widest layer it holds; most of it is the first convolution's 48×48×8 output. Plus the caller's 27 KiB input buffer. That fits a 256 KiB-RAM microcontroller, but not a 128 KiB one. |
 | **Compute** | About **3.4 million** multiply-adds per image: 74 ms on an STM32U585, a Cortex-M33 at 160 MHz, with the int8 model's weights in flash (measured). |
 
@@ -138,7 +148,7 @@ To build the flash-resident int8 model:
 
 ## 7. Limitations
 
-- **Not a finished product.** Roughly one photo in seven is misclassified, and on Oxford's breeds a quarter of cats are called dogs. A pet door built on this would lock a cat out regularly.
+- **Not a finished product.** Roughly one photo in seven is misclassified, and on Oxford's breeds about one cat in five is called a dog (17–27% over the five runs). A pet door built on this would lock a cat out regularly.
 - **Box quality.** The Oxford training crops come from careful per-pixel outlines, and the Kaggle photos use the whole frame. A real motion detector's boxes will be somewhere in between, so measure with your own detector in the loop before trusting these numbers.
 - **Decision threshold.** `test.c` and `predict.c` pick whichever class scores higher. A pet door that errs toward keeping the dog out could require a higher cat score before opening, trading missed cats for fewer false openings. That trade-off isn't measured here.
 - **Two kinds of animal.** Anything else at the door — a fox, a neighbor's cat, a raccoon — is still forced into "cat" or "dog". A deployed door would need a third class, or at least a confidence threshold, for animals it shouldn't recognize.
@@ -154,7 +164,7 @@ The first `make` downloads both datasets and extracts them into `dataset/`: Kagg
 
 | Command | What it does |
 |---|---|
-| `./train model.txt` | trains the model: ~46,000 rows at 48×48, about 20 epochs; one run took 6 minutes for 21 epochs, single-threaded, on an otherwise idle 32-core desktop. Re-running resumes from an existing model file |
+| `./train model.txt` | trains the model: ~46,000 rows at 48×48, 18–22 epochs over the five runs; one run took 6 minutes for 21 epochs, single-threaded, on an otherwise idle 32-core desktop. Re-running resumes from an existing model file |
 | `./test model.txt` | confusion matrices, per-class and overall accuracy on both held-out test sets, and accuracy per Oxford breed |
 | `./predict model.txt <image> [x y w h]` | classifies one image (JPEG, PNG, BMP, or GIF); the optional box is the animal's region in pixel coordinates, otherwise the frame's center square is used |
 
@@ -164,75 +174,76 @@ The figures in this document are generated by `tools/docs/image_classification.p
 
 ## Appendix B. Program output
 
-Training log (`train`):
+Everything below comes from the reference model (seed 1).
+
+Training log (`NN_SEED=1 ./train model.txt`):
 ```
+Random seed: 1 (NN_SEED=1 repeats it)
 Creating new model.
 train error, validation error, learning rate
-0.62633, 0.56241, 0.00100
-0.55854, 0.51587, 0.00100
-0.51216, 0.48549, 0.00100
-0.47403, 0.44378, 0.00100
-0.44341, 0.41739, 0.00100
-0.41864, 0.41712, 0.00100
-0.39564, 0.37927, 0.00100
-0.37651, 0.36542, 0.00100
-0.35843, 0.36972, 0.00100
-0.34314, 0.39865, 0.00100
-0.32828, 0.34417, 0.00100
-0.31244, 0.32730, 0.00100
-0.30148, 0.34626, 0.00100
-0.28957, 0.33260, 0.00100
-0.27856, 0.32466, 0.00100
-0.26898, 0.31379, 0.00100
-0.26042, 0.32751, 0.00100
-0.24868, 0.31187, 0.00100
-0.24105, 0.32590, 0.00100
-0.23193, 0.32259, 0.00100
-0.22454, 0.32146, 0.00100
-0.21519, 0.33553, 0.00100
-0.20847, 0.40704, 0.00100
-No validation improvement for 5 epochs (best: 0.31187) -- stopping early.
-Final (last epoch) train error: 0.208470, validation error: 0.407035
-Best validation error (the model saved to disk): 0.311868
-Training epochs: 23
+0.63200, 0.58655, 0.00100
+0.56435, 0.53445, 0.00100
+0.51050, 0.50507, 0.00100
+0.46978, 0.46955, 0.00100
+0.43964, 0.43655, 0.00100
+0.41588, 0.42784, 0.00100
+0.39480, 0.39673, 0.00100
+0.37436, 0.38853, 0.00100
+0.35920, 0.38074, 0.00100
+0.34377, 0.37266, 0.00100
+0.32996, 0.39305, 0.00100
+0.31638, 0.37052, 0.00100
+0.30525, 0.36445, 0.00100
+0.29347, 0.36376, 0.00100
+0.28470, 0.38773, 0.00100
+0.27591, 0.32947, 0.00100
+0.26666, 0.35601, 0.00100
+0.25859, 0.36055, 0.00100
+0.24937, 0.34079, 0.00100
+0.24040, 0.34826, 0.00100
+0.23383, 0.35887, 0.00100
+No validation improvement for 5 epochs (best: 0.32947) -- stopping early.
+Final (last epoch) train error: 0.233832, validation error: 0.358869
+Best validation error (the model saved to disk): 0.329470
+Training epochs: 21
 ```
 
-`test model.txt` (per-breed table abridged to the five worst and five best):
+`test model.txt` (per-breed table abridged to the five worst and four best):
 ```
 test.csv (held-out Kaggle Cats and Dogs photos):
           cat       dog
-cat       1090      160         (1090/1250 = 87.2%)
-dog       181       1069        (1069/1250 = 85.5%)
-Overall accuracy: 2159/2500 = 86.36%
+cat       1047      203         (1047/1250 = 83.8%)
+dog       146       1104        (1104/1250 = 88.3%)
+Overall accuracy: 2151/2500 = 86.04%
 
 test_oxford.csv (Oxford-IIIT Pet test split):
           cat       dog
-cat       914       269         (914/1183 = 77.3%)
-dog       310       2176        (2176/2486 = 87.5%)
-Overall accuracy: 3090/3669 = 84.22%
+cat       869       314         (869/1183 = 73.5%)
+dog       279       2207        (2207/2486 = 88.8%)
+Overall accuracy: 3076/3669 = 83.84%
 
 Accuracy by breed (worst first):
-  Sphynx                       cat   51/100 =  51.0%
-  scottish_terrier             dog   62/ 99 =  62.6%
-  Bengal                       cat   71/100 =  71.0%
-  japanese_chin                dog   71/100 =  71.0%
-  Egyptian_Mau                 cat   71/ 97 =  73.2%
+  Bengal                       cat   54/100 =  54.0%
+  Sphynx                       cat   60/100 =  60.0%
+  scottish_terrier             dog   64/ 99 =  64.6%
+  Persian                      cat   69/100 =  69.0%
+  Egyptian_Mau                 cat   69/ 97 =  71.1%
   ...
-  english_setter               dog   96/100 =  96.0%
-  english_cocker_spaniel       dog   97/100 =  97.0%
-  saint_bernard                dog   97/100 =  97.0%
-  basset_hound                 dog   98/100 =  98.0%
+  beagle                       dog   97/100 =  97.0%
+  german_shorthaired           dog   97/100 =  97.0%
+  english_setter               dog   98/100 =  98.0%
+  saint_bernard                dog   98/100 =  98.0%
 ```
 
 `predict` on a cat and a dog from the Oxford test split, whole frame:
 ```
 $ ./predict model.txt dataset/images/British_Shorthair_97.jpg
-cat: 0.99991
-dog: 0.00009
+cat: 0.99640
+dog: 0.00360
 Prediction: cat
 $ ./predict model.txt dataset/images/japanese_chin_40.jpg
-cat: 0.10728
-dog: 0.89272
+cat: 0.02317
+dog: 0.97683
 Prediction: dog
 ```
 

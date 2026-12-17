@@ -43,5 +43,5 @@
   <text x="1417.0" y="128" text-anchor="middle" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15.5" fill="#374151">cat · dog</text>
   <text x="1417.0" y="194" text-anchor="middle" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="17" font-weight="600" fill="#52514e">2</text>
   <line x1="1294" y1="100.0" x2="1324" y2="100.0" stroke="#374151" stroke-width="2" marker-end="url(#arrow)"/>
-  <text x="769.0" y="236" text-anchor="middle" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" fill="#898781">25,042 parameters · 3.4 million multiply-adds per image · 36,244 bytes as an int8 inplace model</text>
+  <text x="769.0" y="236" text-anchor="middle" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" fill="#898781">25,042 parameters · 3.4 million multiply-adds per image · 26,220 bytes as an int8 inplace model</text>
 </svg>

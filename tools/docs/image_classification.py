@@ -5,7 +5,9 @@
 #
 # Figures for examples/image_classification/README.md. The photo grid is
 # read from the downloaded Kaggle Cats and Dogs images (run make in the
-# example first); the charts plot the results the README reports.
+# example first); the charts plot the results the README reports: the
+# reference model is the seed-1 run (NN_SEED=1 ./train model.txt), and the
+# ranges span the runs with seeds 1-5.
 #
 #   python3 tools/docs/image_classification.py
 
@@ -32,7 +34,7 @@ def make_banner():
            ["Telling a cat from a dog in an ordinary photo, on",
             "the microcontroller in a camera-equipped pet door."],
            [("86%", "accuracy, balanced", "Kaggle test set"),
-            ("36 KB", "int8 model", "in flash"),
+            ("26 KB", "int8 model", "in flash"),
             ("25K", "parameters,", "4-stage CNN")],
            ["Kaggle Cats and Dogs + Oxford-IIIT Pet", "~23,300 training photos", "48×48 RGB input",
             "Global average pooling"])
@@ -74,7 +76,7 @@ def architecture():
             out.append(f'  <line x1="{x - gap + 2}" y1="{y0 + bh / 2}" x2="{x - 2}" y2="{y0 + bh / 2}" stroke="#374151" '
                        'stroke-width="2" marker-end="url(#arrow)"/>')
     out.append(f'  <text x="{width / 2}" y="236" text-anchor="middle" font-family="{font}" font-size="15" fill="{style.MUTED}">'
-               '25,042 parameters · 3.4 million multiply-adds per image · 36,244 bytes as an int8 inplace model</text>')
+               '25,042 parameters · 3.4 million multiply-adds per image · 26,220 bytes as an int8 inplace model</text>')
     out.append('</svg>\n')
     with open(os.path.join(OUT, "architecture.svg"), "w") as f:
         f.write("\n".join(out))
@@ -121,9 +123,9 @@ def photos():
 
 
 def accuracy():
-    """test.c's sample run (one model), with the overall range across five runs."""
-    groups = [("Kaggle test set\n(balanced; guessing 50%)", 86.36, (85.2, 86.7), 87.2, 85.5, 50.0),
-              ("Oxford-IIIT test set\n(2:1 dogs; always \"dog\" 67.8%)", 84.22, (83.9, 84.9), 77.3, 87.5, 67.8)]
+    """test.c's output for the reference model (seed 1), with the overall range across seeds 1-5."""
+    groups = [("Kaggle test set\n(balanced; guessing 50%)", 86.04, (84.8, 86.8), 83.8, 88.3, 50.0),
+              ("Oxford-IIIT test set\n(2:1 dogs; always \"dog\" 67.8%)", 83.84, (83.8, 86.4), 73.5, 88.8, 67.8)]
     fig, ax = plt.subplots(figsize=(9.5, 4.0))
     w = 0.12
     for g, (name, overall, (lo, hi), cat, dog, baseline) in enumerate(groups):
@@ -131,7 +133,8 @@ def accuracy():
         for x, v, color, label in zip(xs, [overall, cat, dog], [style.INK_2, CAT, DOG],
                                       ["overall", "cats correct", "dogs correct"]):
             ax.bar(x, v, width=w, color=color, label=label if g == 0 else None)
-            ax.text(x, v + 1.5, f"{v:.1f}", ha="center", fontsize=9, color=INK_2)
+            top = max(v, hi) if label == "overall" else v  # clear the range tick
+            ax.text(x, top + 1.5, f"{v:.1f}", ha="center", fontsize=9, color=INK_2)
         ax.plot([xs[0], xs[0]], [lo, hi], color=style.INK, lw=1.2)
         ax.plot([g - 0.48, g + 0.48], [baseline, baseline], color=MUTED, lw=1, ls=(0, (4, 3)))
         ax.text(g + 0.48, baseline - 1.2, "baseline", ha="right", va="top", fontsize=8.5, color=MUTED)
@@ -146,11 +149,11 @@ def accuracy():
 
 
 def breeds():
-    """test.c's per-breed table, sample run: the five hardest and four easiest breeds."""
-    rows = [("Sphynx", "cat", 51.0), ("Scottish Terrier", "dog", 62.6), ("Bengal", "cat", 71.0),
-            ("Japanese Chin", "dog", 71.0), ("Egyptian Mau", "cat", 73.2),
-            ("English Setter", "dog", 96.0), ("English Cocker Spaniel", "dog", 97.0),
-            ("Saint Bernard", "dog", 97.0), ("Basset Hound", "dog", 98.0)]
+    """test.c's per-breed table, reference model (seed 1): the five hardest and four easiest breeds."""
+    rows = [("Bengal", "cat", 54.0), ("Sphynx", "cat", 60.0), ("Scottish Terrier", "dog", 64.6),
+            ("Persian", "cat", 69.0), ("Egyptian Mau", "cat", 71.1),
+            ("Beagle", "dog", 97.0), ("German Shorthaired", "dog", 97.0),
+            ("English Setter", "dog", 98.0), ("Saint Bernard", "dog", 98.0)]
     fig, ax = plt.subplots(figsize=(9.5, 4.2))
     ys = list(range(len(rows)))
     ys = [y if y < 5 else y + 0.8 for y in ys]  # a gap between the hardest and the easiest

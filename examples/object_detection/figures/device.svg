@@ -41,7 +41,7 @@
   <g font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
     <text x="602" y="222" font-size="15" fill="#9ca3af">Cells in view</text>
     <text x="602" y="260" font-size="22" font-weight="600" fill="#f0efec">RBC</text>
-    <text x="828" y="260" font-size="22" font-weight="600" fill="#f0efec" text-anchor="end">13</text>
+    <text x="828" y="260" font-size="22" font-weight="600" fill="#f0efec" text-anchor="end">11</text>
     <text x="602" y="292" font-size="22" font-weight="600" fill="#f0efec">WBC</text>
     <text x="828" y="292" font-size="22" font-weight="600" fill="#f0efec" text-anchor="end">1</text>
     <text x="602" y="324" font-size="22" font-weight="600" fill="#f0efec">Platelets</text>
