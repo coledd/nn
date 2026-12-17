@@ -23,11 +23,11 @@ Read in order, they also tell a story. Each example needs a little more memory, 
 
 <a href="character_recognition/README.md"><img src="character_recognition/figures/banner.svg" alt="Example 01, Character Recognition" width="100%"></a>
 
-Recognizes handwritten digits (MNIST), the "hello world" of embedded vision and the network behind this library's own STM32H7 hardware demo. It trains a convolutional network and a plain fully-connected one on the same data and scores both with the same test program, so what convolution buys is measured rather than assumed: **99.41% against 98.71%** (the reference model of each; the CNN's six runs scored 99.29–99.42%) on MNIST's standard 10,000-digit test set, with about the same number of parameters.
+Recognizes handwritten digits (MNIST), the "hello world" of embedded vision and the network behind this library's own STM32H7 hardware demo. It trains a convolutional network and a plain fully-connected one on the same data and scores both with the same test program, so what convolution buys is measured rather than assumed: **99.40% against 98.78%** (the median of five training runs each: 99.38–99.44% and 98.66–98.84%) on MNIST's standard 10,000-digit test set, with about the same number of parameters.
 
 <a href="gesture_recognition/README.md"><img src="gesture_recognition/figures/banner.svg" alt="Example 02, Gesture Recognition" width="100%"></a>
 
-Classifies a short burst of 3-axis accelerometer readings as still, shake, tilt left or tilt right — the model behind flick-to-wake and tilt-to-control features on wearables and remotes. A recurrent layer carries what it has seen in a hidden state, one sample at a time, so the window never has to be stored. Training data is synthesized on the fly; a **388-parameter** network classifies **all 200 test windows** correctly, each by its eighth sample.
+Classifies a short burst of 3-axis accelerometer readings as still, shake, tilt left or tilt right — the model behind flick-to-wake and tilt-to-control features on wearables and remotes. A recurrent layer carries what it has seen in a hidden state, one sample at a time, so the window never has to be stored. Training data is synthesized on the fly; a **388-parameter** network classifies **all 200 test windows** correctly, in most training runs each by its eighth sample.
 
 <a href="fall_detection/README.md"><img src="fall_detection/figures/banner.svg" alt="Example 03, Fall Detection" width="100%"></a>
 
@@ -47,7 +47,7 @@ Finds and counts the red cells, white cells and platelets in a microscope photo 
 
 <a href="predictive_maintenance/README.md"><img src="predictive_maintenance/figures/banner.svg" alt="Example 07, Predictive Maintenance" width="100%"></a>
 
-Watches a motor and gearbox through an accelerometer and names which of seven faults is developing — imbalance, misalignment, looseness, two bearing defects, a damaged gear tooth, failing lubrication — while a traditional vibration alarm still reads normal. FFTs turn each snapshot into a frequency fingerprint, compared with the one the machine had when installed. On 140 simulated machines run to failure: **a median 68 to 81 days' warning**, and no false alarms.
+Watches a motor and gearbox through an accelerometer and names which of seven faults is developing — imbalance, misalignment, looseness, two bearing defects, a damaged gear tooth, failing lubrication — while a traditional vibration alarm still reads normal. FFTs turn each snapshot into a frequency fingerprint, compared with the one the machine had when installed. On 140 simulated machines run to failure: **a median 71 to 81 days' warning**, and no false alarms.
 
 <a href="prosthetic_hand/README.md"><img src="prosthetic_hand/figures/banner.svg" alt="Example 08, Prosthetic Hand" width="100%"></a>
 

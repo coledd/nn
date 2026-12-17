@@ -2,7 +2,7 @@
   <img src="figures/banner.svg" alt="Predictive Maintenance: naming the fault developing in a motor and gearbox from its vibration, months before it fails." width="100%">
 </p>
 
-> **Abstract.** Motors, pumps and gearboxes rarely fail without warning, but the warning is in the *pattern* of their vibration long before it shows in the overall level a traditional alarm watches. This example puts the pattern analysis on the sensor node: every few seconds of accelerometer data becomes a 64-band frequency fingerprint — the vibration spectrum plus the envelope spectrum that reveals bearing and gear impacts — and a 4,792-parameter network compares it with the fingerprint the same machine had when the sensor was installed. On 140 simulated machines run to failure it named the developing fault with a median of 68 to 81 days' warning, against days or nothing for an ISO 10816 vibration alarm on the bearing, gear and lubrication faults, with no false alarms in 5,845 days of healthy running. Training and test data come from a physics-based simulator, and the results should be read as a measure of it, not of a factory floor.
+> **Abstract.** Motors, pumps and gearboxes rarely fail without warning, but the warning is in the *pattern* of their vibration long before it shows in the overall level a traditional alarm watches. This example puts the pattern analysis on the sensor node: every few seconds of accelerometer data becomes a 64-band frequency fingerprint — the vibration spectrum plus the envelope spectrum that reveals bearing and gear impacts — and a 4,792-parameter network compares it with the fingerprint the same machine had when the sensor was installed. On 140 simulated machines run to failure it named the developing fault with a median of 71 to 81 days' warning, against days or nothing for an ISO 10816 vibration alarm on the bearing, gear and lubrication faults, with no false alarms in 5,858 days of healthy running. Training and test data come from a physics-based simulator, and the results should be read as a measure of it, not of a factory floor.
 
 | | |
 |---|---|
@@ -10,7 +10,7 @@
 | **Data** | Physics-based simulator of a motor and gearbox (`machine_sim.c`): 400 training machines, every one slightly different; nothing to download |
 | **Model** | 64-band spectral fingerprint + change from the machine's own baseline (128 inputs) → FC 32 → FC 16 → softmax 8; 4,792 parameters |
 | **Hardware** | STM32U585 (Cortex-M33, 160 MHz) with an IIS3DWB wideband vibration sensor — ST's STWIN.box kit |
-| **Result** | 99.75% snapshot accuracy; 68–81 days' median warning before failure on 140 machines; no false alarms in 5,845 healthy machine-days |
+| **Result** | 99.62% snapshot accuracy; 71–81 days' median warning before failure on 140 machines; no false alarms in 5,858 healthy machine-days |
 
 ## 1. The problem
 
@@ -102,43 +102,43 @@ A machine whose 1× peak is 50% higher than average may be developing an imbalan
 
 ## 5. Results
 
-Each `test` run simulates machines that weren't in training, so numbers shift by a few percent from run to run, and a separately trained model shifts them a little more; the pattern below holds across repeated runs. [Appendix B](#appendix-b-program-output) has the full output of the run shown.
+`train` and `test` each simulate their machines from a random seed (`NN_SEED`, see [`../README.md`](../README.md)), so `test` scores machines that weren't in training. The run shown is seed 1 for both, and [appendix B](#appendix-b-program-output) has its full output. Over seeds 1–20, each training a model and testing it on its own draw of machines, snapshot accuracy was 99.38–99.88%, every model warned in time on all 140 machines, its diagnosis at the first alert was right on 129–140 of them, and none raised a false alarm.
 
 ### 5.1 Snapshot accuracy
 
-On 1,600 snapshots of 100 unseen machines, at fault severities from 0.05 to 1, accuracy is **99.75%** overall. At the earliest severities in the test (0.05–0.10, where the fault's energy is a small fraction of what it will be at failure) it's 95%, and 100% above that.
+On 1,600 snapshots of 100 unseen machines, at fault severities from 0.05 to 1, accuracy is **99.62%** overall. At the earliest severities in the test (0.05–0.10, where the fault's energy is a small fraction of what it will be at failure) it's 94%, and 99.7–100% above that.
 
 ### 5.2 Run to failure
 
 Run to failure is the result that matters: each simulated machine is commissioned, runs healthy, then develops a fault that grows until it fails on day 120, with one snapshot a day through the firmware's alert logic. A traditional ISO 10816-3 alarm (RMS velocity at or above 2.8 mm/s, held for the same 3 days) watches the same machines on the same days.
 
 <p align="center">
-  <img src="figures/warning.svg" alt="Horizontal bars of median warning before failure, in days, for the model and the ISO 10816 alarm on each fault. Model: imbalance 70, misalignment 78, looseness 81, outer race 78, inner race 68, gear tooth 73, lubrication 68, warning on all 20 machines each. ISO alarm: 32, 12, 25, 4, 1, 5 and 3 days, warning on 17, 15, 18, 6, 2, 7 and 8 of 20 machines." width="900">
+  <img src="figures/warning.svg" alt="Horizontal bars of median warning before failure, in days, for the model and the ISO 10816 alarm on each fault. Model: imbalance 72, misalignment 78, looseness 81, outer race 72, inner race 71, gear tooth 72, lubrication 74, warning on all 20 machines each. ISO alarm: 21, 17, 27, 2, 3, 2 and 2 days, warning on 16, 15, 16, 9, 8, 5 and 7 of 20 machines." width="900">
 </p>
 <p align="center"><sub><b>Figure 6.</b> Median warning before failure, 20 simulated machines per fault. The model warned on every machine; the ISO 10816 alarm's median is over the machines it warned on at all, given in brackets.</sub></p>
 
-Over 140 simulated machines run to failure, the model raised an alert on every one, with a median of **68 to 81 days' warning** depending on the fault. It warned at severity 0.03–0.07, the stage where the bearing defect is a pit, not a crater. Its diagnosis at the first alert was right 137 times out of 140. The three misses were adjacent conditions at the very first alert, such as an outer-race bearing defect first called lubrication: at the earliest stage both are mostly a rise in high-frequency energy, and the defect's repetition rate only stands out in the envelope a few days later. The model then corrected itself. Across 5,845 days of healthy running (160 machines), it raised **no false alarms**.
+Over 140 simulated machines run to failure, the model raised an alert on every one, with a median of **71 to 81 days' warning** depending on the fault. It warned at severity 0.03–0.07, the stage where the bearing defect is a pit, not a crater. Its diagnosis at the first alert was right 134 times out of 140. The six misses were adjacent conditions at the very first alert, such as an outer-race bearing defect first called lubrication: at the earliest stage both are mostly a rise in high-frequency energy, and the defect's repetition rate only stands out in the envelope a few days later. The model then corrected itself. Across 5,858 days of healthy running (160 machines), it raised **no false alarms**.
 
 The ISO alarm does reasonably on the faults that raise low-frequency vibration (imbalance, misalignment, looseness), but still weeks later than the model. On the four faults whose early signature is high-frequency or periodic-impact energy, it misses most failures outright and gives a few days' notice on the rest — which matches what condition-monitoring practice says about overall-level alarms and rolling-element bearings.
 
 ### 5.3 What the baseline is worth
 
 <p align="center">
-  <img src="figures/baseline.svg" alt="Grouped bars comparing the model with and without the baseline. Accuracy at severity 0.05 to 0.10: 95 versus 67 percent; at 0.10 to 0.20: 100 versus 83; overall: 99.75 versus 96; diagnosis right at first alert: 98 versus 89 percent. Machines falsely alarmed: 0 versus 9 of 160." width="900">
+  <img src="figures/baseline.svg" alt="Grouped bars comparing the model with and without the baseline. Accuracy at severity 0.05 to 0.10: 94 versus 61 percent; at 0.10 to 0.20: 100 versus 87; overall: 99.62 versus 96; diagnosis right at first alert: 96 versus 93 percent. Machines falsely alarmed: 0 versus 8 of 160." width="900">
 </p>
-<p align="center"><sub><b>Figure 7.</b> The same network trained and tested with the baseline (128 inputs) and on the present fingerprint alone (<code>train --present-only</code>, 64 inputs).</sub></p>
+<p align="center"><sub><b>Figure 7.</b> The same network trained and tested with the baseline (128 inputs) and on the present fingerprint alone (<code>train --present-only</code>, 64 inputs), both with seed 1, so on the same test machines.</sub></p>
 
 | | With baseline (128 inputs) | Present fingerprint only (64 inputs) |
 |---|---|---|
-| Snapshot accuracy, overall | 99.75% | 96.00% |
-| Snapshot accuracy, severity 0.05–0.10 | 95.1% | 67.2% |
-| Snapshot accuracy, severity 0.10–0.20 | 100.0% | 83.2% |
-| Diagnosis right at first alert (run to failure) | 137 / 140 | 124 / 140 |
-| Median warning, imbalance | 70 days (severity 0.07) | 55 days (severity 0.19) |
-| Median warning, lubrication | 68 days (severity 0.05) | 58 days (severity 0.16) |
-| False alarms, healthy running | **0** machines | **9 of 160** machines (92 alert-days in 6,051) |
+| Snapshot accuracy, overall | 99.62% | 95.81% |
+| Snapshot accuracy, severity 0.05–0.10 | 94.3% | 61.4% |
+| Snapshot accuracy, severity 0.10–0.20 | 100.0% | 87.0% |
+| Diagnosis right at first alert (run to failure) | 134 / 140 | 130 / 140 |
+| Median warning, imbalance | 72 days (severity 0.07) | 55 days (severity 0.18) |
+| Median warning, lubrication | 74 days (severity 0.06) | 61 days (severity 0.15) |
+| False alarms, healthy running | **0** machines | **8 of 160** machines (125 alert-days in 5,858) |
 
-Without the baseline, the model has to decide whether a machine's 1× level or high-frequency floor is abnormal by comparing it with every other machine it trained on. Machines legitimately differ by more than an early fault changes them. So it waits until imbalance and lubrication faults are nearly three times as advanced, confuses looseness with imbalance more often, and occasionally decides a healthy machine with an unusually strong 1× or a lively resonance is faulty — 9 false alarms where the baseline model had none. A false alarm sends a technician to a healthy machine, and after a few of them people start ignoring the alerts, so this is the cost that matters most in practice. Faults that add something new rather than changing the size of something already there — envelope-spectrum lines, half-orders, gear-mesh sidebands — are caught about as early either way.
+Without the baseline, the model has to decide whether a machine's 1× level or high-frequency floor is abnormal by comparing it with every other machine it trained on. Machines legitimately differ by more than an early fault changes them. So it waits until imbalance and lubrication faults are about two and a half times as advanced, takes other faults for imbalance more often, and occasionally decides a healthy machine with an unusually strong 1× or a lively resonance is faulty: 8 machines falsely alarmed where the baseline model had none, and 2–22 for every one of seeds 1–20. A false alarm sends a technician to a healthy machine, and after a few of them people start ignoring the alerts, so this is the cost that matters most in practice. Faults that add something new rather than changing the size of something already there — envelope-spectrum lines, half-orders, gear-mesh sidebands — are caught about as early either way.
 
 Comparing a machine's frequency fingerprint now with the one it had when healthy is cheap: 64 floats of flash per machine and one subtraction per input.
 
@@ -163,7 +163,7 @@ Those are object sizes; linking with `--gc-sections` drops the parts of `nn.c` a
 ../../export model_q.txt model_q.inplace --inplace
 xxd -i model_q.inplace > model_q_inplace.h
 ```
-That's **5,248 bytes** (19,232 as float32), and `nn_load_model_inplace()` runs it straight out of flash with no RAM copy of the weights. Quantization cost nothing measurable here. On a freshly trained model, scored on the same random draw of test machines as float (`test` seeds that draw from the clock, so for this comparison it was fixed), `model_q.inplace` gave the same 99.31% snapshot accuracy, median warnings of 69-81 days against float's 70-81 (no fault's median moved by more than 2 days), and still no false alarms.
+That's **5,248 bytes** (19,232 as float32), and `nn_load_model_inplace()` runs it straight out of flash with no RAM copy of the weights. Quantization cost almost nothing here. Scored on the same test machines as float (`NN_SEED=1 ./test model_q.inplace`), `model_q.inplace` gave 99.56% snapshot accuracy against float's 99.62% (one more snapshot wrong), the same median warnings to within a day, the right diagnosis at the first alert on 136 of 140 machines against float's 134, and still no false alarms.
 
 **RAM.** One `health_monitor_t` is about 67KB, almost all of it `vibration_features_t`'s FFT buffers and the two accumulated spectra (4,096 x 3 + 2,049 x 2 floats). Add one frame of samples per DMA buffer (16KB; double-buffered, 32KB) and the network's activations (under 1KB). That's around 100KB of the U585's 786KB. A smaller part would need a smaller FFT (2,048 points halves it, at 3.3Hz resolution) or fixed-point buffers.
 
@@ -222,59 +222,72 @@ The figures in this document are generated by `tools/docs/predictive_maintenance
 
 ## Appendix B. Program output
 
-Training log:
+Training log (`NN_SEED=1 ./train model.txt`; the per-condition fingerprint changes come first, the "look at your data" step):
 ```
+Random seed: 1 (NN_SEED=1 repeats it)
+Largest fingerprint changes from one machine's baseline, at severity 0.5
+(spectrum = vibration spectrum band, envelope = envelope spectrum band; change in log10 energy):
+  HEALTHY        (1.02 mm/s):  spectrum 20-23Hz +0.38  spectrum 41-47Hz +0.32  spectrum 11-13Hz +0.28
+  IMBALANCE      (3.73 mm/s):  spectrum 560-635Hz +1.67  spectrum 24-28Hz +1.07  spectrum 23-24Hz +0.99
+  MISALIGNMENT   (3.67 mm/s):  spectrum 47-52Hz +2.29  spectrum 67-76Hz +2.27  spectrum 41-47Hz +1.55
+  LOOSENESS      (2.39 mm/s):  spectrum 11-13Hz +3.07  spectrum 13-15Hz +2.78  spectrum 36-41Hz +2.44
+  BEARING_OUTER  (1.01 mm/s):  envelope 83-107Hz +1.71  envelope 138-179Hz +1.44  spectrum 1945-2202Hz +1.29
+  BEARING_INNER  (0.98 mm/s):  envelope 107-138Hz +1.61  envelope 23-29Hz +1.59  spectrum 1945-2202Hz +1.24
+  GEAR_TOOTH     (1.05 mm/s):  envelope 23-29Hz +1.27  spectrum 436-495Hz +1.13  spectrum 386-436Hz +0.98
+  LUBRICATION    (1.09 mm/s):  spectrum 560-635Hz +0.91  spectrum 1945-2202Hz +0.88  spectrum 2495-2826Hz +0.84
+
 Simulating 400 training machines and 80 validation machines (20 snapshots each)...
 Creating new model.
 train error, validation error, learning rate
-0.22005, 0.10190, 0.01000
-0.09095, 0.06413, 0.01000
-0.07137, 0.07678, 0.01000
+0.23363, 0.10891, 0.01000
+0.10010, 0.07108, 0.01000
+0.07580, 0.23228, 0.01000
 ...
-0.00298, 0.01277, 0.01000
-No validation improvement for 10 epochs (best: 0.00829) -- stopping early.
-Final (last epoch) train error: 0.002981, validation error: 0.012770
-Best validation error (the model saved to disk): 0.008295
-Validation accuracy (last epoch): 1276/1280 = 99.7%
-Training epochs: 54
+0.00969, 0.03629, 0.01000
+No validation improvement for 10 epochs (best: 0.02654) -- stopping early.
+Final (last epoch) train error: 0.009693, validation error: 0.036291
+Best validation error (the model saved to disk): 0.026541
+Validation accuracy (last epoch): 1268/1280 = 99.1%
+Training epochs: 38
 ```
 
-`test model.txt`:
+`NN_SEED=1 ./test model.txt`:
 ```
 Model inputs: present fingerprint + change from baseline
 
+Random seed: 1 (NN_SEED=1 repeats it)
 Snapshot accuracy: 100 unseen machines, 16 snapshots each, fault severity 0.05-1.00
 Confusion matrix (rows = actual, columns = predicted):
               HEALTH IMBALA MISALI LOOSEN BEARIN BEARIN GEAR_T LUBRIC 
-HEALTHY          189      0      0      0      0      0      0      0  (100.0%)
-IMBALANCE          0    195      0      0      0      0      0      0  (100.0%)
-MISALIGNMENT       0      0    204      0      0      0      0      0  (100.0%)
-LOOSENESS          0      0      0    191      0      0      0      0  (100.0%)
-BEARING_OUTER      1      0      0      0    210      0      0      0  ( 99.5%)
-BEARING_INNER      1      0      0      0      0    217      0      1  ( 99.1%)
-GEAR_TOOTH         0      0      0      0      0      0    198      0  (100.0%)
-LUBRICATION        1      0      0      0      0      0      0    192  ( 99.5%)
-Overall accuracy: 1596/1600 = 99.75%
+HEALTHY          215      1      0      0      0      0      0      0  ( 99.5%)
+IMBALANCE          1    184      0      0      0      0      0      0  ( 99.5%)
+MISALIGNMENT       0      0    189      0      0      0      0      0  (100.0%)
+LOOSENESS          1      0      0    207      0      0      0      0  ( 99.5%)
+BEARING_OUTER      0      0      0      0    188      0      0      0  (100.0%)
+BEARING_INNER      2      0      0      0      0    212      0      0  ( 99.1%)
+GEAR_TOOTH         0      0      0      0      0      0    201      0  (100.0%)
+LUBRICATION        0      0      0      0      0      1      0    198  ( 99.5%)
+Overall accuracy: 1594/1600 = 99.62%
 
 Fault accuracy by severity (0 = no fault, 1 = failing):
-  0.05-0.10:   77/81   =  95.1%
-  0.10-0.20:  127/127  = 100.0%
-  0.20-0.40:  287/287  = 100.0%
-  0.40-0.70:  469/469  = 100.0%
-  0.70-1.00:  447/447  = 100.0%
+  0.05-0.10:   66/70   =  94.3%
+  0.10-0.20:  162/162  = 100.0%
+  0.20-0.40:  306/307  =  99.7%
+  0.40-0.70:  419/419  = 100.0%
+  0.70-1.00:  426/426  = 100.0%
 
 Run to failure: 20 unseen machines per condition, failing on day 120 (onset day 10-40), one snapshot a day.
 Warning = days before failure that each alarm first fired (held 3 days, at least a day before failure); ISO alarm = RMS velocity >= 2.8 mm/s.
                NN warned diagnosis  NN median  NN severity   ISO warned   ISO median
                  in time   correct    warning   at warning      in time      warning
-IMBALANCE          20/20     20/20    70 days         0.07        17/20      32 days
-MISALIGNMENT       20/20     20/20    78 days         0.04        15/20      12 days
-LOOSENESS          20/20     20/20    81 days         0.03        18/20      25 days
-BEARING_OUTER      20/20     19/20    78 days         0.06         6/20       4 days  (1 first called LUBRICATION)
-BEARING_INNER      20/20     19/20    68 days         0.07         2/20       1 days  (1 first called GEAR_TOOTH)
-GEAR_TOOTH         20/20     20/20    73 days         0.07         7/20       5 days
-LUBRICATION        20/20     19/20    68 days         0.05         8/20       3 days  (1 first called BEARING_INNER)
-False alarms (alert raised before any fault existed): 0 of 160 machines, 0 alert-days in 5845 machine-days of healthy running.
+IMBALANCE          20/20     20/20    72 days         0.07        16/20      21 days
+MISALIGNMENT       20/20     20/20    78 days         0.04        15/20      17 days
+LOOSENESS          20/20     20/20    81 days         0.03        16/20      27 days
+BEARING_OUTER      20/20     17/20    72 days         0.06         9/20       2 days  (3 first called LUBRICATION)
+BEARING_INNER      20/20     19/20    71 days         0.07         8/20       3 days  (1 first called LUBRICATION)
+GEAR_TOOTH         20/20     20/20    72 days         0.06         5/20       2 days
+LUBRICATION        20/20     18/20    74 days         0.06         7/20       2 days  (2 first called BEARING_INNER)
+False alarms (alert raised before any fault existed): 0 of 160 machines, 0 alert-days in 5858 machine-days of healthy running.
 ```
 
 `monitor model.txt BEARING_INNER 42` — printed weekly, plus every day the model's output or the ISO alarm state changes:
@@ -287,9 +300,11 @@ day  severity  ISO 10816 velocity       model says            model alert
   1     0.000   0.52 mm/s zone A         HEALTHY        100%  
   7     0.000   0.57 mm/s zone A         HEALTHY        100%  
 ...
- 42     0.032   0.53 mm/s zone A         HEALTHY         99%  
- 47     0.054   0.50 mm/s zone A         BEARING_INNER   61%  
- 49     0.064   0.50 mm/s zone A         BEARING_INNER  100%  ALERT raised
+ 42     0.032   0.53 mm/s zone A         BEARING_INNER   48%  
+ 43     0.036   0.50 mm/s zone A         HEALTHY         64%  
+ 46     0.049   0.52 mm/s zone A         LUBRICATION     53%  
+ 48     0.059   0.58 mm/s zone A         BEARING_INNER   98%  ALERT raised
+ 49     0.064   0.50 mm/s zone A         BEARING_INNER  100%  ALERT
  56     0.106   0.49 mm/s zone A         BEARING_INNER  100%  ALERT
 ...
 105     0.709   0.65 mm/s zone A         BEARING_INNER  100%  ALERT
@@ -298,7 +313,7 @@ day  severity  ISO 10816 velocity       model says            model alert
 120     1.000   2.01 mm/s zone B         BEARING_INNER  100%  ALERT
 ```
 
-On this machine the inner-race defect was named on day 49, 71 days before failure. The ISO 10816 velocity never left the "acceptable" zones A and B, so a threshold monitor would have stayed silent until the bearing seized.
+On this machine the inner-race defect was named on day 48, 72 days before failure, after a few days of the model wavering between it, lubrication and healthy as the defect emerged. The ISO 10816 velocity never left the "acceptable" zones A and B, so a threshold monitor would have stayed silent until the bearing seized.
 
 ## References
 

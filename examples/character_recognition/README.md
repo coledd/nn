@@ -2,7 +2,7 @@
   <img src="figures/banner.svg" alt="Character Recognition: reading handwritten digits on a microcontroller, and measuring what convolution buys over a plain network." width="100%">
 </p>
 
-> **Abstract.** Turning a small handwritten image into a digit is the "hello world" of embedded vision, and the same model shape reads handwritten amounts, form fields and dials on devices with no network connection. This example trains two networks on the same MNIST digits — a convolutional network (CNN) and a plain fully-connected one — and evaluates both with the same test program on MNIST's standard 10,000-digit test set, written by different people than the training digits, so what the convolution layers buy is measured rather than assumed. The reference CNN scores 99.41% (six training runs: 99.29–99.42%, median 99.39%) and the fully-connected network 98.71% (five runs: 98.66–98.81%): about half the mistakes, with about the same number of parameters (100K and 109K) but eight times the arithmetic per digit for the CNN. Quantized to 8-bit integers, neither loses measurable accuracy, and the CNN fits in 100 KB of flash. The library behind it has run this task live on an STM32H7 microcontroller.
+> **Abstract.** Turning a small handwritten image into a digit is the "hello world" of embedded vision, and the same model shape reads handwritten amounts, form fields and dials on devices with no network connection. This example trains two networks on the same MNIST digits — a convolutional network (CNN) and a plain fully-connected one — and evaluates both with the same test program on MNIST's standard 10,000-digit test set, written by different people than the training digits, so what the convolution layers buy is measured rather than assumed. Over five training runs each, the CNN scores a median of 99.40% (99.38–99.44%) and the fully-connected network 98.78% (98.66–98.84%): about half the mistakes, with about the same number of parameters (100K and 109K) but eight times the arithmetic per digit for the CNN. Quantized to 8-bit integers, neither loses measurable accuracy, and the CNN fits in 100 KB of flash. The library behind it has run this task live on an STM32H7 microcontroller.
 
 | | |
 |---|---|
@@ -10,7 +10,7 @@
 | **Data** | MNIST: 60,000 training digits (54,000 to train, 6,000 to validate) and its standard 10,000-digit test set; 8-bit grayscale scaled to 0–1 |
 | **Model** | CNN: 2 × (5 × 5 conv + GELU + 2 × 2 max pool) → FC 120 → FC 20 → softmax 10 (100,254 parameters). Baseline: FC 128 → FC 64 → softmax 10 (109,386) |
 | **Hardware** | STM32H7 microcontroller (the library's own demonstration); 101,680 bytes of flash for the int8 CNN |
-| **Result** | Test accuracy: CNN 99.41% (reference model; six runs 99.29–99.42%, median 99.39%), fully connected 98.71% (median of five runs, 98.66–98.81%) |
+| **Result** | Test accuracy, median of five runs: CNN 99.40% (99.38–99.44%), fully connected 98.78% (98.66–98.84%) |
 
 ## 1. The problem
 
@@ -94,18 +94,18 @@ Both programs train the same way:
 
 ## 5. Results
 
-Six runs of the CNN and five of the fully-connected network, each scored on the same 10,000 test digits. Random initialization and shuffling make every run a little different. The rest of this document uses one *reference model* of each: for the CNN the sixth run, for the fully-connected network its median run.
+Five runs of each network, with seeds 1–5 (`NN_SEED`, see [`../README.md`](../README.md)), each scored on the same 10,000 test digits. Random initialization and shuffling make every run a little different. The rest of this document uses one *reference model* of each, its median run: seed 2 for the CNN and seed 5 for the fully-connected network.
 
 | | Parameters | Multiply-adds per digit | Test accuracy, all runs | Median | Reference model (mistakes) | Training time per epoch |
 |---|---|---|---|---|---|---|
-| `train_cnn` | 100,254 | ~880K | 99.29–99.42% (6 runs) | 99.39% | **99.41%** (59) | 5.8 s |
-| `train_fc` | 109,386 | ~109K | 98.66–98.81% (5 runs) | 98.71% | 98.71% (129) | 1.3 s |
+| `train_cnn` | 100,254 | ~880K | 99.38–99.44% (5 runs) | 99.40% | **99.40%** (60) | 5.4 s |
+| `train_fc` | 109,386 | ~109K | 98.66–98.84% (5 runs) | 98.78% | 98.78% (122) | 1.1 s |
 
-Training times are single-threaded on the desktop used for this document. The timed runs stopped after 13–34 epochs, so a CNN run takes 1–3½ minutes and a fully-connected one under a minute.
+Training times are single-threaded on the desktop used for this document. The runs stopped after 19–35 epochs (CNN) and 24–43 (fully connected), so a CNN run takes 2–3 minutes and a fully-connected one under a minute.
 
-**What convolution buys.** With slightly fewer parameters, the CNN makes about half the mistakes on digits from writers it never saw: 59 against 129 for the two reference models (61 for the CNN's median run). It also stands up to the published record: LeNet-5, the convolutional network MNIST was introduced with, scored 99.05% on this same test set [1].
+**What convolution buys.** With slightly fewer parameters, the CNN makes about half the mistakes on digits from writers it never saw: 60 against 122 for the two reference models. It also stands up to the published record: LeNet-5, the convolutional network MNIST was introduced with, scored 99.05% on this same test set [1].
 
-**What it costs.** The arithmetic: about eight times as many multiply-adds per digit, and an epoch of training about 11 times longer. For a device reading one digit at a time that is still only milliseconds of work, 20 ms on a 160 MHz Cortex-M33 (see section 6), but it's the trade the CNN makes: computation for accuracy, with about the same number of weights. Its working buffers do need more RAM: about 36 KiB, against about 4.5 KiB (section 6).
+**What it costs.** The arithmetic: about eight times as many multiply-adds per digit, and an epoch of training about five times longer. For a device reading one digit at a time that is still only milliseconds of work, 20 ms on a 160 MHz Cortex-M33 (see section 6), but it's the trade the CNN makes: computation for accuracy, with about the same number of weights. Its working buffers do need more RAM: about 36 KiB, against about 4.5 KiB (section 6).
 
 **What each change bought.** An earlier version of this example scored 98.24% (CNN) and 97.26% (fully connected), from one run each. Most of the gap was in how it was measured and trained, not in either network's shape:
 
@@ -115,31 +115,31 @@ Training times are single-threaded on the desktop used for this document. The ti
 | Grayscale pixels, MNIST's own test set, scored by most probable class (five runs) | 98.71–98.96% | 97.47–97.96% |
 | + GELU on the convolutions, which had been linear (three runs) | 98.97–99.25% | — |
 | + random shifts of up to 2 pixels (three runs) | 99.11–99.26% | 98.08–98.35% |
-| + learning rate × 0.9 per epoch: this example's code (six CNN runs, five fully connected) | **99.29–99.42%** | **98.66–98.81%** |
+| + learning rate × 0.9 per epoch: this example's code (five runs each) | **99.38–99.44%** | **98.66–98.84%** |
 
 Adam was also tried in place of plain SGD. With one digit per update it scored lower, with and without the shifts (98.75–99.17%, three runs each): its per-weight step sizes chase noise. Averaging 32 digits per update with `nn_set_batch_size()` fixes that, and it then matches SGD rather than beating it: 99.33–99.45%, median 99.40%, over five runs (learning rate 0.001, decaying by 0.9 per epoch). For the fully-connected network, Adam with 64 digits per update scored 98.60–98.81%, median 98.66%. Both networks stay on SGD here, which reaches the same accuracy without Adam's two extra floats per weight.
 
 <p align="center">
-  <img src="figures/training.svg" alt="Training and validation cross-entropy per epoch for one run of each network. CNN: validation error falls to its best, 0.023, at epoch 10, below training error until the last epoch. Fully connected: validation error falls more slowly to its best, 0.042, at epoch 26, below training error until the last three epochs." width="900">
+  <img src="figures/training.svg" alt="Training and validation cross-entropy per epoch for one run of each network. CNN: validation error falls to its best, 0.023, at epoch 16, below training error for the first 12 epochs. Fully connected: validation error falls more slowly to its best, 0.043, at epoch 38, below training error for the first 26 epochs." width="900">
 </p>
-<p align="center"><sub><b>Figure 5.</b> Training curves for the median run of each network (the CNN reference model's training log wasn't kept). The dot marks the epoch whose model was saved (lowest validation error); training stopped five epochs later.</sub></p>
+<p align="center"><sub><b>Figure 5.</b> Training curves for the reference run of each network. The dot marks the epoch whose model was saved (lowest validation error); training stopped five epochs later.</sub></p>
 
-Validation error stays below training error for both networks until the last few epochs, the reverse of the usual overfitting picture. Training digits are shifted at random and the CNN's dropout is active during training, so the training set is the harder of the two. Neither network memorizes its training digits the way the earlier, unshifted fully-connected network did.
+For the first 12 of the CNN's 21 epochs, and 26 of the fully-connected network's 43, validation error stays below training error, the reverse of the usual overfitting picture. Training digits are shifted at random and the CNN's dropout is active during training, so the training set is the harder of the two. Training error only falls below validation error once the learning rate has decayed, and not by much. Neither network memorizes its training digits the way the earlier, unshifted fully-connected network did.
 
 <p align="center">
-  <img src="figures/confusion.svg" alt="Confusion matrix of the reference CNN on 10,000 test digits; diagonal counts between 887 and 1,130; the largest off-diagonal counts are 9 read as 4 (7 times), 7 read as 2 (5), and 9 read as 5 and 6 read as 8 (4 each)." width="560">
+  <img src="figures/confusion.svg" alt="Confusion matrix of the reference CNN on 10,000 test digits; diagonal counts between 886 and 1,133; the largest off-diagonal counts are 5 read as 3 and 4 read as 9 (5 times each), then 9 read as 4, 7 read as 2, and 6 read as 1 and as 0 (4 each)." width="560">
 </p>
-<p align="center"><sub><b>Figure 6.</b> The reference CNN's test-set confusion matrix (9,941 of 10,000 correct, 99.41%). Diagonal: correct; red cells: mistakes, darker for more.</sub></p>
+<p align="center"><sub><b>Figure 6.</b> The reference CNN's test-set confusion matrix (9,940 of 10,000 correct, 99.40%). Diagonal: correct; red cells: mistakes, darker for more.</sub></p>
 
 <p align="center">
   <img src="figures/mistakes.png" alt="Twenty-four misclassified test digits, each labeled with its true and predicted class; many are ambiguous or unusually written." width="760">
 </p>
 <p align="center"><sub><b>Figure 7.</b> The first 24 test digits the CNN gets wrong, labeled true → predicted. Many are hard for a person too.</sub></p>
 
-The mistakes that remain are the familiar MNIST ones. 9s are the hardest, read as 4s (7 times) or 5s (4), mostly where the loop is open or squashed. 7s become 2s (5), like the crossbarred one in Figure 7, and 6s become 8s (4). Digit 9 has the lowest per-class accuracy (98.6%), then 6 and 7 (99.0%); 0 and 2 have the highest (99.8%).
+The mistakes that remain are the familiar MNIST ones. 5s become 3s (5 times) and 4s become 9s (5), like the heavy, closed 4s in Figure 7, and 9s with an open loop become 4s (4). 7s become 2s (4), like the crossbarred one, and 6s become 0s where the loop is flattened (4) or 1s where it is barely there (4). Digit 6 has the lowest per-class accuracy (99.0%), then 4 (99.2%); 1 has the highest (99.8%), then 0 (99.7%).
 
 <p align="center">
-  <img src="figures/predict.svg" alt="predict.c's built-in 28 by 28 sample, a blocky 8, beside the CNN's softmax output: 0.9995 for 8, 0.0005 for 5, and under 0.0001 for every other digit." width="760">
+  <img src="figures/predict.svg" alt="predict.c's built-in 28 by 28 sample, a blocky 8, beside the CNN's softmax output: 0.99999 for 8, and under 0.00001 for every other digit." width="760">
 </p>
 <p align="center"><sub><b>Figure 8.</b> <code>predict</code> on its built-in sample: the input, and the CNN's probability for each digit.</sub></p>
 
@@ -152,7 +152,7 @@ The mistakes that remain are the familiar MNIST ones. 9s are the hardest, read a
 | **Flash**, int8, `export --inplace` | 101,680 bytes | 110,864 bytes |
 | **RAM**, model loaded with `nn_load_model_inplace()`, on a Cortex-M33 | ~36 KiB | ~4.5 KiB |
 | **Compute** per digit | ~880,000 multiply-adds (19.9 ms on a 160 MHz Cortex-M33) | ~109,000 multiply-adds (2.4 ms) |
-| Accuracy cost of int8 (five runs each) | none: each run within 0.02 points (99.29–99.42% → 99.30–99.41%) | none: each run within 0.03 points (98.66–98.81% → 98.67–98.80%) |
+| Accuracy cost of int8 (five runs each) | none: each run within 0.04 points (99.38–99.44% → 99.34–99.43%) | none: each run within 0.03 points (98.66–98.84% → 98.65–98.81%) |
 
 To build the flash-resident int8 model:
 
@@ -168,7 +168,7 @@ A model loaded with `nn_load_model_inplace()` keeps its weights in flash, and it
 
 - **MNIST is clean.** Its digits are size-normalized, centered and written on blank paper. Real input needs the same preprocessing — crop to the stroke, scale to 20 × 20 inside the 28 × 28 frame, center by mass — and a model meant for a particular pen, camera or form should be fine-tuned on samples from it.
 - **Shifts only.** Training augments by position alone. Small rotations, scaling and stroke-width changes are the usual next steps, and most published MNIST results above 99.5% use them.
-- **Five runs each.** Run to run, test accuracy moves by a tenth or two of a point for each network; a sixth fully-connected run, made only to time it, scored 98.58%.
+- **Five runs each.** Run to run, test accuracy moves by a tenth or two of a point for each network.
 - **Digits only.** Letters, multi-digit strings and rejecting non-digits all need more classes, more data, or a detector in front.
 
 ## Appendix A. Build and run
@@ -191,37 +191,44 @@ The figures in this document are generated by `tools/docs/character_recognition.
 
 ## Appendix B. Program output
 
-The training log is the CNN's median run (the reference model's wasn't kept); the `test` and `predict` output is the reference model's.
+Everything below comes from the two reference models.
 
-Training log (`train_cnn`, median run):
+Training log (`NN_SEED=2 ./train_cnn model_cnn.txt`):
 ```
+Random seed: 2 (NN_SEED=2 repeats it)
 Creating new model.
 train error, validation error, learning rate
-0.30016, 0.05777, 0.00500
-0.09673, 0.04578, 0.00450
-0.07270, 0.04988, 0.00405
-0.05986, 0.03316, 0.00364
-0.05004, 0.02904, 0.00328
-0.04421, 0.03408, 0.00295
-0.04190, 0.02742, 0.00266
-0.03695, 0.03108, 0.00239
-0.03505, 0.02680, 0.00215
-0.02996, 0.02291, 0.00194
-0.02979, 0.02554, 0.00174
-0.02715, 0.02323, 0.00157
-0.02675, 0.02398, 0.00141
-0.02469, 0.02402, 0.00127
-0.02426, 0.02441, 0.00114
-No validation improvement for 5 epochs (best: 0.02291) -- stopping early.
-Final (last epoch) train error: 0.024256, validation error: 0.024412
-Best validation error (the model saved to disk): 0.022912
-Training epochs: 15
+0.32295, 0.06006, 0.00500
+0.09987, 0.03688, 0.00450
+0.07375, 0.03042, 0.00405
+0.06144, 0.03242, 0.00364
+0.05354, 0.02855, 0.00328
+0.04399, 0.02906, 0.00295
+0.04377, 0.02852, 0.00266
+0.03961, 0.02605, 0.00239
+0.03379, 0.02497, 0.00215
+0.03044, 0.02646, 0.00194
+0.02807, 0.02486, 0.00174
+0.02811, 0.02558, 0.00157
+0.02582, 0.02760, 0.00141
+0.02541, 0.02476, 0.00127
+0.02364, 0.02527, 0.00114
+0.02268, 0.02329, 0.00103
+0.02132, 0.02494, 0.00093
+0.02062, 0.02409, 0.00083
+0.02069, 0.02567, 0.00075
+0.02010, 0.02348, 0.00068
+0.01892, 0.02633, 0.00061
+No validation improvement for 5 epochs (best: 0.02329) -- stopping early.
+Final (last epoch) train error: 0.018923, validation error: 0.026325
+Best validation error (the model saved to disk): 0.023294
+Training epochs: 21
 ```
 
 `test model_cnn.txt`:
 ```
-Train: 53838/54000 = 99.70%
-Test : 9941/10000 = 99.41%
+Train: 53856/54000 = 99.73%
+Test : 9940/10000 = 99.40%
 ```
 
 `predict model_cnn.txt` (per-class probability for the built-in sample):
@@ -229,60 +236,73 @@ Test : 9941/10000 = 99.41%
 0: 0.00000
 1: 0.00000
 2: 0.00000
-3: 0.00006
+3: 0.00000
 4: 0.00000
-5: 0.00048
+5: 0.00000
 6: 0.00000
 7: 0.00000
-8: 0.99947
+8: 0.99999
 9: 0.00000
 ```
 
-Training log (`train_fc`):
+Training log (`NN_SEED=5 ./train_fc model_fc.txt`):
 ```
+Random seed: 5 (NN_SEED=5 repeats it)
 Creating new model.
 train error, validation error, learning rate
-0.43121, 0.14446, 0.00500
-0.18037, 0.09031, 0.00450
-0.14517, 0.07774, 0.00405
-0.12189, 0.06689, 0.00364
-0.10390, 0.06547, 0.00328
-0.09568, 0.06497, 0.00295
-0.08918, 0.06380, 0.00266
-0.08245, 0.06140, 0.00239
-0.07649, 0.05329, 0.00215
-0.07232, 0.05424, 0.00194
-0.06838, 0.05131, 0.00174
-0.06481, 0.04988, 0.00157
-0.06378, 0.04525, 0.00141
-0.05854, 0.04761, 0.00127
-0.05735, 0.04811, 0.00114
-0.05595, 0.04925, 0.00103
-0.05186, 0.04776, 0.00093
-0.05168, 0.04464, 0.00083
-0.04973, 0.04558, 0.00075
-0.05122, 0.04340, 0.00068
-0.04849, 0.04686, 0.00061
-0.04805, 0.04431, 0.00055
-0.04680, 0.04347, 0.00049
-0.04775, 0.04408, 0.00044
-0.04542, 0.04235, 0.00040
-0.04513, 0.04191, 0.00036
-0.04501, 0.04245, 0.00032
-0.04462, 0.04255, 0.00029
-0.04342, 0.04397, 0.00026
-0.04289, 0.04272, 0.00024
-0.04193, 0.04261, 0.00021
-No validation improvement for 5 epochs (best: 0.04191) -- stopping early.
-Final (last epoch) train error: 0.041929, validation error: 0.042609
-Best validation error (the model saved to disk): 0.041913
-Training epochs: 31
+0.43789, 0.12352, 0.00500
+0.18728, 0.10229, 0.00450
+0.14214, 0.09452, 0.00405
+0.12436, 0.08086, 0.00364
+0.10732, 0.06714, 0.00328
+0.09980, 0.06914, 0.00295
+0.08991, 0.06604, 0.00266
+0.08214, 0.06215, 0.00239
+0.07956, 0.06408, 0.00215
+0.07395, 0.05668, 0.00194
+0.06945, 0.05448, 0.00174
+0.06659, 0.05229, 0.00157
+0.06220, 0.04991, 0.00141
+0.05911, 0.05371, 0.00127
+0.05875, 0.04958, 0.00114
+0.05501, 0.04803, 0.00103
+0.05280, 0.05180, 0.00093
+0.05351, 0.04880, 0.00083
+0.05174, 0.04739, 0.00075
+0.05164, 0.04709, 0.00068
+0.04940, 0.04706, 0.00061
+0.04925, 0.04717, 0.00055
+0.04736, 0.04684, 0.00049
+0.04747, 0.04541, 0.00044
+0.04571, 0.04531, 0.00040
+0.04605, 0.04578, 0.00036
+0.04555, 0.04630, 0.00032
+0.04693, 0.04520, 0.00029
+0.04370, 0.04586, 0.00026
+0.04453, 0.04504, 0.00024
+0.04505, 0.04520, 0.00021
+0.04454, 0.04443, 0.00019
+0.04188, 0.04514, 0.00017
+0.04338, 0.04406, 0.00015
+0.04387, 0.04343, 0.00014
+0.04393, 0.04419, 0.00013
+0.04282, 0.04404, 0.00011
+0.04074, 0.04316, 0.00010
+0.04159, 0.04367, 0.00009
+0.04219, 0.04341, 0.00008
+0.04322, 0.04357, 0.00007
+0.04065, 0.04320, 0.00007
+0.04113, 0.04327, 0.00006
+No validation improvement for 5 epochs (best: 0.04316) -- stopping early.
+Final (last epoch) train error: 0.041134, validation error: 0.043271
+Best validation error (the model saved to disk): 0.043157
+Training epochs: 43
 ```
 
 `test model_fc.txt`:
 ```
-Train: 53509/54000 = 99.09%
-Test : 9871/10000 = 98.71%
+Train: 53528/54000 = 99.13%
+Test : 9878/10000 = 98.78%
 ```
 
 ## References

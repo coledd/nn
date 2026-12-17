@@ -7,7 +7,8 @@
 # the example downloads and from models trained by its own programs:
 #
 #   cd examples/character_recognition && make
-#   ./train_cnn model_cnn.txt > train_cnn.log && ./train_fc model_fc.txt > train_fc.log
+#   NN_SEED=2 ./train_cnn model_cnn.txt > train_cnn.log    # the README's reference models:
+#   NN_SEED=5 ./train_fc model_fc.txt > train_fc.log       # the median of seeds 1-5 each
 #   ./predict model_cnn.txt > predict_cnn.log
 #   ./test model_cnn.txt > test_cnn.log && ./test model_fc.txt > test_fc.log
 #   python3 ../../tools/docs/character_recognition.py model_cnn.txt train_cnn.log train_fc.log \

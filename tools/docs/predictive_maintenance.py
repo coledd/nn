@@ -127,8 +127,8 @@ def make_banner():
            "Predictive Maintenance",
            ["Naming the fault developing in a motor and gearbox",
             "from its vibration, months before it fails."],
-           [("68–81", "days' median", "warning"),
-            ("0", "false alarms in", "5,845 healthy days"),
+           [("71–81", "days' median", "warning"),
+            ("0", "false alarms in", "5,858 healthy days"),
             ("4.8K", "parameters,", "5.1 KB int8 model")],
            ["Vibration analysis", "FFT + envelope spectrum", "7 fault types", "STM32U585 + IIS3DWB", "FC network"])
 
@@ -231,9 +231,9 @@ def fingerprint_change(tmp):
 def warning_time():
     faults = ["Imbalance", "Misalignment", "Looseness", "Bearing, outer race", "Bearing, inner race", "Gear tooth",
               "Lubrication"]
-    model = [70, 78, 81, 78, 68, 73, 68]
-    iso = [32, 12, 25, 4, 1, 5, 3]
-    iso_warned = [17, 15, 18, 6, 2, 7, 8]
+    model = [72, 78, 81, 72, 71, 72, 74]
+    iso = [21, 17, 27, 2, 3, 2, 2]
+    iso_warned = [16, 15, 16, 9, 8, 5, 7]
     fig, ax = plt.subplots(figsize=(11, 4.4))
     y = np.arange(len(faults))
     h = 0.32
@@ -256,8 +256,8 @@ def warning_time():
 def baseline_value():
     labels = ["Accuracy,\nseverity 0.05–0.10", "Accuracy,\nseverity 0.10–0.20", "Accuracy,\noverall",
               "Diagnosis right\nat first alert"]
-    with_b = [95.1, 100.0, 99.75, 137 / 140 * 100]
-    without = [67.2, 83.2, 96.0, 124 / 140 * 100]
+    with_b = [94.3, 100.0, 99.62, 134 / 140 * 100]
+    without = [61.4, 87.0, 95.81, 130 / 140 * 100]
     fig, axes = plt.subplots(1, 2, figsize=(11, 3.9), gridspec_kw={"width_ratios": [2.4, 1]})
     ax = axes[0]
     x = np.arange(len(labels))
@@ -273,7 +273,7 @@ def baseline_value():
     ax.set_yticks(range(0, 101, 25), [f"{v}%" for v in range(0, 101, 25)])
     ax.set_title("Snapshot accuracy and diagnosis", loc="left")
     ax2 = axes[1]
-    for k, (v, color) in enumerate([(0, SERIES[0]), (9, SERIES[2])]):
+    for k, (v, color) in enumerate([(0, SERIES[0]), (8, SERIES[2])]):
         ax2.bar(k, v, width=0.3, color=color)
         ax2.text(k, v + 0.3, f"{v}", ha="center", fontsize=9, color=INK_2)
     ax2.set_xticks([0, 1], ["with\nbaseline", "present\nonly"], fontsize=9)
