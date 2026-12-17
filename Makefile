@@ -1,6 +1,6 @@
 include common.mk
 
-.PHONY: all bench clean check tags test
+.PHONY: all bench check check-examples clean tags test
 
 # The embeddable library (nn.[ch]) and the general-purpose model tools that
 # operate on any saved model regardless of which example produced it.
@@ -99,6 +99,13 @@ test:
 # tools/bench/README.md.
 bench:
 	$(MAKE) -C tools/bench bench
+
+# Retrains the examples' published seed runs and checks that the models
+# come out byte for byte the same. A few minutes, and needs the examples'
+# prepared data; not part of `test`, since the exact bits can differ with
+# the machine or the compiler. See tools/check_examples/README.md.
+check-examples:
+	tools/check_examples/check.sh
 
 clean:
 	$(RM) nn.o data_prep.o audio_features.o fft.o wav_reader.o libnn.a libnn.so prune quantize dequantize summary export import tags

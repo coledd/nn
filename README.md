@@ -123,6 +123,11 @@ To time prediction and training on models shaped like the examples', for measuri
 make bench
 ```
 
+To retrain the examples' published seed runs and check that the models come out byte for byte the same, after a change that shouldn't alter results (a few minutes; see [`tools/check_examples/`](tools/check_examples/README.md)):
+```
+make check-examples
+```
+
 Each directory under `examples/` has its own Makefile and is built separately -- building one automatically builds (or reuses) the top-level library first, by recursing into this Makefile for `libnn.a`:
 ```
 cd examples/character_recognition && make  # CNN and plain-FC digit recognition (MNIST)
