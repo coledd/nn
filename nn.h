@@ -234,7 +234,7 @@ typedef struct {
   // for a given layer).
   float **weight;             // Weight for each neuron/kernel in each layer
   int8_t **weight_quantized;  // Quantized weight for each neuron/kernel in each layer
-  float **weight_adj;         // nn_train()'s weight gradients for CNN and recurrent layers (FC and OUTPUT layers' go straight to the optimizer or the batch's sum, so theirs is unused)
+  float **weight_adj;         // nn_train()'s weight gradients for CNN and recurrent layers; NULL for FC and OUTPUT layers, whose gradients go straight to the optimizer or the batch's sum
   float **bias;           // Bias for each neuron, float in a quantized model too
   // A quantized model's layers multiply 8-bit inputs by their 8-bit
   // weights (see nn_quantize()). weight_sum[layer][i] is the sum of the

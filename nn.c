@@ -1055,6 +1055,17 @@ static void nn_fc_optimizer_apply(nn_t *nn, int layer, float rate)
   }
 }
 
+// True for the layer types whose weight gradients nn_train() stores in
+// weight_adj: CNN and recurrent layers. FC and OUTPUT layers' gradients go
+// straight to the optimizer (nn_fc_optimizer_apply()) or the batch's sum
+// (nn_fc_grad_add()), so their weight_adj stays NULL, saving a buffer the
+// size of their weights.
+static bool nn_layer_uses_weight_adj(uint8_t layer_type)
+{
+  return layer_type == LAYER_TYPE_CNN || layer_type == LAYER_TYPE_RNN || layer_type == LAYER_TYPE_LSTM ||
+         layer_type == LAYER_TYPE_GRU;
+}
+
 // True for a layer type with weights and biases of its own.
 static bool nn_layer_has_params(const nn_t *nn, int layer)
 {
@@ -3477,16 +3488,15 @@ nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activa
         range = sqrtf(6.0f / (float)(rows + row_len));
       }
       nn->weight[nn->depth - 1] = (float *)malloc((size_t)rows * row_len * sizeof(float));
-      nn->weight_adj[nn->depth - 1] = (float *)malloc((size_t)rows * row_len * sizeof(float));
+      const bool uses_adj = nn_layer_uses_weight_adj(layer_type);
+      nn->weight_adj[nn->depth - 1] = uses_adj ? (float *)calloc((size_t)rows * row_len, sizeof(float)) : NULL;
       nn->weight_scale[nn->depth - 1] = (float *)malloc((size_t)rows * sizeof(float));
       nn->bias[nn->depth - 1] = (float *)malloc((size_t)bias_count * sizeof(float));
-      if (!nn->weight[nn->depth - 1] || !nn->weight_adj[nn->depth - 1] || !nn->weight_scale[nn->depth - 1] || !nn->bias[nn->depth - 1])
+      if (!nn->weight[nn->depth - 1] || (uses_adj && !nn->weight_adj[nn->depth - 1]) || !nn->weight_scale[nn->depth - 1] || !nn->bias[nn->depth - 1])
         goto out_of_memory;
       for (int r = 0; r < rows; ++r) {
-        for (int c = 0; c < row_len; ++c) {
+        for (int c = 0; c < row_len; ++c)
           nn->weight[nn->depth - 1][r * row_len + c] = range * 2.0f * ((rand() / (float)RAND_MAX) - 0.5f);
-          nn->weight_adj[nn->depth - 1][r * row_len + c] = 0.0f;
-        }
         nn->weight_scale[nn->depth - 1][r] = 0.0f; /* filled during quantise */
       }
       for (int b = 0; b < bias_count; ++b)
@@ -4154,7 +4164,7 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
   // identical mechanically regardless of which layer type produced it --
   // just a different element count -- so every branch below only computes
   // `total` and defers the actual update to the shared helper. FC and
-  // OUTPUT layers leave weight_adj unused: nn_fc_optimizer_apply() computes
+  // OUTPUT layers have no weight_adj: nn_fc_optimizer_apply() computes
   // their gradients as it applies them.
   for (i = (int)nn->depth - 1; i > 0; i--) {
     if (nn->layer_type[i] == LAYER_TYPE_CNN) {
@@ -5599,10 +5609,10 @@ static nn_t *nn_load_model_inplace_impl(const uint8_t *data, size_t size, bool c
       if (!nn_reader_obtain(&r, &block, sizeof(float) * (size_t)bias_count, copy))
         goto fail;
       nn->bias[L] = (float *)block;
-      if (copy) {
+      if (copy && nn_layer_uses_weight_adj(nn->layer_type[L])) {
         // A mutable model needs a real (if initially zeroed) weight_adj to
-        // train, quantize, or dequantize -- nn_add_layer() always allocates
-        // it too; the immutable/aliased mode above leaves it NULL forever
+        // train a CNN or recurrent layer -- nn_add_layer() allocates it
+        // too; the immutable/aliased mode above leaves it NULL forever
         // since nothing is allowed to write to it there.
         nn->weight_adj[L] = (float *)calloc((size_t)rows * row_len, sizeof(float));
         if (!nn->weight_adj[L])
@@ -6123,11 +6133,8 @@ nn_error_t nn_remove_neuron(nn_t *nn, int layer, int neuron_index)
     memmove(w + neuron_index * in_row_len, w + (neuron_index + 1) * in_row_len,
             sizeof(float) * (size_t)(old_width - neuron_index - 1) * in_row_len);
     nn->weight[layer] = (float *)nn_shrink(w, sizeof(float) * (size_t)(old_width - 1) * in_row_len);
-    // weight_adj's contents are always fully overwritten before being read
-    // again (see nn_train()'s weight-adjustment computation, which covers
-    // every element every call), so it only needs to end up the right
-    // *size* -- no need to shift its (disposable) contents first.
-    nn->weight_adj[layer] = (float *)nn_shrink(nn->weight_adj[layer], sizeof(float) * (size_t)(old_width - 1) * in_row_len);
+    // Only FC and OUTPUT layers get this far, and they have no weight_adj
+    // (see nn_layer_uses_weight_adj()).
   }
   // Shift the biases in bias[layer], float in either mode.
   memmove(&nn->bias[layer][neuron_index], &nn->bias[layer][neuron_index + 1], sizeof(float) * (old_width - neuron_index - 1));
@@ -6164,8 +6171,6 @@ nn_error_t nn_remove_neuron(nn_t *nn, int layer, int neuron_index)
         memmove(w_next + (size_t)r * new_prev_width, old_row, sizeof(float) * new_prev_width);
       }
       nn->weight[layer + 1] = (float *)nn_shrink(w_next, sizeof(float) * (size_t)next_width * new_prev_width);
-      // weight_adj's contents are disposable (see above) -- just resize it.
-      nn->weight_adj[layer + 1] = (float *)nn_shrink(nn->weight_adj[layer + 1], sizeof(float) * (size_t)next_width * new_prev_width);
       // Do NOT touch any biases in layer+1.
     }
   }
@@ -6838,13 +6843,15 @@ nn_error_t nn_dequantize(nn_t *nn)
     }
     int rows, row_len, bias_count;
     quantized_layer_shape(nn, L, &rows, &row_len, &bias_count);
-    // Allocate one flat, row-major float buffer per layer. weight_adj was
-    // never meaningful in quantized mode, and the placeholder weight_scale
-    // is unused in float mode, so calloc both to zero.
+    // Allocate one flat, row-major float buffer per layer. weight_adj
+    // (only CNN and recurrent layers have one) was never meaningful in
+    // quantized mode, and the placeholder weight_scale is unused in float
+    // mode, so calloc both to zero.
+    const bool uses_adj = nn_layer_uses_weight_adj(nn->layer_type[L]);
     weight[L] = malloc((size_t)rows * row_len * sizeof(*weight[L]));
-    weight_adj[L] = calloc((size_t)rows * row_len, sizeof(*weight_adj[L]));
+    weight_adj[L] = uses_adj ? calloc((size_t)rows * row_len, sizeof(*weight_adj[L])) : NULL;
     weight_scale[L] = calloc(rows, sizeof(*weight_scale[L]));
-    if (!weight[L] || !weight_adj[L] || !weight_scale[L]) {
+    if (!weight[L] || (uses_adj && !weight_adj[L]) || !weight_scale[L]) {
       goto out_of_memory;
     }
     // Dequantize each weight, by its group's scale.
