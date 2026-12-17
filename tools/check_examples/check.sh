@@ -18,7 +18,7 @@ UPDATE=0
 OUT=$(mktemp -d "${TMPDIR:-/tmp}/check_examples.XXXXXX") || exit 1
 trap 'rm -rf "${OUT:?}"' EXIT
 
-for d in character_recognition gesture_recognition predictive_maintenance prosthetic_hand; do
+for d in character_recognition fall_detection gesture_recognition predictive_maintenance prosthetic_hand wake_word_detection; do
   if ! make -s -C "$EX/$d" > "$OUT/build_$d.log" 2>&1; then
     echo "build failed: examples/$d (see below)"
     cat "$OUT/build_$d.log"
@@ -28,14 +28,17 @@ done
 
 # name|example directory|files it needs|command. Each writes $OUT/<name>
 # (a model's file name ends in .txt or .bin, since the trainers choose the
-# format by it; the name in expected.sha256 doesn't).
+# format by it; the name in expected.sha256 doesn't), and some the test
+# program's output too, as $OUT/<name>_test.
 RUNS=(
   "character_recognition_cnn|character_recognition|train.csv validation.csv|NN_SEED=2 ./train_cnn \$OUT/character_recognition_cnn.txt"
   "character_recognition_fc|character_recognition|train.csv validation.csv|NN_SEED=5 ./train_fc \$OUT/character_recognition_fc.txt"
+  "fall_detection|fall_detection||NN_SEED=2 ./train_rnn \$OUT/fall_detection.txt && NN_SEED=2 ./test \$OUT/fall_detection.txt > \$OUT/fall_detection_test"
   "gesture_recognition|gesture_recognition||NN_SEED=1 ./train \$OUT/gesture_recognition.txt"
   "predictive_maintenance|predictive_maintenance||NN_SEED=1 ./train \$OUT/predictive_maintenance.txt"
   "predictive_maintenance_present_only|predictive_maintenance||NN_SEED=1 ./train --present-only \$OUT/predictive_maintenance_present_only.txt"
   "prosthetic_hand|prosthetic_hand|features.csv|NN_SEED=1 ./train \$OUT/prosthetic_hand.bin && ./test \$OUT/prosthetic_hand.bin > \$OUT/prosthetic_hand_test"
+  "wake_word_detection|wake_word_detection|train.csv validation.csv test.csv|NN_SEED=1 ./train_cnn \$OUT/wake_word_detection.txt && ./test \$OUT/wake_word_detection.txt > \$OUT/wake_word_detection_test"
 )
 
 ran=()
@@ -68,7 +71,7 @@ result() {
 names=()
 for n in "${ran[@]}"; do
   names+=("$n")
-  [ "$n" = prosthetic_hand ] && names+=(prosthetic_hand_test)
+  [ -f "$OUT/${n}_test" ] && names+=("${n}_test")
 done
 
 bad=0

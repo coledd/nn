@@ -1,15 +1,17 @@
 # Example checks
 
-`make check-examples` (in the repository root) retrains the examples' published seed runs from scratch, in parallel, and checks that each comes out byte for byte the same as the one the examples' READMEs describe. It's for changes that shouldn't alter any result, such as a speedup that does the same arithmetic in the same order: if every run comes out the same, none of the READMEs' figures need updating. It takes a few minutes, most of it the character recognition CNN.
+`make check-examples` (in the repository root) retrains the examples' published seed runs from scratch, in parallel, and checks that each comes out byte for byte the same as the one the examples' READMEs describe. It's for changes that shouldn't alter any result, such as a speedup that does the same arithmetic in the same order: if every run comes out the same, none of the READMEs' figures need updating. It takes a few minutes.
 
 | Run | Command, in its example's directory | Needs |
 |---|---|---|
 | `character_recognition_cnn` | `NN_SEED=2 ./train_cnn` | `train.csv`, `validation.csv` (`prepare_data`) |
 | `character_recognition_fc` | `NN_SEED=5 ./train_fc` | the same |
+| `fall_detection` | `NN_SEED=2 ./train_rnn`, then `NN_SEED=2 ./test` on the model (its output is checked too) | nothing |
 | `gesture_recognition` | `NN_SEED=1 ./train` | nothing |
 | `predictive_maintenance` | `NN_SEED=1 ./train` | nothing |
 | `predictive_maintenance_present_only` | `NN_SEED=1 ./train --present-only` | nothing |
 | `prosthetic_hand` | `NN_SEED=1 ./train`, then `./test` on the model (its output is checked too) | `features.csv` (`prepare_data`) |
+| `wake_word_detection` | `NN_SEED=1 ./train_cnn`, then `./test` on the model (its output is checked too) | `train.csv`, `validation.csv`, `test.csv` (`prepare_data`) |
 
 A run whose data hasn't been prepared is skipped, not failed; each example's README says how to prepare it. The models are written to a temporary directory, so the trainers never resume from a model file left by an earlier run.
 
