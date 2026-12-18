@@ -19,8 +19,28 @@
 //
 // See train.c's top-of-file comment for why this example simulates its
 // data rather than downloading a dataset.
+//
+// Compiled with MACHINE_IMS_RIG defined (the Makefile's machine_sim_ims.o,
+// for train_ims and test_ims), it simulates a different machine instead:
+// the bearing test rig of the IMS run-to-failure dataset (see ims.c). It's
+// a separate build, not a run-time option, so the default build is the
+// same code to the bit as before and the published model still reproduces
+// (tools/check_examples; under -Ofast, even code the default never runs
+// changes how the compiler rounds the code it does).
 
 #include "health_monitor.h"
+
+#ifdef MACHINE_IMS_RIG
+#define MACHINE_DESCRIPTION "IMS bearing test rig: 2000rpm belt-driven shaft, Rexnord ZA-2115 bearings, no gearbox"
+#define MACHINE_HAS_GEARBOX 0
+#define MACHINE_EXTRA_TONES 4
+#else
+#define MACHINE_DESCRIPTION "4-pole induction motor on 50Hz mains driving a gearbox, 6206 bearings"
+#define MACHINE_HAS_GEARBOX 1
+#endif
+// Whether this build's machine can develop `c`: without a gearbox, there's
+// no CONDITION_GEAR_TOOTH.
+#define MACHINE_HAS_CONDITION(c) (MACHINE_HAS_GEARBOX || (c) != CONDITION_GEAR_TOOTH)
 
 // One physical machine, as built and installed: everything about it that
 // differs from its siblings off the same production line but stays fixed
@@ -41,6 +61,13 @@ typedef struct {
   float noise;              // white sensor/process noise RMS, g
   float gain;               // sensor mounting gain (stud vs. magnet vs. adhesive, location)
   float defect_phase;       // shaft angle at which a damaged gear tooth meshes, in revolutions
+#ifdef MACHINE_IMS_RIG
+  float extra_hz[MACHINE_EXTRA_TONES];  // structural tones not tied to running speed (amplitude 0 if unused)
+  float extra_amp[MACHINE_EXTRA_TONES];
+  float background_hz, background_damping, background_level; // a third, lower resonance in the healthy floor
+  float motor_ratio;        // drive motor speed / shaft speed: the belt's pulley ratio
+  float amp_motor;          // the motor's own 1x, as seen at the bearing, g
+#endif
 } machine_t;
 
 // Builds a new, randomly-varied machine using rand().

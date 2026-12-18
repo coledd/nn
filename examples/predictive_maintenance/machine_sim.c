@@ -13,6 +13,22 @@
 // Local, not M_PI -- see ../../audio_features.c's identical constant.
 static const float PI = 3.14159265358979323846f;
 
+#ifdef MACHINE_IMS_RIG
+// The IMS bearing test rig (see machine_sim.h): a shaft driven at a nominal
+// 2000rpm by an AC motor through a rub belt, on US 60Hz mains, with no
+// gearbox. The belt slips under the 6000lb load: in the recordings the
+// shaft turns at about 1930rpm (32.2Hz), so machines get 0-5% slip. Rexnord ZA-2115 double-row roller bearings (16 rollers per
+// row, 8.4mm diameter, 71.5mm pitch diameter, 15.17 degree contact angle):
+// 236.4Hz outer race and 296.9Hz inner race at 2000rpm.
+#define SYNC_SPEED_HZ (2000.0f / 60.0f)
+#define LINE_HZ 60.0f
+#define GEAR_TEETH 0
+#define BPFO_ORDER 7.09f
+#define BPFI_ORDER 8.91f
+#define SLIP_LO 0.0f
+#define SLIP_HI 0.05f
+#define AMP_1X_LO 0.002f    // the rig's 1x and 2x are weak
+#else
 #define SYNC_SPEED_HZ 25.0f // 4-pole motor on 50Hz mains: 1500rpm synchronous
 #define LINE_HZ 50.0f
 #define GEAR_TEETH 23       // pinion tooth count: gear mesh at 23x running speed (~565Hz)
@@ -20,6 +36,10 @@ static const float PI = 3.14159265358979323846f;
 // its geometry: 9 balls, 9.5mm diameter, 46mm pitch diameter).
 #define BPFO_ORDER 3.58f    // ball pass frequency, outer race
 #define BPFI_ORDER 5.42f    // ball pass frequency, inner race
+#define SLIP_LO 0.015f      // range of nominal slip at typical load
+#define SLIP_HI 0.035f
+#define AMP_1X_LO 0.010f    // smallest residual 1x amplitude, g
+#endif
 #define IMPULSE_LEN 160     // samples of resonance ring-down kept per impact (~24ms)
 
 float sim_uniform(float lo, float hi)
@@ -40,8 +60,8 @@ static float gauss(void)
 
 void machine_create(machine_t *m)
 {
-  m->slip = sim_uniform(0.015f, 0.035f);
-  m->amp_1x = sim_uniform(0.010f, 0.025f);
+  m->slip = sim_uniform(SLIP_LO, SLIP_HI);
+  m->amp_1x = sim_uniform(AMP_1X_LO, 0.025f);
   m->amp_2x = sim_uniform(0.002f, 0.007f);
   m->phase_1x = sim_uniform(0.0f, 2.0f * PI);
   m->phase_2x = sim_uniform(0.0f, 2.0f * PI);
@@ -56,6 +76,27 @@ void machine_create(machine_t *m)
   m->noise = sim_uniform(0.002f, 0.004f);
   m->gain = sim_uniform(0.7f, 1.4f);
   m->defect_phase = sim_uniform(0.0f, 1.0f);
+#ifdef MACHINE_IMS_RIG
+  // Other machinery, belts and the structure itself put their own tones and
+  // resonances into a real machine's spectrum, different on every one. The
+  // rig's own healthy spectrum isn't used; instead machines vary far more
+  // than the motor's do: up to MACHINE_EXTRA_TONES tones from 150Hz to
+  // 1.5kHz, and a broad resonance from 500Hz to 1.4kHz, from a third as
+  // strong as the fault region's to three times as strong.
+  int extra = rand() % (MACHINE_EXTRA_TONES + 1);
+  for (int i = 0; i < MACHINE_EXTRA_TONES; i++) {
+    m->extra_hz[i] = i < extra ? sim_uniform(150.0f, 1500.0f) : 0.0f;
+    m->extra_amp[i] = i < extra ? sim_uniform(0.001f, 0.010f) : 0.0f;
+  }
+  m->background_hz = sim_uniform(500.0f, 1400.0f);
+  m->background_damping = sim_uniform(0.03f, 0.15f);
+  m->background_level = m->resonance_noise * sim_uniform(0.3f, 3.0f);
+  // The belt-driving motor turns at its own speed, a little below the
+  // shaft's (28.9Hz against 32.2Hz in the recordings), and its 1x reaches
+  // the bearings as strongly as the shaft's own, varying with belt tension.
+  m->motor_ratio = sim_uniform(0.85f, 0.95f);
+  m->amp_motor = sim_uniform(0.005f, 0.030f);
+#endif
 }
 
 // A sum of sinusoids at multiples of the running speed.
@@ -230,6 +271,11 @@ void machine_snapshot(const machine_t *m, machine_condition_t condition, float s
   add_tone(tones, &num_tones, 2.0f * shaft_hz, amp_2x, m->phase_2x);
   add_tone(tones, &num_tones, 3.0f * shaft_hz, amp_3x, sim_uniform(0.0f, 2.0f * PI));
   add_tone(tones, &num_tones, 2.0f * LINE_HZ, m->amp_line * wobble, sim_uniform(0.0f, 2.0f * PI));
+#ifdef MACHINE_IMS_RIG
+  for (int i = 0; i < MACHINE_EXTRA_TONES && m->extra_amp[i] > 0.0f; i++)
+    add_tone(tones, &num_tones, m->extra_hz[i], m->extra_amp[i] * wobble, sim_uniform(0.0f, 2.0f * PI));
+  add_tone(tones, &num_tones, m->motor_ratio * shaft_hz, m->amp_motor * sim_uniform(0.4f, 1.6f), sim_uniform(0.0f, 2.0f * PI));
+#endif
 
   float impulse[IMPULSE_LEN];
   build_impulse(m, impulse);
@@ -250,6 +296,10 @@ void machine_snapshot(const machine_t *m, machine_condition_t condition, float s
   resonator_t res[2];
   resonator_init(&res[0], m->resonance_hz[0], m->resonance_damping[0]);
   resonator_init(&res[1], m->resonance_hz[1], m->resonance_damping[1]);
+#ifdef MACHINE_IMS_RIG
+  resonator_t background;
+  resonator_init(&background, m->background_hz, m->background_damping);
+#endif
   float mesh_phase = sim_uniform(0.0f, 2.0f * PI);
   float mesh2_phase = sim_uniform(0.0f, 2.0f * PI);
   float shaft_phase = sim_uniform(0.0f, 1.0f); // in revolutions
@@ -258,6 +308,7 @@ void machine_snapshot(const machine_t *m, machine_condition_t condition, float s
     float v = out[n];
     for (int i = 0; i < num_tones; i++)
       v += tones[i].amp * sinf(2.0f * PI * tones[i].hz * t + tones[i].phase);
+#if GEAR_TEETH > 0
     // Gear mesh: the damaged tooth's pass (a narrow window of the
     // revolution, one tooth wide) briefly swells the mesh amplitude.
     float mesh_amp = m->amp_mesh * wobble;
@@ -268,6 +319,12 @@ void machine_snapshot(const machine_t *m, machine_condition_t condition, float s
     }
     v += mesh_amp * sinf(2.0f * PI * mesh_hz * t + mesh_phase);
     v += 0.4f * m->amp_mesh * wobble * sinf(4.0f * PI * mesh_hz * t + mesh2_phase);
+#else
+    (void)mesh_hz, (void)mesh_modulation, (void)mesh_phase, (void)mesh2_phase, (void)shaft_phase;
+#endif
+#ifdef MACHINE_IMS_RIG
+    v += m->background_level * wobble * resonator_step(&background, gauss());
+#endif
     v += resonance_noise * (resonator_step(&res[0], gauss()) + m->resonance_mix * resonator_step(&res[1], gauss())) / sqrtf(1.0f + m->resonance_mix * m->resonance_mix);
     v += noise * gauss();
     out[n] = v * m->gain;

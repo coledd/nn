@@ -9,10 +9,12 @@
 # vibration_features.c and health_monitor.c and dumps what they compute.
 # The results charts plot the numbers the README reports.
 #
-#   python3 tools/docs/predictive_maintenance.py [model.txt]
+#   python3 tools/docs/predictive_maintenance.py [model.txt] [--ims DATA_DIR]
 #
 # The life-of-a-machine figure needs a trained model: the one given, or
 # else the README's (NN_SEED=1 ./train), trained in a temporary directory.
+# The real-bearing figure (ims.svg) needs the IMS dataset (README, section
+# 5.4) and is made only with --ims: it runs `NN_SEED=1 ./ims crossval`.
 
 import os
 import subprocess
@@ -493,6 +495,91 @@ def baseline_value():
     style.save(fig, os.path.join(OUT, "baseline.svg"))
 
 
+def ims_timeline(text):
+    """Parses `ims score <model> <dir> <test> <bearing>` output."""
+    rows = []
+    for line in text.splitlines():
+        f = line.split()
+        if not f or not f[0].isdigit() or "commissioning" in line:
+            continue
+        k = 5 if f[4] in ("ISO", "TREND") else 4
+        rows.append((float(f[1][:-1]), float(f[2]), f[k], "ALERT" in line))
+    return rows
+
+
+IMS_CONDITIONS = {"BEARING_OUTER": "Outer race"}
+
+
+def ims_figure(data_dir):
+    """The two outer-race failures' last week, as the model and the two
+    traditional alarms saw them."""
+    from matplotlib.patches import Patch
+    subprocess.run(["make", "-s", "-C", ROOT, "ims"], check=True)
+    exe = os.path.join(ROOT, "ims")
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run([exe, "crossval", data_dir, os.path.join(tmp, "cv")], check=True, stdout=subprocess.DEVNULL,
+                       env=dict(os.environ, NN_SEED="1"))
+        runs = []
+        for test, bearing in [(2, 1), (3, 3)]:
+            out = subprocess.run([exe, "score", os.path.join(tmp, f"cv_test{test}.txt"), data_dir, str(test),
+                                  str(bearing)], check=True, capture_output=True, text=True).stdout
+            runs.append((test, bearing, ims_timeline(out)))
+    fig = plt.figure(figsize=(11, 6.6))
+    gs = fig.add_gridspec(5, 1, height_ratios=[4, 0.45, 1.3, 4, 0.45], hspace=0.08)
+    panels = [(fig.add_subplot(gs[0]), fig.add_subplot(gs[1])), (fig.add_subplot(gs[3]), fig.add_subplot(gs[4]))]
+    window = 168
+    for (ax, strip), (test, bearing, rows) in zip(panels, runs):
+        hours = np.array([r[0] for r in rows])
+        vel = np.array([r[1] for r in rows])
+        cond = [r[2] for r in rows]
+        alert = np.array([r[3] for r in rows])
+        ref = vel[:7].mean()  # the trend alarm's reference: the 7 snapshots after the baseline
+        show = hours <= window
+        # The first alert of the run of alerts that lasts to the end.
+        last_quiet = np.where(~alert)[0]
+        sustained = last_quiet[-1] + 1 if len(last_quiet) and last_quiet[-1] + 1 < len(rows) else None
+        x = -hours[show]
+        if sustained is not None:
+            ax.axvspan(-hours[sustained], 0, color=style.BLUE_RAMP[0], lw=0)
+        ax.plot(x, vel[show], color=INK, lw=1.3)
+        ax.axhline(2.8, color=ISO_C, ls="--", lw=1.2)
+        ax.text(-window + 2, 2.8 - 0.08, "ISO alarm, 2.8 mm/s: never fired", color=INK_2, fontsize=8.5, va="top")
+        ax.axhline(2 * ref, color=TREND_C, ls="--", lw=1.2)
+        trend = [i for i in range(2, len(rows)) if all(vel[j] >= 2 * ref for j in range(i - 2, i + 1)) and i >= 11]
+        tlabel = f"trend alarm, 2× its early level ({2 * ref:.2f} mm/s): "
+        tlabel += f"fired {hours[trend[0]]:.1f} h before the end" if trend else "never fired"
+        ax.text(-window + 2, 2 * ref + 0.08, tlabel, color=INK_2, fontsize=8.5, va="bottom")
+        if sustained is not None:
+            h = hours[sustained]
+            ax.plot(-h, vel[sustained], "o", color=MODEL_C, ms=7, zorder=4)
+            ax.text(-h - 1.5, 2.15, f"Model alert, held to the end:\n{h:.0f} hours before the end", ha="right",
+                    fontsize=9, color=INK)
+        ax.set_xlim(-window, 0)
+        ax.set_ylim(0, 3.1)
+        ax.set_ylabel("ISO velocity, mm/s")
+        ax.tick_params(labelbottom=False)
+        ax.set_title(f"Test {test}, bearing {bearing}: outer-race failure, last 7 days", loc="left")
+        colors = [MUTED if c == "HEALTHY" else (MODEL_C if c == "BEARING_OUTER" else RED_C) for c in cond]
+        xs = -hours
+        for start, length, color in style.runs(colors):
+            lo = xs[start]
+            hi = xs[start + length] if start + length < len(xs) else 0
+            strip.broken_barh([(lo, hi - lo)], (0, 1), color=color, lw=0)
+        strip.set_xlim(-window, 0)
+        strip.set_ylim(0, 1)
+        strip.set_yticks([0.5], ["model says"], fontsize=8.5)
+        strip.grid(False)
+        for sp in strip.spines.values():
+            sp.set_visible(False)
+        strip.tick_params(axis="y", length=0)
+        strip.set_xticks(range(-168, 1, 24), [str(-v) for v in range(-168, 1, 24)])
+    panels[-1][1].set_xlabel("hours before the end of the test")
+    handles = [Patch(color=MUTED, label="Model says healthy"), Patch(color=MODEL_C, label="Model says outer race"),
+               Patch(color=RED_C, label="Model says another fault"), Patch(color=style.BLUE_RAMP[0], label="Model alert held")]
+    fig.legend(handles=handles, loc="lower center", ncol=4, bbox_to_anchor=(0.5, -0.03), handlelength=1.4)
+    style.save(fig, os.path.join(OUT, "ims.svg"))
+
+
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
     style.setup()
@@ -500,7 +587,13 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         # A model for the life-of-a-machine figure: the one given, or the
         # README's seed-1 model, trained here.
-        model = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else seed1_model(tmp)
+        args = sys.argv[1:]
+        ims_dir = None
+        if "--ims" in args:
+            i = args.index("--ims")
+            ims_dir = os.path.abspath(args[i + 1])
+            del args[i:i + 2]
+        model = os.path.abspath(args[0]) if args else seed1_model(tmp)
         run_harness(tmp, model)
         raw_traces(tmp)
         spectra(tmp)
@@ -510,4 +603,6 @@ if __name__ == "__main__":
     detection_severity()
     confusion()
     baseline_value()
+    if ims_dir:
+        ims_figure(ims_dir)
     print("wrote", sorted(os.listdir(OUT)))

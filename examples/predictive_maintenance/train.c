@@ -81,6 +81,10 @@ static dataset_t generate_dataset(int machines, int num_inputs)
     machine_commission(&hm, &m);
     for (int j = 0; j < SNAPSHOTS_PER_MACHINE; j++) {
       machine_condition_t c = (machine_condition_t)(rand() % CONDITION_COUNT);
+#if !MACHINE_HAS_GEARBOX
+      while (!MACHINE_HAS_CONDITION(c))
+        c = (machine_condition_t)(rand() % CONDITION_COUNT);
+#endif
       health_report_t report;
       machine_observe(&hm, NULL, &m, c, sim_uniform(MIN_TRAINING_SEVERITY, 1.0f), &report);
       memcpy(d.input + (size_t)row * num_inputs, report.model_input, (size_t)num_inputs * sizeof(float));
@@ -124,6 +128,10 @@ static void print_sample_fingerprints(void)
   printf("Largest fingerprint changes from one machine's baseline, at severity 0.5\n");
   printf("(spectrum = vibration spectrum band, envelope = envelope spectrum band; change in log10 energy):\n");
   for (int c = 0; c < CONDITION_COUNT; c++) {
+#if !MACHINE_HAS_GEARBOX
+    if (!MACHINE_HAS_CONDITION(c))
+      continue;
+#endif
     health_report_t report;
     machine_observe(&hm, NULL, &m, (machine_condition_t)c, 0.5f, &report);
     const float *delta = report.model_input + VF_FINGERPRINT_LEN;
@@ -170,6 +178,9 @@ int main(int argc, char *argv[]) {
   float validation_error = 1.0f;
   // NN_SEED, or the clock (see example_seed.h).
   example_seed();
+#ifdef MACHINE_IMS_RIG
+  printf("Machine: %s\n", MACHINE_DESCRIPTION);
+#endif
   print_sample_fingerprints();
 
   printf("Simulating %d training machines and %d validation machines (%d snapshots each)...\n",

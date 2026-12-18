@@ -75,6 +75,10 @@ static void snapshot_accuracy(nn_t *model, int num_inputs)
     machine_commission(&hm, &m);
     for (int j = 0; j < SNAPSHOTS_PER_MACHINE; j++) {
       machine_condition_t actual = (machine_condition_t)(rand() % CONDITION_COUNT);
+#if !MACHINE_HAS_GEARBOX
+      while (!MACHINE_HAS_CONDITION(actual))
+        actual = (machine_condition_t)(rand() % CONDITION_COUNT);
+#endif
       float severity = sim_uniform(MIN_TEST_SEVERITY, 1.0f);
       health_report_t report;
       machine_observe(&hm, model, &m, actual, severity, &report);
@@ -225,6 +229,10 @@ static void run_to_failure(nn_t *model, int num_inputs, fault_growth_t growth)
   alarm_stats_t healthy[ALARM_COUNT] = {{0}};
   int healthy_days = 0;
   for (int c = 0; c < CONDITION_COUNT; c++) {
+#if !MACHINE_HAS_GEARBOX
+    if (!MACHINE_HAS_CONDITION(c))
+      continue;
+#endif
     alarm_stats_t stats[ALARM_COUNT] = {{0}};
     int correct = 0;
     int misdiagnosed[CONDITION_COUNT] = {0};
@@ -313,9 +321,10 @@ static void run_to_failure(nn_t *model, int num_inputs, fault_growth_t growth)
          "\"failed\" = most of them failed before it warned):\n", RUNS_PER_CONDITION);
   printf("%-14s %10s %10s %10s\n", "", alarm_names[ALARM_NN], alarm_names[ALARM_TREND], alarm_names[ALARM_ISO]);
   for (int c = 1; c < CONDITION_COUNT; c++)
-    printf("%s\n", severity_lines[c]);
+    if (MACHINE_HAS_CONDITION(c))
+      printf("%s\n", severity_lines[c]);
   printf("\nFalse alarms (fired before any fault existed), over %d machine-days of healthy running on %d machines:\n",
-         healthy_days, CONDITION_COUNT * RUNS_PER_CONDITION);
+         healthy_days, (CONDITION_COUNT - !MACHINE_HAS_GEARBOX) * RUNS_PER_CONDITION);
   for (int a = 0; a < ALARM_COUNT; a++)
     printf("  %-9s %d machine%s, %d alarm-day%s\n", alarm_names[a], healthy[a].false_alarm_runs,
            healthy[a].false_alarm_runs == 1 ? "" : "s", healthy[a].false_alarm_days, healthy[a].false_alarm_days == 1 ? "" : "s");
@@ -344,6 +353,9 @@ int main(int argc, char *argv[]) {
     nn_free(model);
     return 1;
   }
+#ifdef MACHINE_IMS_RIG
+  printf("Machine: %s\n", MACHINE_DESCRIPTION);
+#endif
   printf("Model inputs: %s\n\n", num_inputs == HM_INPUTS_WITH_BASELINE ? "present fingerprint + change from baseline" : "present fingerprint only (--present-only)");
   // NN_SEED, or the clock (see example_seed.h).
   example_seed();
