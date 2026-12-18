@@ -80,7 +80,7 @@ int main(int argc, char *argv[]) {
   machine_condition_t last_condition = CONDITION_HEALTHY;
   int last_iso_alarm = 0;
   for (int day = 1; day <= FAILURE_DAY; day++) {
-    float severity = fault == CONDITION_HEALTHY ? 0.0f : fault_severity_on_day(day, ONSET_DAY, FAILURE_DAY);
+    float severity = fault == CONDITION_HEALTHY ? 0.0f : fault_severity_on_day(day, ONSET_DAY, FAILURE_DAY, FAULT_GROWTH_QUADRATIC);
     health_report_t report;
     machine_observe(&hm, model, &machine, fault, severity, &report);
     char zone = iso_zone(report.velocity_rms);

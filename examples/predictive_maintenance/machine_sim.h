@@ -63,10 +63,21 @@ void machine_observe(health_monitor_t *hm, nn_t *nn, const machine_t *m, machine
 // Runs `hm`'s whole commissioning phase against `m` while it's healthy.
 void machine_commission(health_monitor_t *hm, const machine_t *m);
 
+// How a fault grows from onset to failure in a simulated run to failure.
+// Both start slowly and accelerate, the way wear does once damage starts;
+// exponential spends longer near zero and crowds most of the growth into
+// the last weeks, the shape of the classic P-F curve. How many days of
+// warning any alarm gives depends on this choice; the severity it fires at
+// doesn't.
+typedef enum {
+  FAULT_GROWTH_QUADRATIC,  // x^2
+  FAULT_GROWTH_EXPONENTIAL // (e^(5x) - 1) / (e^5 - 1): severity 0.08 halfway, 0.37 at 80%
+} fault_growth_t;
+
 // Fault severity on `day` of a simulated run to failure: 0 up to
-// `onset_day`, then growing quadratically -- slowly at first, then faster,
-// the way wear accelerates once damage starts -- to 1 at `failure_day`.
-float fault_severity_on_day(int day, int onset_day, int failure_day);
+// `onset_day`, then growing as `growth` to 1 at `failure_day` (x is the
+// fraction of the time from onset to failure that has passed).
+float fault_severity_on_day(int day, int onset_day, int failure_day, fault_growth_t growth);
 
 // Uniform random float in [lo, hi), from rand().
 float sim_uniform(float lo, float hi);

@@ -290,12 +290,14 @@ void machine_commission(health_monitor_t *hm, const machine_t *m)
     machine_observe(hm, NULL, m, CONDITION_HEALTHY, 0.0f, &report);
 }
 
-float fault_severity_on_day(int day, int onset_day, int failure_day)
+float fault_severity_on_day(int day, int onset_day, int failure_day, fault_growth_t growth)
 {
   if (day <= onset_day)
     return 0.0f;
   if (day >= failure_day)
     return 1.0f;
   float x = (float)(day - onset_day) / (float)(failure_day - onset_day);
+  if (growth == FAULT_GROWTH_EXPONENTIAL)
+    return (expf(5.0f * x) - 1.0f) / (expf(5.0f) - 1.0f);
   return x * x;
 }

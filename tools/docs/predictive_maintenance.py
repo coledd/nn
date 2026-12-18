@@ -9,10 +9,14 @@
 # vibration_features.c and health_monitor.c and dumps what they compute.
 # The results charts plot the numbers the README reports.
 #
-#   python3 tools/docs/predictive_maintenance.py
+#   python3 tools/docs/predictive_maintenance.py [model.txt]
+#
+# The life-of-a-machine figure needs a trained model: the one given, or
+# else the README's (NN_SEED=1 ./train), trained in a temporary directory.
 
 import os
 import subprocess
+import sys
 import tempfile
 
 import numpy as np
@@ -20,6 +24,8 @@ import numpy as np
 import style
 from banner import banner
 from style import INK, INK_2, MUTED, SERIES, plt
+
+RED_C = style.RED
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "examples", "predictive_maintenance"))
 LIB = os.path.abspath(os.path.join(ROOT, "..", ".."))
@@ -35,6 +41,7 @@ HARNESS = r'''
 #include <stdlib.h>
 #include <string.h>
 #include "machine_sim.h"
+#include "nn.h"
 
 static float samples[VF_SNAPSHOT_SAMPLES];
 static vibration_features_t vf;
@@ -106,12 +113,55 @@ int main(int argc, char **argv)
   for (int b = 0; b <= VF_ENVELOPE_BANDS; b++) fprintf(f, "%g ", hm.vf.envelope_edges[b] * bin_hz);
   fprintf(f, "\n");
   fclose(f);
+
+  /* With a model: follow machines to failure day by day, exactly as
+     `monitor <model> <condition> <seed>` does (onset day 25, failure day
+     120, quadratic growth). One line per day: severity, ISO velocity,
+     model's condition, confidence, alert. */
+  if (argc < 3)
+    return 0;
+  nn_t *nn = nn_load_model(argv[2]);
+  if (!nn) { fprintf(stderr, "can't load %s\n", argv[2]); return 1; }
+  for (int i = 3; i + 1 < argc; i += 2) {
+    machine_condition_t c = (machine_condition_t)atoi(argv[i]);
+    srand((unsigned)atoi(argv[i + 1]));
+    machine_t mm;
+    machine_create(&mm);
+    health_monitor_init(&hm, (int)nn->width[0]);
+    machine_commission(&hm, &mm);
+    snprintf(path, sizeof(path), "%s/life_%d.txt", argv[1], c);
+    f = fopen(path, "w");
+    for (int day = 1; day <= 120; day++) {
+      float sev = fault_severity_on_day(day, 25, 120, FAULT_GROWTH_QUADRATIC);
+      health_report_t rep;
+      machine_observe(&hm, nn, &mm, c, sev, &rep);
+      fprintf(f, "%d %g %g %d %g %d\n", day, sev, rep.velocity_rms, (int)rep.condition, rep.confidence, (int)rep.alert);
+    }
+    fclose(f);
+  }
+  nn_free(nn);
   return 0;
 }
 '''
 
 
-def run_harness(tmp):
+# The machines the life-of-a-machine figure follows: (condition, seed), as
+# `monitor model.txt <condition> <seed>` replays them. Seed 42's inner-race
+# run is the one README appendix B prints.
+LIFE_MACHINES = [(1, 42), (5, 42)]
+
+
+def seed1_model(tmp):
+    """The README's model: `NN_SEED=1 ./train`, which tools/check_examples
+    checks is bit-for-bit reproducible."""
+    subprocess.run(["make", "-s", "-C", ROOT, "train"], check=True)
+    path = os.path.join(tmp, "model.txt")
+    subprocess.run([os.path.join(ROOT, "train"), path], cwd=tmp, check=True, stdout=subprocess.DEVNULL,
+                   env=dict(os.environ, NN_SEED="1"))
+    return path
+
+
+def run_harness(tmp, model):
     src = os.path.join(tmp, "harness.c")
     exe = os.path.join(tmp, "harness")
     open(src, "w").write(HARNESS)
@@ -119,7 +169,8 @@ def run_harness(tmp):
                     os.path.join(ROOT, "machine_sim.c"), os.path.join(ROOT, "vibration_features.c"),
                     os.path.join(ROOT, "health_monitor.c"), os.path.join(LIB, "fft.c"), os.path.join(LIB, "nn.c"),
                     "-lm", "-o", exe], check=True)
-    subprocess.run([exe, tmp], check=True)
+    args = [exe, tmp, model] + [str(v) for cs in LIFE_MACHINES for v in cs]
+    subprocess.run(args, check=True)
 
 
 def make_banner():
@@ -228,29 +279,186 @@ def fingerprint_change(tmp):
     style.save(fig, os.path.join(OUT, "fingerprint.svg"))
 
 
+FAULTS = ["Imbalance", "Misalignment", "Looseness", "Bearing, outer race", "Bearing, inner race", "Gear tooth",
+          "Lubrication"]
+MODEL_C, TREND_C, ISO_C = SERIES[0], SERIES[6], SERIES[1]
+TREND_NAME = "Trend alarm (2× own level)"
+ISO_NAME = "ISO 10816 alarm (2.8 mm/s)"
+
+# `NN_SEED=1 ./test model.txt` and `NN_SEED=1 ./test --exponential model.txt`
+# (README appendix B). Warning: median days, over the machines each alarm
+# warned on, and how many of 20 that was. Severity: median over all 20 at
+# the first warning; None = most failed before it warned.
+WARN = {"model": [72, 78, 81, 72, 71, 72, 74], "trend": [49, 36, 40, 6, 6, 6, 6],
+        "iso": [21, 17, 27, 2, 3, 2, 2]}
+WARNED = {"model": [20] * 7, "trend": [20] * 7, "iso": [16, 15, 16, 9, 8, 5, 7]}
+SEVERITY = {"model": [0.068, 0.034, 0.029, 0.060, 0.069, 0.064, 0.058],
+            "trend": [0.250, 0.408, 0.353, 0.884, 0.892, 0.879, 0.877],
+            "iso": [0.707, 0.755, 0.629, None, None, None, None]}
+SEVERITY_EXP = {"model": [0.059, 0.030, 0.021, 0.052, 0.063, 0.059, 0.053],
+                "trend": [0.260, 0.444, 0.347, 0.948, 0.952, 0.950, 0.951],
+                "iso": [0.751, 0.868, 0.705, None, None, None, None]}
+CONFUSION = [[215, 1, 0, 0, 0, 0, 0, 0], [1, 184, 0, 0, 0, 0, 0, 0], [0, 0, 189, 0, 0, 0, 0, 0],
+             [1, 0, 0, 207, 0, 0, 0, 0], [0, 0, 0, 0, 188, 0, 0, 0], [2, 0, 0, 0, 0, 212, 0, 0],
+             [0, 0, 0, 0, 0, 0, 201, 0], [0, 0, 0, 0, 0, 1, 0, 198]]
+
+
 def warning_time():
-    faults = ["Imbalance", "Misalignment", "Looseness", "Bearing, outer race", "Bearing, inner race", "Gear tooth",
-              "Lubrication"]
-    model = [72, 78, 81, 72, 71, 72, 74]
-    iso = [21, 17, 27, 2, 3, 2, 2]
-    iso_warned = [16, 15, 16, 9, 8, 5, 7]
-    fig, ax = plt.subplots(figsize=(11, 4.4))
-    y = np.arange(len(faults))
-    h = 0.32
-    ax.barh(y - h / 2 - 0.01, model, height=h, color=SERIES[0], label="Model (warned 20 of 20)")
-    ax.barh(y + h / 2 + 0.01, iso, height=h, color=SERIES[1], label="ISO 10816 alarm (when it warned at all)")
-    for yi, v in zip(y, model):
-        ax.text(v + 1, yi - h / 2 - 0.01, f"{v}", va="center", fontsize=9, color=INK_2)
-    for yi, v, w in zip(y, iso, iso_warned):
-        ax.text(v + 1, yi + h / 2 + 0.01, f"{v}  (warned {w} of 20)", va="center", fontsize=9, color=INK_2)
-    ax.set_yticks(y, faults)
+    fig, ax = plt.subplots(figsize=(11, 5.6))
+    y = np.arange(len(FAULTS))
+    h = 0.25
+    for k, (key, name, color) in enumerate([("model", "Model", MODEL_C), ("trend", TREND_NAME, TREND_C),
+                                             ("iso", ISO_NAME, ISO_C)]):
+        ys = y + (k - 1) * (h + 0.02)
+        ax.barh(ys, WARN[key], height=h, color=color, label=name)
+        for yi, v, w in zip(ys, WARN[key], WARNED[key]):
+            note = "" if w == 20 else f"  (warned {w} of 20)"
+            ax.text(v + 1, yi, f"{v}{note}", va="center", fontsize=8.5, color=INK_2)
+    ax.set_yticks(y, FAULTS)
     ax.invert_yaxis()
     ax.set_xlim(0, 95)
     ax.set_xlabel("median warning before failure, days")
     ax.grid(axis="x")
     ax.grid(axis="y", visible=False)
-    style.bottom_legend(fig, ax, 2)
+    style.bottom_legend(fig, ax, 3)
     style.save(fig, os.path.join(OUT, "warning.svg"))
+
+
+def detection_severity():
+    """Dumbbells: how far each fault had developed when each alarm fired."""
+    fig, ax = plt.subplots(figsize=(11, 5.0))
+    y = np.arange(len(FAULTS))
+    missed = 1.12
+    ax.axvspan(1.04, 1.2, color=style.NEUTRAL_MID, lw=0)
+    for i in y:
+        pts = [v if v is not None else missed for v in (SEVERITY["model"][i], SEVERITY["iso"][i])]
+        ax.plot(pts, [i, i], color=style.GRID, lw=2, zorder=1)
+    for key, name, color in [("model", "Model", MODEL_C), ("trend", TREND_NAME, TREND_C), ("iso", ISO_NAME, ISO_C)]:
+        xs = [v if v is not None else missed for v in SEVERITY[key]]
+        xe = [v if v is not None else missed for v in SEVERITY_EXP[key]]
+        ax.scatter(xs, y - 0.12, s=60, color=color, zorder=3, label=name)
+        ax.scatter(xe, y + 0.12, s=46, facecolor=style.SURFACE, edgecolor=color, lw=1.5, zorder=3)
+    for i, v in enumerate(SEVERITY["model"]):
+        ax.text(v + 0.02, i - 0.12, f"{v * 100:.0f}%", va="center", fontsize=8.5, color=INK_2)
+    ax.scatter([], [], s=46, facecolor=style.SURFACE, edgecolor=INK_2, lw=1.5, label="Hollow: the same, with exponential fault growth")
+    ax.set_yticks(y, FAULTS)
+    ax.invert_yaxis()
+    ax.set_xlim(0, 1.2)
+    ax.set_xticks([0, 0.25, 0.5, 0.75, 1.0, missed],
+                  ["0\nno fault", "0.25", "0.5", "0.75", "1\nfailure", "failed\nfirst"])
+    ax.set_xlabel("fault severity when the alarm first warned (median of 20 machines)")
+    ax.grid(axis="y", visible=False)
+    style.bottom_legend(fig, ax, 4)
+    style.save(fig, os.path.join(OUT, "detection.svg"))
+
+
+def confusion():
+    m = np.array(CONFUSION)
+    off = m.astype(float).copy()
+    np.fill_diagonal(off, np.nan)
+    from matplotlib.colors import LinearSegmentedColormap
+    cmap = LinearSegmentedColormap.from_list("seq", [style.SURFACE] + style.RED_RAMP[1:7])
+    cmap.set_bad(style.BLUE_RAMP[1])
+    fig, ax = plt.subplots(figsize=(6.6, 5.6))
+    ax.imshow(off, cmap=cmap, vmin=0, vmax=4)
+    for a in range(8):
+        for p in range(8):
+            v = m[a, p]
+            if a == p or v:
+                ax.text(p, a, f"{v}", ha="center", va="center", fontsize=9, color=INK if a != p else INK_2)
+    short = ["Healthy", "Imbalance", "Misalign.", "Looseness", "Outer race", "Inner race", "Gear tooth", "Lubrication"]
+    ax.set_xticks(range(8), short, rotation=40, ha="right", fontsize=9)
+    ax.set_yticks(range(8), short, fontsize=9)
+    ax.set_xlabel("model says")
+    ax.set_ylabel("actual condition")
+    ax.grid(False)
+    for sp in ax.spines.values():
+        sp.set_visible(False)
+    ax.set_xticks(np.arange(-0.5, 8), minor=True)
+    ax.set_yticks(np.arange(-0.5, 8), minor=True)
+    ax.grid(which="minor", color=style.SURFACE, linewidth=2)
+    ax.tick_params(which="minor", length=0)
+    style.save(fig, os.path.join(OUT, "confusion.svg"))
+
+
+def first_streak(flags, start=0, streak=3):
+    run = 0
+    for d in range(start, len(flags)):
+        run = run + 1 if flags[d] else 0
+        if run >= streak:
+            return d
+    return None
+
+
+def life(tmp):
+    """One machine per panel, from installation to failure: what the ISO
+    velocity, a trend alarm and the model each said, day by day."""
+    from matplotlib.patches import Patch
+    fig = plt.figure(figsize=(11, 7.6))
+    gs = fig.add_gridspec(5, 1, height_ratios=[5, 0.45, 1.4, 5, 0.45], hspace=0.08)
+    panels = [(fig.add_subplot(gs[0]), fig.add_subplot(gs[1])), (fig.add_subplot(gs[3]), fig.add_subplot(gs[4]))]
+    for (ax, strip), (c, seed) in zip(panels, LIFE_MACHINES):
+        d = np.loadtxt(os.path.join(tmp, f"life_{c}.txt"))
+        day, sev, vel, cond, alert = d[:, 0], d[:, 1], d[:, 2], d[:, 3].astype(int), d[:, 5].astype(int)
+        ref = vel[:7].mean()
+        trend_day = first_streak(vel >= 2 * ref, start=7)
+        iso_day = first_streak(vel >= 2.8)
+        model_day = int(np.argmax(alert)) if alert.any() else None
+        top = 4.5
+        sx = ax.twinx()
+        # Behind everything: the model's alert period, then the severity.
+        if model_day is not None:
+            sx.axvspan(day[model_day] - 0.5, 120.5, color=style.BLUE_RAMP[0], lw=0)
+        sx.fill_between(day, sev, color=style.GRID, lw=0, step="mid")
+        sx.set_ylim(0, 1.05)
+        sx.set_yticks([0, 0.5, 1], ["0", "0.5", "1"])
+        sx.set_ylabel("fault severity", color=MUTED)
+        sx.tick_params(colors=MUTED)
+        sx.grid(False)
+        for sp in sx.spines.values():
+            sp.set_visible(False)
+        ax.set_zorder(sx.get_zorder() + 1)
+        ax.patch.set_visible(False)
+        ax.plot(day, vel, color=INK, lw=1.4)
+        ax.axhline(2.8, color=ISO_C, ls="--", lw=1.2)
+        ax.text(1.5, 2.8 + 0.08, "ISO alarm, 2.8 mm/s", color=INK_2, fontsize=8.5, va="bottom")
+        ax.plot([7.5, 120.5], [2 * ref] * 2, color=TREND_C, ls="--", lw=1.2)
+        ax.text(1.5, 2 * ref + 0.08, f"trend alarm, 2× its first week ({2 * ref:.2f} mm/s)", color=INK_2,
+                fontsize=8.5, va="bottom")
+        marks = [(model_day, MODEL_C, "Model alert"), (trend_day, TREND_C, "Trend alarm"), (iso_day, ISO_C, "ISO alarm")]
+        for k, (md, color, name) in enumerate(marks):
+            ty = top - 0.3 - 0.32 * k
+            ax.plot(3, ty, "o", color=color, ms=6)
+            if md is None:
+                ax.text(5, ty, f"{name}: never", va="center", fontsize=9, color=INK)
+                continue
+            ax.plot(day[md], vel[md], "o", color=color, ms=7, zorder=4)
+            ax.text(5, ty, f"{name}: day {int(day[md])}, {120 - int(day[md])} days before failure", va="center",
+                    fontsize=9, color=INK)
+        ax.set_xlim(0.5, 120.5)
+        ax.set_ylim(0, top)
+        ax.set_yticks([0, 1, 2, 3])
+        ax.set_ylabel("ISO velocity, mm/s")
+        ax.tick_params(labelbottom=False)
+        ax.set_title(f"{LABELS[c]}: develops from day 25, fails on day 120", loc="left")
+        # What the model said each day: healthy, the right fault, or another.
+        colors = [MUTED if k == 0 else (MODEL_C if k == c else RED_C) for k in cond]
+        for start, length, color in style.runs(colors):
+            strip.broken_barh([(day[start] - 0.5, length)], (0, 1), color=color, lw=0)
+        strip.set_xlim(0.5, 120.5)
+        strip.set_ylim(0, 1)
+        strip.set_yticks([0.5], ["model says"], fontsize=8.5)
+        strip.grid(False)
+        for sp in strip.spines.values():
+            sp.set_visible(False)
+        strip.tick_params(axis="y", length=0)
+        strip.set_xticks(range(0, 121, 20))
+    panels[-1][1].set_xlabel("day")
+    handles = [Patch(color=MUTED, label="Model says healthy"), Patch(color=MODEL_C, label="Model names the fault"),
+               Patch(color=RED_C, label="Model names another fault"), Patch(color=style.BLUE_RAMP[0], label="Model alert raised"),
+               Patch(color=style.GRID, label="Fault severity")]
+    fig.legend(handles=handles, loc="lower center", ncol=5, bbox_to_anchor=(0.5, -0.02), handlelength=1.4)
+    style.save(fig, os.path.join(OUT, "life.svg"))
 
 
 def baseline_value():
@@ -290,10 +498,16 @@ if __name__ == "__main__":
     style.setup()
     make_banner()
     with tempfile.TemporaryDirectory() as tmp:
-        run_harness(tmp)
+        # A model for the life-of-a-machine figure: the one given, or the
+        # README's seed-1 model, trained here.
+        model = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else seed1_model(tmp)
+        run_harness(tmp, model)
         raw_traces(tmp)
         spectra(tmp)
         fingerprint_change(tmp)
+        life(tmp)
     warning_time()
+    detection_severity()
+    confusion()
     baseline_value()
     print("wrote", sorted(os.listdir(OUT)))
