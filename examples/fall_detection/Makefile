@@ -2,7 +2,7 @@ include ../../common.mk
 
 .PHONY: all clean
 
-all: train_rnn train_gru train_lstm test
+all: train_rnn train_gru train_lstm test replay crossval
 
 # Recursing into the top-level Makefile (rather than duplicating nn.o's
 # build rule here) keeps nn.c compiled in exactly one place regardless of
@@ -31,5 +31,11 @@ train_lstm: train_lstm.c fall_data.o ../../libnn.a
 test: test.c fall_data.o ../../libnn.a
 	$(CC) $(CFLAGS) -I../.. test.c fall_data.o ../../libnn.a $(LDFLAGS) -o $@
 
+crossval: crossval.c ../../libnn.a
+	$(CC) $(CFLAGS) -I../.. crossval.c ../../libnn.a $(LDFLAGS) -o $@
+
+replay: replay.c ../../libnn.a
+	$(CC) $(CFLAGS) -I../.. replay.c ../../libnn.a $(LDFLAGS) -o $@
+
 clean:
-	$(RM) fall_data.o train_rnn train_gru train_lstm test model.*
+	$(RM) fall_data.o train_rnn train_gru train_lstm test replay crossval model.*

@@ -12,7 +12,7 @@ Read in order, they also tell a story. Each example needs a little more memory, 
 |---|---|---|---|---|
 | 1 | [Character recognition](character_recognition/README.md) | CNN, with a plain FC baseline | Read a handwritten digit from a 28×28 image | 100K (CNN) / 109K (FC) |
 | 2 | [Gesture recognition](gesture_recognition/README.md) | RNN | Tell four gestures apart from a 32-sample burst of accelerometer readings | 388 |
-| 3 | [Fall detection](fall_detection/README.md) | RNN, GRU and LSTM, compared | Watch a continuous accelerometer stream and flag a fall, sample by sample | 337 / 977 / 1,297 |
+| 3 | [Fall detection](fall_detection/README.md) | RNN, GRU and LSTM; real recordings; runs on an STM32U585 | Watch a continuous accelerometer stream and flag a fall, sample by sample | 337 / 977 / 1,297 |
 | 4 | [Wake word detection](wake_word_detection/README.md) | CNN, with a GRU baseline | Decide whether a second of real speech is the wake word | 14.8K (CNN) / 5,121 (GRU) |
 | 5 | [Image classification](image_classification/README.md) | CNN | Tell a cat from a dog in an ordinary photo | 25K |
 | 6 | [Object detection](object_detection/README.md) | Fully convolutional CNN | Find and count every red cell, white cell and platelet in a blood smear | 16K |
@@ -31,7 +31,7 @@ Classifies a short burst of 3-axis accelerometer readings as still, shake, tilt 
 
 <a href="fall_detection/README.md"><img src="fall_detection/figures/banner.svg" alt="Example 03, Fall Detection" width="100%"></a>
 
-Continuously monitors a simulated accelerometer stream for a fall — a brief free fall, an impact, then a long stillness — and labels every timestep, as a fall-detection pendant must. It trains a plain RNN, a GRU and an LSTM on identical data and measures each over twenty runs: **all three caught every fall with no false alarms, every time** — the RNN trains fastest, the GRU is the most exact timestep by timestep.
+Watches a chest-worn accelerometer for a fall, one sample at a time, and runs on a real microcontroller, ST's STWIN.box, in **98 µs per sample** from a 5.2 KB model. Three recurrent layers (RNN, GRU, LSTM) all catch every fall on synthetic data, and then fail on real recordings of 17 people, alerting every time someone sits or lies down. Trained on the real recordings instead and tested on people it never saw, an LSTM **detects 89.6-92.5% of falls about half a second after impact, and alerts on 6.2-7.9% of fall-like everyday activities**, with every mistake broken down by activity.
 
 <a href="wake_word_detection/README.md"><img src="wake_word_detection/figures/banner.svg" alt="Example 04, Wake Word Detection" width="100%"></a>
 

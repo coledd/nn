@@ -8,7 +8,11 @@
 # small harness with a fixed seed); the charts plot the results the README
 # reports.
 #
-#   python3 tools/docs/fall_detection.py
+#   python3 tools/docs/fall_detection.py [--uci uci_chest.txt]
+#
+# The real-recordings figure (real.svg) needs the UCI dataset, converted
+# by the example's prepare_uci.py (README, appendix A), and is made only
+# with --uci.
 
 import os
 import subprocess
@@ -38,6 +42,35 @@ RUNS = {
     "LSTM": {"epochs": [57, 98, 39, 18, 67, 134, 23, 20, 95, 49, 97, 37, 24, 31, 140, 155, 66, 41, 25, 138],
              "accuracy": [99.24, 99.99, 99.97, 98.67, 100.00, 100.00, 99.17, 99.93, 100.00, 99.98,
                           100.00, 99.85, 98.65, 99.89, 99.99, 100.00, 99.96, 100.00, 98.89, 100.00]},
+}
+
+# Real recordings (UCI chest sensor), LSTM, NN_SEED=1: the share of each
+# activity's recordings that raised an alert. "synthetic": train_lstm's
+# model, run through replay. "real": crossval run, each subject scored by
+# the model trained without them.
+ACTIVITIES = [
+    (801, "walking forward"), (802, "walking backward"), (803, "jogging"), (804, "squatting, standing up"),
+    (805, "bending 90 degrees"), (806, "picking something up"), (807, "walking with a limp"),
+    (808, "stumbling, recovering"), (809, "tripping, walking on"), (810, "coughing or sneezing"),
+    (811, "sitting down hard: chair"), (812, "sitting down hard: sofa"), (813, "squatting as if to sit"),
+    (814, "sitting down hard: bed"), (815, "lying down on a bed"), (816, "rising from a bed"),
+    (901, "forward"), (902, "forward, arms out"), (903, "forward, onto the knees"), (904, "forward, knees, lying"),
+    (905, "forward, quick recovery"), (906, "forward, slow recovery"), (907, "forward, ending on right side"),
+    (908, "forward, ending on left side"), (909, "backward, ending sitting"), (910, "backward, ending lying"),
+    (911, "backward, ending on right side"), (912, "backward, ending on left side"), (913, "sideways, right"),
+    (914, "sideways, right, recovering"), (915, "sideways, left"), (916, "sideways, left, recovering"),
+    (917, "rolling out of bed"), (918, "off a podium"), (919, "fainting"), (920, "fainting, sliding down a wall"),
+]
+ALERTED = {
+    "synthetic": {801: 14.1, 802: 6.5, 803: 20.7, 804: 100.0, 805: 5.4, 806: 75.0, 807: 6.5, 808: 20.7, 809: 16.3,
+                  810: 1.1, 811: 100.0, 812: 100.0, 813: 100.0, 814: 100.0, 815: 100.0, 816: 100.0, 901: 100.0,
+                  902: 100.0, 903: 31.9, 904: 100.0, 905: 100.0, 906: 100.0, 907: 100.0, 908: 100.0, 909: 100.0,
+                  910: 100.0, 911: 100.0, 912: 100.0, 913: 100.0, 914: 100.0, 915: 100.0, 916: 100.0, 917: 100.0,
+                  918: 100.0, 919: 100.0, 920: 100.0},
+    "real": {801: 4.3, 802: 1.1, 803: 9.8, 804: 7.8, 805: 3.3, 806: 2.2, 807: 4.3, 808: 7.6, 809: 5.4, 810: 4.3,
+             811: 1.1, 812: 8.6, 813: 3.3, 814: 7.5, 815: 11.8, 816: 21.5, 901: 96.7, 902: 93.5, 903: 81.3,
+             904: 92.3, 905: 83.5, 906: 92.2, 907: 93.5, 908: 90.1, 909: 98.9, 910: 96.7, 911: 97.8, 912: 96.7,
+             913: 94.6, 914: 90.1, 915: 97.8, 916: 92.2, 917: 64.1, 918: 95.7, 919: 97.8, 920: 88.0},
 }
 
 HARNESS = r"""
@@ -134,10 +167,84 @@ def runs_figure():
     style.save(fig, os.path.join(OUT, "runs.svg"))
 
 
+def activities_figure():
+    """Per activity, how often each model alerted on real recordings."""
+    fig, axes = plt.subplots(1, 2, figsize=(11, 7.2))
+    series = [("synthetic", "Trained on synthetic data", MUTED), ("real", "Trained on real recordings", SERIES[0])]
+    groups = [(axes[0], [a for a in ACTIVITIES if a[0] < 900], "Daily activities: % that raised an alert",
+               "lower is better"),
+              (axes[1], [a for a in ACTIVITIES if a[0] >= 900], "Falls: % detected", "higher is better")]
+    for ax, acts, title, note in groups:
+        y = np.arange(len(acts))[::-1]
+        for k, (key, label, color) in enumerate(series):
+            ax.barh(y + (0.2 if k == 0 else -0.2), [ALERTED[key][a] for a, _ in acts], height=0.38, color=color,
+                    label=label)
+        ax.set_yticks(y, [name for _, name in acts], fontsize=8.5)
+        ax.set_xlim(0, 100)
+        ax.set_xticks([0, 25, 50, 75, 100], ["0%", "25%", "50%", "75%", "100%"])
+        ax.set_title(title, loc="left")
+        ax.text(1.0, -0.06, note, transform=ax.transAxes, ha="right", va="top", fontsize=8.5, color=INK_2)
+        ax.set_ylim(-0.7, len(acts) - 0.3)
+        ax.grid(axis="y", visible=False)
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", ncol=2, bbox_to_anchor=(0.5, -0.02))
+    fig.subplots_adjust(wspace=0.62, bottom=0.1)
+    style.save(fig, os.path.join(OUT, "activities.svg"))
+
+
+def read_recording(path, subject, activity, trial):
+    """One recording's samples from prepare_uci.py's output."""
+    want = f"recording {subject} {activity} {trial} "
+    with open(path) as f:
+        for line in f:
+            if line.startswith(want):
+                n = int(line.split()[-1])
+                return np.array([[float(v) for v in next(f).split()] for _ in range(n)])
+    raise SystemExit(f"{path}: no recording {subject} {activity} {trial}")
+
+
+def real_figure(path):
+    """The synthetic fall next to a real one, and a real jog: why the
+    synthetic test was too easy."""
+    seqs = sequences()
+    synthetic = np.linalg.norm(seqs[1][:, :3], axis=1)
+    fall = np.linalg.norm(read_recording(path, "101", 901, 1), axis=1)
+    jog = np.linalg.norm(read_recording(path, "101", 803, 1), axis=1)
+    fig, axes = plt.subplots(1, 3, figsize=(11, 3.6), sharey=True)
+    panels = [(synthetic, "Synthetic fall (fall_data.c)", SERIES[0], None),
+              (fall, "Real fall: forward, onto the floor", SERIES[1], 25.0),
+              (jog, "Real jogging: not a fall", MUTED, 25.0)]
+    for ax, (mag, title, color, rate) in zip(axes, panels):
+        if rate is None:
+            x = np.arange(len(mag))
+            ax.set_xlabel("timestep")
+        else:
+            # The 8 seconds around the largest jolt.
+            peak = int(np.argmax(mag))
+            lo = max(0, peak - 5 * int(rate))
+            mag = mag[lo:lo + 8 * int(rate)]
+            x = np.arange(len(mag)) / rate
+            ax.set_xlabel("seconds")
+        ax.plot(x, mag, color=color, lw=1.6)
+        ax.axhline(1.0, color=INK_2, lw=0.8, ls=":")
+        low = mag.min()
+        ax.axhline(low, color=INK_2, lw=0.8, ls="--")
+        ax.text(x[-1], low - 0.08, f"lowest {low:.2f} g", ha="right", va="top", fontsize=8.5, color=INK_2)
+        ax.set_title(title, loc="left")
+    axes[0].set_ylabel("|acceleration|, g")
+    axes[0].set_ylim(-0.4, 5.2)
+    fig.subplots_adjust(wspace=0.08)
+    style.save(fig, os.path.join(OUT, "real.svg"))
+
+
 if __name__ == "__main__":
+    import sys
     os.makedirs(OUT, exist_ok=True)
     style.setup()
     make_banner()
     stream_figure()
     runs_figure()
+    activities_figure()
+    if "--uci" in sys.argv:
+        real_figure(os.path.abspath(sys.argv[sys.argv.index("--uci") + 1]))
     print("wrote", sorted(os.listdir(OUT)))

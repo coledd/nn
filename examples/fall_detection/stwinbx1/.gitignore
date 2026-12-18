@@ -1,0 +1,6 @@
+*.elf
+*.map
+embed_model
+embed_model.tmp
+model_data.c.tmp
+trials/

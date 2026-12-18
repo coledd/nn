@@ -4,6 +4,7 @@
 .channels-*
 BCCD_Dataset-*.zip
 annotations.tar.gz
+crossval
 dataset
 dequantize
 export
