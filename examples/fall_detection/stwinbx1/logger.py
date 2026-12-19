@@ -33,7 +33,7 @@ with open(out, 'a', buffering=1) as log, open(out + '.alerts', 'a', buffering=1)
                 text = line.decode('ascii', 'replace').rstrip('\r')
                 stamp = datetime.datetime.now().strftime('%H:%M:%S.%f')[:-3]
                 log.write(f'{stamp} {text}\n')
-                if 'ALERT' in text or text.startswith(('# up is', '# model', '# calibrating')):
+                if 'ALERT' in text or text.startswith(('# up is', '# model', '# calibrating', '# measured')):
                     alerts.write(f'{stamp} {text}\n')
     except KeyboardInterrupt:
         pass

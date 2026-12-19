@@ -8,12 +8,12 @@
 // Trains and tests fall detectors on real recordings, leaving one subject
 // out at a time, so every result is on a person the model has never seen.
 //
-//   crossval run <recordings> <gru|lstm> [<model-prefix>]
+//   crossval run <recordings> <rnn|gru|lstm> [<model-prefix>]
 //       for each subject: trains a model on the others (two of them held
 //       out of training, to choose the epoch), then streams all of that
 //       subject's recordings through it, shuffled and back to back, as
 //       the device would see them. Prints the results by activity.
-//   crossval deploy <recordings> <gru|lstm> <model-file>
+//   crossval deploy <recordings> <rnn|gru|lstm> <model-file>
 //       trains the model to deploy, on every subject
 //
 // <recordings> is prepare_uci.py's output (replay.c's format): the chest
@@ -88,8 +88,15 @@ static void rotate_onto_z(float g[3], float *xyz, int n)
   // axis = u x z = (u1, -u0, 0); cos = u2
   float ax = u[1], ay = -u[0];
   float s = sqrtf(ax * ax + ay * ay), c = u[2];
-  if (s < 1e-6f)
+  if (s < 1e-6f) {
+    // Already up, or exactly upside down: half a turn about x.
+    if (c < 0)
+      for (int t = 0; t < n; t++) {
+        xyz[3 * t + 1] = -xyz[3 * t + 1];
+        xyz[3 * t + 2] = -xyz[3 * t + 2];
+      }
     return;
+  }
   ax /= s;
   ay /= s;
   float k = 1.0f - c;
@@ -261,7 +268,9 @@ static bool train(layer_type_t type, int test, const char *model_path, bool verb
 
   nn_t *nn = nn_init();
   nn_add_layer(nn, LAYER_TYPE_INPUT, 3, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
-  nn_add_layer(nn, type, HIDDEN_UNITS, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  // A plain RNN applies its activation; the gated layers' are fixed.
+  nn_add_layer(nn, type, HIDDEN_UNITS,
+               type == LAYER_TYPE_RNN ? ACTIVATION_FUNCTION_TYPE_TANH : ACTIVATION_FUNCTION_TYPE_NONE, NULL);
   nn_add_layer(nn, LAYER_TYPE_OUTPUT, 1, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
 
   static float xyz[3 * MAX_SAMPLES], label[MAX_SAMPLES];
@@ -446,12 +455,20 @@ static int run_all(layer_type_t type, const char *prefix)
   return 0;
 }
 
+// The recurrent layer named on the command line, or LAYER_TYPE_INPUT
+// (never a recurrent one) for anything else.
+static layer_type_t architecture(const char *name)
+{
+  return strcmp(name, "rnn") == 0 ? LAYER_TYPE_RNN : strcmp(name, "gru") == 0 ? LAYER_TYPE_GRU :
+         strcmp(name, "lstm") == 0 ? LAYER_TYPE_LSTM : LAYER_TYPE_INPUT;
+}
+
 int main(int argc, char *argv[])
 {
   if (argc >= 4 && argc <= 5 && strcmp(argv[1], "run") == 0) {
-    layer_type_t type = strcmp(argv[3], "gru") == 0 ? LAYER_TYPE_GRU : LAYER_TYPE_LSTM;
-    if (strcmp(argv[3], "gru") != 0 && strcmp(argv[3], "lstm") != 0) {
-      fprintf(stderr, "Error: architecture must be gru or lstm\n");
+    layer_type_t type = architecture(argv[3]);
+    if (type == LAYER_TYPE_INPUT) {
+      fprintf(stderr, "Error: architecture must be rnn, gru or lstm\n");
       return 1;
     }
     example_seed();
@@ -459,17 +476,17 @@ int main(int argc, char *argv[])
     return run_all(type, argc == 5 ? argv[4] : "model_crossval");
   }
   if (argc == 5 && strcmp(argv[1], "deploy") == 0) {
-    if (strcmp(argv[3], "gru") != 0 && strcmp(argv[3], "lstm") != 0) {
-      fprintf(stderr, "Error: architecture must be gru or lstm\n");
+    if (architecture(argv[3]) == LAYER_TYPE_INPUT) {
+      fprintf(stderr, "Error: architecture must be rnn, gru or lstm\n");
       return 1;
     }
     example_seed();
     load(argv[2]);
     printf("Training on all %d subjects; validation subjects %s and %s\n", num_subjects, subjects[0], subjects[1]);
-    return train(strcmp(argv[3], "gru") == 0 ? LAYER_TYPE_GRU : LAYER_TYPE_LSTM, -1, argv[4], true) ? 0 : 1;
+    return train(architecture(argv[3]), -1, argv[4], true) ? 0 : 1;
   }
-  printf("Usage: %s run <recordings> <gru|lstm> [<model-prefix>]\n", argv[0]);
-  printf("       %s deploy <recordings> <gru|lstm> <model-file>\n", argv[0]);
+  printf("Usage: %s run <recordings> <rnn|gru|lstm> [<model-prefix>]\n", argv[0]);
+  printf("       %s deploy <recordings> <rnn|gru|lstm> <model-file>\n", argv[0]);
   printf("  run    : for each subject, trains a model without them and scores it on them\n");
   printf("  deploy : trains the model to deploy, on every subject\n");
   return 1;

@@ -43,6 +43,9 @@ typedef enum {
 } nn_error_t;
 
 typedef enum {
+  // Outputs 0, with a derivative of 0. For layers whose activation is
+  // ignored: INPUT, LSTM and GRU. nn_add_layer() rejects it on every other
+  // layer type, which it would silence; for a pass-through, use LINEAR.
   ACTIVATION_FUNCTION_TYPE_NONE = 0,
   ACTIVATION_FUNCTION_TYPE_LINEAR,
   ACTIVATION_FUNCTION_TYPE_RELU,
@@ -413,6 +416,11 @@ typedef struct {
   // reshapes the model, like the mini-batch sums above. Never saved.
   uint32_t bptt_depth;
   struct nn_bptt_layer **bptt;
+  // Gradient clipping, set by nn_set_gradient_clip(): the most an update's
+  // gradient may measure (its Euclidean length over every weight and bias)
+  // before it's scaled down to that. 0, nn_init()'s default, never clips.
+  // Never saved.
+  float grad_clip;
   // Non-NULL only for a model returned by nn_load_model_inplace(): the two
   // activation buffers every non-recurrent layer's neuron[]/preact[] point
   // into, alternating layer by layer, instead of each layer owning its own
@@ -642,5 +650,19 @@ nn_error_t nn_train_flush(nn_t *nn, float rate);
 // buffer the size of its weights. Returns NN_ERROR_INVALID_ARGUMENT for
 // depth < 1, and NN_ERROR_READ_ONLY_MODEL on an immutable model.
 nn_error_t nn_set_bptt_depth(nn_t *nn, int depth);
+// Clips each update's gradient to a length of at most max_norm: when the
+// gradient of every weight and bias together (its Euclidean length) is
+// longer, all of it is scaled down by the same factor before the optimizer
+// sees it, so the update keeps its direction. One sample at a time, that's
+// each nn_train() call's gradient; mini-batching, the batch's mean. Its
+// use is in recurrent training under nn_set_bptt_depth(), where a gradient
+// summed over many timesteps can grow without bound once the recurrent
+// weights do, and one such update can send them to infinity: GRU training
+// on real accelerometer data at depth 25 did, within 120 recordings,
+// without it. 0, the default, never clips, and training is exactly as
+// without this call. Not saved with a model. Returns
+// NN_ERROR_INVALID_ARGUMENT for a negative or non-finite max_norm, and
+// NN_ERROR_READ_ONLY_MODEL on an immutable model.
+nn_error_t nn_set_gradient_clip(nn_t *nn, float max_norm);
 
 #endif /* NN_H */

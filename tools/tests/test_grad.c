@@ -21,9 +21,18 @@
 // 2. Full backpropagation through time: with nn_set_bptt_depth() and
 //    nn_set_batch_size() both set to a sequence's length, the one update
 //    at its end must be the gradient of the whole sequence's error,
-//    averaged over its timesteps, for RNN, LSTM, and GRU.
+//    averaged over its timesteps, for RNN, LSTM, and GRU. And truncated
+//    BPTT, a depth shorter than the sequence, where each timestep's
+//    gradient reaches back only depth - 1 timesteps: it must be the
+//    gradient of each timestep's error as computed from the true hidden
+//    state depth timesteps earlier, held fixed.
 // 3. Mini-batches: a batch of the same sample twice must update exactly as
 //    one sample does, and so must one sample flushed with nn_train_flush().
+// 4. Gradient clipping: with nn_set_gradient_clip() below an update's
+//    length, the update must be the unclipped one scaled to that length;
+//    above it, the unclipped one exactly. One sample at a time (including
+//    a timestep with BPTT history) and mini-batched, over CNN, FC and the
+//    three recurrent layers.
 
 #include <math.h>
 #include "nn.h"
@@ -349,6 +358,78 @@ static void check_cnn_padded(void)
   nn_free(nn);
 }
 
+// The tests below use models of at most a few hundred parameters, and
+// arrays this size: MAX_PARAMS of each wouldn't fit a microcontroller's
+// RAM alongside the rest.
+#define MAX_SMALL_PARAMS 600
+
+// Truncated BPTT's reference: the sequence's error with *p set to value,
+// where each timestep t's error is computed by running the recurrent layer
+// (layer 1, reading the input) from the hidden state it had, with *p
+// unperturbed, just before timestep t - depth + 1. So *p's effect reaches
+// back only depth timesteps, as truncated BPTT's gradient does.
+#define MAX_HIDDEN 16
+static double truncated_error(nn_t *nn, sequence_t *s, int depth, float *p, float value)
+{
+  const size_t bytes = nn->width[1] * sizeof(float);
+  const bool lstm = nn->layer_type[1] == LAYER_TYPE_LSTM;
+  static float h[MAX_STEPS][MAX_HIDDEN], c[MAX_STEPS][MAX_HIDDEN];
+  nn_reset_state(nn);
+  for (int t = 0; t < s->steps; t++) {
+    nn_error(nn, s->in[t], s->target[t]);
+    memcpy(h[t], nn->neuron[1], bytes);
+    if (lstm)
+      memcpy(c[t], nn->lstm_cell[1], bytes);
+  }
+  const float saved = *p;
+  *p = value;
+  double e = 0.0;
+  for (int t = 0; t < s->steps; t++) {
+    const int start = t - depth + 1;
+    nn_reset_state(nn);
+    if (start > 0) {
+      memcpy(nn->neuron[1], h[start - 1], bytes);
+      if (lstm)
+        memcpy(nn->lstm_cell[1], c[start - 1], bytes);
+    }
+    for (int k = start > 0 ? start : 0; k < t; k++)
+      nn_error(nn, s->in[k], s->target[k]);
+    e += nn_error(nn, s->in[t], s->target[t]);
+  }
+  *p = saved;
+  return e;
+}
+
+// Truncated BPTT: one update over a whole sequence (batch_size == steps),
+// backpropagating depth timesteps, against truncated_error()'s finite
+// differences.
+static void check_truncated(const char *what, nn_t *nn, sequence_t *s, int depth)
+{
+  static param_t params[MAX_SMALL_PARAMS];
+  static float before[MAX_SMALL_PARAMS], lib[MAX_SMALL_PARAMS];
+  const int n = list_params(nn, params, MAX_SMALL_PARAMS);
+  CHECK(n < MAX_SMALL_PARAMS && nn->width[1] <= MAX_HIDDEN && nn_set_batch_size(nn, s->steps) == NN_ERROR_NONE &&
+            nn_set_bptt_depth(nn, depth) == NN_ERROR_NONE,
+        "%s: couldn't set up the model", what);
+  for (int i = 0; i < n; i++)
+    before[i] = *params[i].p;
+  nn_reset_state(nn);
+  for (int t = 0; t < s->steps; t++)
+    nn_train(nn, s->in[t], s->target[t], 1.0f);
+  for (int i = 0; i < n; i++) {
+    lib[i] = -(*params[i].p - before[i]);
+    *params[i].p = before[i];
+  }
+  worst_reset();
+  for (int i = 0; i < n; i++) {
+    const float v = *params[i].p;
+    const double up = truncated_error(nn, s, depth, params[i].p, v + H);
+    const double down = truncated_error(nn, s, depth, params[i].p, v - H);
+    worst_add(params[i].layer, params[i].bias, i, lib[i], (float)((up - down) / (2.0 * H) / s->steps));
+  }
+  worst_report(what, nn);
+}
+
 static void check_recurrent(void)
 {
   const layer_type_t types[3] = {LAYER_TYPE_RNN, LAYER_TYPE_LSTM, LAYER_TYPE_GRU};
@@ -377,6 +458,21 @@ static void check_recurrent(void)
     check_gradients(what, nn, &s);
     nn_free(nn);
   }
+  // Each alone again, with BPTT truncated short of the sequence, so its
+  // history wraps around.
+  for (int t = 0; t < 3; t++)
+    for (int depth = 2; depth <= 3; depth++) {
+      srand(1);
+      nn = nn_init();
+      add(nn, LAYER_TYPE_INPUT, 3, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+      add(nn, types[t], 4, ACTIVATION_FUNCTION_TYPE_TANH, NULL);
+      add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+      s = make_sequence(nn, MAX_STEPS, 2, false);
+      char what[64];
+      snprintf(what, sizeof(what), "%s, BPTT truncated to %d of %d timesteps", names[t], depth, MAX_STEPS);
+      check_truncated(what, nn, &s, depth);
+      nn_free(nn);
+    }
 }
 
 // DROPOUT. Its masks are random, so finite differences of nn (whose
@@ -779,6 +875,113 @@ static void check_batches(void)
   }
 }
 
+// The update nn_train() makes for the last of `steps` timesteps of s, from
+// a reset state and the weights in before[], with the clip limit set to
+// clip for that last timestep only (and to 0 for the ones before it).
+// Fills update[], puts the weights back, and returns the update's length.
+static double last_update(nn_t *nn, sequence_t *s, int steps, param_t *params, int n, const float *before,
+                          float clip, float *update)
+{
+  static float start[MAX_SMALL_PARAMS];
+  for (int i = 0; i < n; i++)
+    *params[i].p = before[i];
+  nn_reset_state(nn);
+  nn_set_gradient_clip(nn, 0.0f);
+  for (int t = 0; t < steps - 1; t++)
+    nn_train(nn, s->in[t], s->target[t], 1.0f);
+  for (int i = 0; i < n; i++)
+    start[i] = *params[i].p;
+  nn_set_gradient_clip(nn, clip);
+  nn_train(nn, s->in[steps - 1], s->target[steps - 1], 1.0f);
+  double norm2 = 0.0;
+  for (int i = 0; i < n; i++) {
+    update[i] = *params[i].p - start[i];
+    norm2 += (double)update[i] * update[i];
+    *params[i].p = before[i];
+  }
+  nn_set_gradient_clip(nn, 0.0f);
+  return sqrt(norm2);
+}
+
+// Clipping's checks on one model (see 4 above), training steps timesteps
+// one at a time (update after the last), or, if batched, as one batch.
+static void check_clip_model(const char *what, nn_t *nn, sequence_t *s, int steps, bool batched)
+{
+  static param_t params[MAX_SMALL_PARAMS];
+  static float before[MAX_SMALL_PARAMS], plain[MAX_SMALL_PARAMS], clipped[MAX_SMALL_PARAMS];
+  const int n = list_params(nn, params, MAX_SMALL_PARAMS);
+  CHECK(n < MAX_SMALL_PARAMS, "%s: too many parameters", what);
+  for (int i = 0; i < n; i++)
+    before[i] = *params[i].p;
+  double len;
+  if (batched) {
+    // One batch of all the steps: last_update() with steps 1 would apply
+    // nothing, so train the batch directly, each time from the same start.
+    CHECK(nn_set_batch_size(nn, steps) == NN_ERROR_NONE, "%s: couldn't set the batch size", what);
+    float *outs[2] = {plain, clipped};
+    len = 0.0;
+    for (int pass = 0; pass < 2; pass++) {
+      for (int i = 0; i < n; i++)
+        *params[i].p = before[i];
+      nn_set_gradient_clip(nn, pass ? (float)(0.5 * len) : 0.0f);
+      nn_reset_state(nn);
+      for (int t = 0; t < steps; t++)
+        nn_train(nn, s->in[t], s->target[t], 1.0f);
+      double norm2 = 0.0;
+      for (int i = 0; i < n; i++) {
+        outs[pass][i] = *params[i].p - before[i];
+        norm2 += (double)outs[pass][i] * outs[pass][i];
+        *params[i].p = before[i];
+      }
+      if (!pass)
+        len = sqrt(norm2);
+    }
+    nn_set_gradient_clip(nn, 0.0f);
+  } else {
+    len = last_update(nn, s, steps, params, n, before, 0.0f, plain);
+    last_update(nn, s, steps, params, n, before, (float)(0.5 * len), clipped);
+  }
+  CHECK(len > 1e-3, "%s: the test's update is too small to clip (%g)", what, len);
+  float worst = 0.0f;
+  for (int i = 0; i < n; i++)
+    worst = fmaxf(worst, fabsf(clipped[i] - 0.5f * plain[i]) / (1e-6f + 1e-3f * fabsf(plain[i])));
+  CHECK(worst <= 1.0f, "%s: clipped to half its length, the update isn't half the unclipped one", what);
+  // A limit above the update's length changes nothing, bit for bit.
+  if (!batched) {
+    last_update(nn, s, steps, params, n, before, (float)(2.0 * len), clipped);
+    CHECK(memcmp(clipped, plain, (size_t)n * sizeof(float)) == 0, "%s: a limit above the update changed it", what);
+  }
+}
+
+static void check_clipping(void)
+{
+  // CNN, then FC, then the three recurrent layers stacked.
+  srand(1);
+  cnn_t conv = {4, 4, 1, 5, 3, 1, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+  nn_t *nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 16, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &conv);
+  add(nn, LAYER_TYPE_FC, 5, ACTIVATION_FUNCTION_TYPE_TANH, NULL);
+  add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  sequence_t s = make_sequence(nn, 2, 3, false);
+  check_clip_model("clipping, CNN and FC, one sample", nn, &s, 1, false);
+  check_clip_model("clipping, CNN and FC, a batch of 2", nn, &s, 2, true);
+  nn_free(nn);
+  srand(1);
+  nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 3, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  add(nn, LAYER_TYPE_GRU, 4, ACTIVATION_FUNCTION_TYPE_TANH, NULL);
+  add(nn, LAYER_TYPE_LSTM, 3, ACTIVATION_FUNCTION_TYPE_TANH, NULL);
+  add(nn, LAYER_TYPE_RNN, 3, ACTIVATION_FUNCTION_TYPE_TANH, NULL);
+  add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  s = make_sequence(nn, MAX_STEPS, 3, false);
+  check_clip_model("clipping, GRU, LSTM and RNN, one timestep", nn, &s, 1, false);
+  nn_set_bptt_depth(nn, 3);
+  check_clip_model("clipping, GRU, LSTM and RNN, BPTT depth 3, timestep 4", nn, &s, MAX_STEPS, false);
+  check_clip_model("clipping, GRU, LSTM and RNN, BPTT depth 3, a batch of 4", nn, &s, MAX_STEPS, true);
+  nn_free(nn);
+}
+
 int main(int argc, char *argv[])
 {
   (void)argc;
@@ -789,5 +992,6 @@ int main(int argc, char *argv[])
   check_dropout();
   check_batches();
   check_optimizers();
+  check_clipping();
   return test_finish(argv[0]);
 }

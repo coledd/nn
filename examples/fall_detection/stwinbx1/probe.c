@@ -24,7 +24,8 @@ int main(void)
     return 1;
   }
   printf("# ISM330DHCX found (WHO_AM_I 0x%02X), accelerometer at %d Hz, +-16 g\n", id, IMU_RATE_HZ);
-  printf("# INTERNAL_FREQ_FINE %d: the sensor's clock is %+.1f%% off nominal\n", imu_freq_fine, 0.15 * imu_freq_fine);
+  printf("# INTERNAL_FREQ_FINE %d: by its trim register, the sensor's clock is %+.1f%% off nominal\n", imu_freq_fine,
+         0.15 * imu_freq_fine);
   uint32_t start = board_cycles();
   for (int n = 1;; n++) {
     float a[3];

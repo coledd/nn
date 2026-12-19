@@ -9,7 +9,7 @@
 | **Task** | Continuous classification of a 3-axis accelerometer stream, one sample at a time: everyday activity, or a fall |
 | **Data** | Real: the chest sensor of the UCI "Simulated Falls and Daily Living Activities" dataset (17 people, 3,302 recordings at 25 Hz). Synthetic: `fall_data.[ch]`, to introduce the method |
 | **Model** | One recurrent layer of 16 units (GRU or LSTM; a plain RNN on synthetic data only) → sigmoid; 977 / 1,297 parameters |
-| **Hardware** | STEVAL-STWINBX1 (STWIN.box): STM32U585 Cortex-M33 at 160 MHz, ISM330DHCX accelerometer at 26 Hz. 98 µs and 5.2 KB of flash per model; 0.25% of the processor's time |
+| **Hardware** | STEVAL-STWINBX1 (STWIN.box): STM32U585 Cortex-M33 at 160 MHz, ISM330DHCX accelerometer, resampled to 25 Hz. 98 µs and 5.2 KB of flash per prediction; 0.25% of the processor's time |
 | **Result** | On people it never saw: 89.6-92.5% of falls detected, 6.2-7.9% of everyday activities alerted (LSTM, three training seeds) |
 
 ## 1. The problem
@@ -153,41 +153,53 @@ On synthetic data, each architecture was trained and tested twenty times, with s
 
 **The GRU caught slightly more falls.** In each of the three seeds, the GRU detected 1-4 points more falls than the LSTM, and it is the smaller model (977 parameters against 1,297). Their false alerts overlap (GRU 5.1-9.1%, LSTM 6.2-7.9%). The board runs the LSTM because, of the two models trained on all 17 people, it made far fewer mistakes on its two validation people (10, against the GRU's 28); with only two people to judge by, that choice is close, and `make MODEL=` puts either on the board.
 
-**A plain RNN didn't learn on real data.** With this library's default of backpropagating through one timestep, it settled on never alerting, at its synthetic-data learning rate and at a fifth of it. Why isn't established; one plausible reason is that the gated layers' gates let them average over recent samples even without gradients through time, and an RNN's single tanh step can't. Backpropagating through 25 timesteps (`nn_set_bptt_depth()`) didn't help the RNN, and made the GRU's weights overflow.
+**A plain RNN learns, but not well enough.** Trained and scored the same way (`crossval run uci_chest.txt rnn`, seed 1), it detects 61.5% of falls, and alerts on 28.7% of everyday activities, 51 an hour: a single tanh layer of 16 units, updated one timestep back, doesn't hold enough of a fall's history. The gates are what make the GRU and LSTM work here.
+
+**Backpropagating further back made it worse.** All of the above trains each timestep's error one timestep back, the library's default. Taking it back 25 timesteps, a second of history (`nn_set_bptt_depth(nn, 25)`), needs gradient clipping (`nn_set_gradient_clip(nn, 1)`): without it, the GRU's gradient summed over 25 timesteps grew with its weights until one update sent them to infinity, within 120 recordings. With both, seed 1, scored the same way:
+
+| Seed 1 | 1 timestep back: falls / everyday alerted | 25 timesteps back, clipped |
+|---|---|---|
+| RNN | 61.5% / 28.7% | 75.4% / 13.9% |
+| GRU | 93.4% / 7.7% | 87.1% / 15.3% |
+| LSTM | 91.7% / 6.5% | 84.7% / 15.7% |
+
+Only the RNN improved, and it stays far behind. On the two validation people, all three had looked better with 25 timesteps (the LSTM made 3 mistakes instead of 10): two people weren't enough to judge by, which is why every comparison here is on all 17.
 
 ## 7. Running on the STWIN.box
 
 [`stwinbx1/`](stwinbx1) is the firmware, built on the device benchmark's startup code, clock and console ([`tools/bench/device`](../../tools/bench/device/README.md)) and written against the registers directly, without ST's HAL. `make flash` builds it and flashes it through an STLINK-V3 on the board's STDC14 connector; `make monitor` prints its console (the STLINK's virtual serial port, 115200 baud). It does what `crossval` does, one sample at a time:
 
 1. **Boot.** Loads the model straight from flash (`nn_load_model_inplace()`, no copy in RAM), runs a fixed test sequence through it and compares the result with the desktop's, and times it.
-2. **Calibration.** The wearer stands still and upright for two seconds, with the orange LED on. The average acceleration is "up": every later sample is rotated so that up reads +1 g on z.
-3. **Monitoring** (green LED blinking). Each sample goes through `nn_predict()`; an output at or above 0.5 for 13 samples in a row raises an alert, which is printed and lights the orange LED for 10 seconds, and the network's state is reset. Every sample, and the network's output, is printed too, so the console log is also a recording.
+2. **Calibration.** The wearer stands still and upright for two seconds, with the orange LED on. The average acceleration is "up": every later sample is rotated so that up reads +1 g on z. The same samples, timed by the cycle counter, give the sensor's real sample rate.
+3. **Resampling.** From the measured rate to the dataset's 25 Hz, by linear interpolation between the sensor's samples either side, so the network sees movement at the speed it learned it.
+4. **Monitoring** (green LED blinking). Each resampled sample goes through `nn_predict()`; an output at or above 0.5 for 13 samples in a row raises an alert, which is printed and lights the orange LED for 10 seconds, and the network's state is reset. Every resampled sample, and the network's output, is printed too, so the console log is also a 25 Hz recording.
 
 The accelerometer is the ISM330DHCX, on an SPI bus it shares with three other sensors. Its pins and bus settings come from ST's board support package for the STWIN.box; the firmware drives the bus by toggling the pins, which at 26 samples a second costs nothing. It's set to 26 Hz, its nearest rate to the dataset's 25, and ±16 g, enough for any impact.
 
 ```
 # switching to 160 MHz
 # fall monitor: STEVAL-STWINBX1 (STM32U585), 160 MHz, instruction cache on
-# model: 5240 bytes in flash, check ok (board 0.002557, desktop 0.002557), 15667 cycles per prediction (97.9 us)
-# ISM330DHCX at 26 Hz (its own clock is +5.2% off nominal)
+# model: 5240 bytes in flash, check ok (board 0.002557, desktop 0.002557), 15704 cycles per prediction (98.2 us)
+# ISM330DHCX set to 26 Hz (its trim register says +5.2% off)
 # calibrating: stand still and upright for 2 seconds
-# up is (-0.137, 0.076, 1.035) g in the sensor's axes; monitoring
+# measured 28.28 samples/s (+8.8%); resampling to 25
+# up is (-0.140, 0.040, 1.038) g in the sensor's axes; monitoring
 # t x y z p
-0 0.000 0.000 1.046 0.025
-1 0.000 0.000 1.047 0.009
-2 0.000 -0.000 1.047 0.005
+0 0.000 -0.001 1.047 0.025
+1 -0.001 -0.001 1.049 0.009
+2 0.000 -0.000 1.048 0.005
 ...
 ```
 
 | On the STWIN.box | |
 |---|---|
 | Model | LSTM, 16 units, 1,297 parameters: 5,240 bytes in flash (inplace format, 32-bit floats) |
-| One prediction | 15,667 cycles: 98 µs at 160 MHz |
-| Processor time at 26 samples a second | 0.25% |
+| One prediction | 15,704 cycles: 98 µs at 160 MHz |
+| Processor time at 25 predictions a second | 0.25% |
 | Firmware | 56 KB of flash, including the model and the library |
 | Board's result for the test sequence | the same as the desktop's, to 6 decimal places |
 
-**Two clocks are off.** The ISM330DHCX reports its own clock error (its `INTERNAL_FREQ_FINE` register): +5.2% on this board, so it really samples at about 27.4 Hz. The training augmentation's ±10% time stretch covers that. Timed against the microcontroller's cycle counter, it measured 8.8% fast, which puts the microcontroller's own clock, a PLL from its internal 4 MHz oscillator, about 3.4% slow; cycle counts are unaffected, but times in microseconds here and in the device benchmark are about 3% short.
+**The sensor runs fast.** Set to 26 Hz, this board's ISM330DHCX delivers 28.3-28.4 samples a second, 9% fast; the firmware measures it while calibrating. That's timed against the microcontroller's clock, which agrees with the board's 16 MHz crystal to within 0.05% (`probe` run both ways). The sensor's trim register (`INTERNAL_FREQ_FINE`) accounts for only +5.2% of it. Fed to the network directly, 28.3 samples a second would be 13% more samples per second of motion than it learned from, beyond the training augmentation's ±10% time stretch, and the 13-sample alert hold would last 0.46 seconds instead of 0.52. So the firmware resamples to 25 Hz at the rate it measured; its console then runs at 25.05 lines a second against the computer's clock, the rest being the sensor's drift since it was timed. The rate drifts a little with temperature (28.28-28.36 samples a second over an afternoon), well within the ±10% stretch.
 
 **Not yet tested worn.** The firmware runs and computes what the desktop does, but how well it detects falls on someone wearing the board, with this board's sensor rather than the dataset's, hasn't been measured. `stwinbx1/logger.py` records a session from the console with timestamps for that: the console log, labeled with what the wearer did, is a recording `replay` can score.
 

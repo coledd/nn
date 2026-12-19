@@ -6,23 +6,29 @@
  */
 
 // The fall detector, running on the STWIN.box: the ISM330DHCX
-// accelerometer at 26 Hz into the recurrent network trained on real
-// recordings (../crossval.c), one nn_predict() per sample.
+// accelerometer, resampled to the 25 Hz the network was trained at, into
+// the recurrent network trained on real recordings (../crossval.c), one
+// nn_predict() per sample.
 //
 //   1. Boot: checks the network computes on the board what it did on the
 //      desktop (model_data.h), and prints how long a prediction takes.
 //   2. Calibration: the wearer stands still and upright for two seconds
 //      (orange LED on). The average acceleration is "up"; every later
-//      sample is rotated so that up reads +1 g on z, as in training.
-//   3. Monitoring (green LED blinking): an alert once the network's output
+//      sample is rotated so that up reads +1 g on z, as in training. The
+//      same samples, timed by the cycle counter, give the sensor's real
+//      rate: set to 26 Hz, it can be ten percent off.
+//   3. Resampling: from that rate to MODEL_RATE_HZ, by linear
+//      interpolation between the two samples either side, so the network
+//      sees movement at the speed it learned it.
+//   4. Monitoring (green LED blinking): an alert once the network's output
 //      has been at or above 0.5 for HOLD_SAMPLES in a row, about half a
 //      second. The alert is printed and lights the orange LED for ten
 //      seconds, and the network's state is reset, as it would be once the
 //      alert had been handled.
 //
-// Every sample is printed as "t x y z p" (calibrated acceleration in g,
-// and the network's output), so the console log is also a recording that
-// ../replay can run on the desktop.
+// Every resampled sample is printed as "t x y z p" (calibrated
+// acceleration in g, and the network's output), so the console log is
+// also a 25 Hz recording that ../replay can run on the desktop.
 
 #include <math.h>
 #include <stdio.h>
@@ -32,10 +38,11 @@
 #include "model_data.h"
 #include "nn.h"
 
-#define HOLD_SAMPLES 13           // output >= 0.5 for this many samples in a row: an alert
+#define MODEL_RATE_HZ 25          // the training recordings' rate
+#define HOLD_SAMPLES 13           // output >= 0.5 for this many samples in a row (0.52 s): an alert
 #define SETTLE_SAMPLES IMU_RATE_HZ // discarded after power-up: the first are stale
 #define CALIBRATION_SAMPLES (2 * IMU_RATE_HZ)
-#define ALERT_LED_SAMPLES (10 * IMU_RATE_HZ)
+#define ALERT_LED_SAMPLES (10 * MODEL_RATE_HZ)
 
 static float rotation[3][3];
 
@@ -46,7 +53,9 @@ static void set_rotation(const float g[3])
   float u[3] = {g[0] / norm, g[1] / norm, g[2] / norm};
   float ax = u[1], ay = -u[0], s = sqrtf(ax * ax + ay * ay), c = u[2];
   if (s < 1e-6f) {
-    float identity[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, c < 0 ? -1.0f : 1.0f}};
+    // Already up, or exactly upside down: half a turn about x.
+    const float f = c < 0 ? -1.0f : 1.0f;
+    float identity[3][3] = {{1, 0, 0}, {0, f, 0}, {0, 0, f}};
     memcpy(rotation, identity, sizeof(rotation));
     return;
   }
@@ -92,43 +101,68 @@ int main(void)
   printf("# model: %u bytes in flash, check %s (board %.6f, desktop %.6f), %lu cycles per prediction (%.1f us)\n",
          (unsigned)model_size, ok ? "ok" : "MISMATCH", (double)out, (double)model_check_expected,
          (unsigned long)(cycles / MODEL_CHECK_STEPS), 1e6 * (double)cycles / MODEL_CHECK_STEPS / (double)hz);
-  printf("# ISM330DHCX at %d Hz (its own clock is %+.1f%% off nominal)\n", IMU_RATE_HZ, 0.15 * imu_freq_fine);
+  printf("# ISM330DHCX set to %d Hz (its trim register says %+.1f%% off)\n", IMU_RATE_HZ, 0.15 * imu_freq_fine);
 
   float a[3];
   for (int t = 0; t < SETTLE_SAMPLES; t++)
     imu_read(a);
   printf("# calibrating: stand still and upright for 2 seconds\n");
   led_orange(true);
+  // The calibration samples also time the sensor against the cycle
+  // counter: its real rate can be several percent off what it was set to.
   float g[3] = {0};
+  uint32_t first = 0;
   for (int t = 0; t < CALIBRATION_SAMPLES; t++) {
     imu_read(a);
+    if (t == 0)
+      first = board_cycles();
     for (int k = 0; k < 3; k++)
       g[k] += a[k] / CALIBRATION_SAMPLES;
   }
+  double rate = (double)(CALIBRATION_SAMPLES - 1) * (double)hz / (double)(board_cycles() - first);
   set_rotation(g);
   led_orange(false);
+  printf("# measured %.2f samples/s (%+.1f%%); resampling to %d\n", rate, 100.0 * (rate / IMU_RATE_HZ - 1.0),
+         MODEL_RATE_HZ);
+  if (!(rate > 0.5 * IMU_RATE_HZ && rate < 2.0 * IMU_RATE_HZ)) {
+    printf("# that can't be right; using the nominal %d\n", IMU_RATE_HZ);
+    rate = IMU_RATE_HZ;
+  }
+  // Sensor samples per resampled one.
+  const float step = (float)(rate / MODEL_RATE_HZ);
   printf("# up is (%.3f, %.3f, %.3f) g in the sensor's axes; monitoring\n", (double)g[0], (double)g[1], (double)g[2]);
   printf("# t x y z p\n");
 
   nn_reset_state(nn);
   int run = 0, alert_led = 0, alerts = 0;
-  for (unsigned long t = 0;; t++) {
-    imu_read(a);
-    float x[3];
-    for (int i = 0; i < 3; i++)
-      x[i] = rotation[i][0] * a[0] + rotation[i][1] * a[1] + rotation[i][2] * a[2];
-    float p = nn_predict(nn, x)[0];
-    printf("%lu %.3f %.3f %.3f %.3f\n", t, (double)x[0], (double)x[1], (double)x[2], (double)p);
-    run = p >= 0.5f ? run + 1 : 0;
-    if (run >= HOLD_SAMPLES) {
-      printf("# FALL ALERT %d at t=%lu (%.1f s)\n", ++alerts, t, (double)t / IMU_RATE_HZ);
-      alert_led = ALERT_LED_SAMPLES;
-      run = 0;
-      nn_reset_state(nn);
+  // The resampler: prev and cur are consecutive sensor samples, and the
+  // next resampled one falls at pos between them (0 at prev, 1 at cur).
+  float prev[3], cur[3];
+  imu_read(prev);
+  float pos = 0.0f;
+  for (unsigned long t = 0;;) {
+    imu_read(cur);
+    for (; pos < 1.0f; pos += step, t++) {
+      float r[3], x[3];
+      for (int i = 0; i < 3; i++)
+        r[i] = prev[i] + (cur[i] - prev[i]) * pos;
+      for (int i = 0; i < 3; i++)
+        x[i] = rotation[i][0] * r[0] + rotation[i][1] * r[1] + rotation[i][2] * r[2];
+      float p = nn_predict(nn, x)[0];
+      printf("%lu %.3f %.3f %.3f %.3f\n", t, (double)x[0], (double)x[1], (double)x[2], (double)p);
+      run = p >= 0.5f ? run + 1 : 0;
+      if (run >= HOLD_SAMPLES) {
+        printf("# FALL ALERT %d at t=%lu (%.1f s)\n", ++alerts, t, (double)t / MODEL_RATE_HZ);
+        alert_led = ALERT_LED_SAMPLES;
+        run = 0;
+        nn_reset_state(nn);
+      }
+      if (alert_led > 0)
+        alert_led--;
+      led_orange(alert_led > 0);
+      led_green((t / (MODEL_RATE_HZ / 2)) % 2 == 0);
     }
-    if (alert_led > 0)
-      alert_led--;
-    led_orange(alert_led > 0);
-    led_green((t / (IMU_RATE_HZ / 2)) % 2 == 0);
+    pos -= 1.0f;
+    memcpy(prev, cur, sizeof(prev));
   }
 }

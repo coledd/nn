@@ -1663,7 +1663,36 @@ static void check_activations(void)
   static const float values[] = {-12.0f, -11.01f, -11.0f, -10.99f, -5.5f, -2.0f, -0.7f, -0.01f, 0.0f, 0.01f,
                                  0.3f,   1.0f,    2.5f,   7.0f,    10.99f, 11.0f, 11.01f, 12.0f};
   const int n = (int)(sizeof(values) / sizeof(values[0]));
-  for (int act = ACTIVATION_FUNCTION_TYPE_NONE; act < ACTIVATION_FUNCTION_TYPE_SOFTMAX; act++) {
+  // NONE outputs 0, derivative and all, so nn_add_layer() takes it only
+  // where the activation is ignored: INPUT, LSTM and GRU.
+  static const struct {
+    layer_type_t type;
+    bool takes_none;
+  } none_ok[] = {{LAYER_TYPE_FC, false},  {LAYER_TYPE_RNN, false},    {LAYER_TYPE_DROPOUT, false},
+                 {LAYER_TYPE_OUTPUT, false}, {LAYER_TYPE_LSTM, true}, {LAYER_TYPE_GRU, true}};
+  for (size_t k = 0; k < sizeof(none_ok) / sizeof(none_ok[0]); k++) {
+    nn_t *nn = nn_init();
+    add(nn, LAYER_TYPE_INPUT, 4, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+    dropout_t dc = {0.0f};
+    const nn_error_t err = nn_add_layer(nn, none_ok[k].type, 4, ACTIVATION_FUNCTION_TYPE_NONE,
+                                        none_ok[k].type == LAYER_TYPE_DROPOUT ? &dc : NULL);
+    CHECK((err == NN_ERROR_NONE) == none_ok[k].takes_none, "layer type %d with activation NONE: %s",
+          (int)none_ok[k].type, err == NN_ERROR_NONE ? "accepted" : "rejected");
+    nn_free(nn);
+  }
+  {
+    nn_t *nn = nn_init();
+    add(nn, LAYER_TYPE_INPUT, 16, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+    cnn_t c = {4, 4, 1, 2, 3, 1, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+    CHECK(nn_add_layer(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_NONE, &c) != NN_ERROR_NONE,
+          "CNN with activation NONE: accepted");
+    add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &c);
+    pool_t p = {4, 4, 2, 2, 2, POOLING_TYPE_MAX, 0, 0};
+    CHECK(nn_add_layer(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_NONE, &p) != NN_ERROR_NONE,
+          "POOL with activation NONE: accepted");
+    nn_free(nn);
+  }
+  for (int act = ACTIVATION_FUNCTION_TYPE_LINEAR; act < ACTIVATION_FUNCTION_TYPE_SOFTMAX; act++) {
     nn_t *nn = nn_init();
     add(nn, LAYER_TYPE_INPUT, 2, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
     add(nn, LAYER_TYPE_FC, n, (activation_function_type_t)act, NULL);

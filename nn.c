@@ -239,6 +239,17 @@ static bool nn_isfinite_checked(float f)
   return (v.u & 0x7f800000u) != 0x7f800000u;
 }
 
+// nn_isfinite_checked() for a double.
+static bool nn_isfinite_checked_double(double d)
+{
+  volatile union {
+    double d;
+    uint64_t u;
+  } v;
+  v.d = d;
+  return (v.u & 0x7ff0000000000000ull) != 0x7ff0000000000000ull;
+}
+
 // Whether f is in [0, 1), NaN excluded even under -ffinite-math-only.
 static bool nn_in_unit_interval(float f)
 {
@@ -1182,6 +1193,29 @@ static void nn_loss_back(float *restrict out, const float *restrict g, const flo
   }
 }
 
+// The factor that scales a gradient of squared length norm2 down to
+// grad_clip (see nn_set_gradient_clip()), or 1 if it's no longer than that.
+// A gradient that isn't finite is left alone: scaling can't repair it.
+static float nn_clip_scale(const nn_t *nn, double norm2)
+{
+  const double limit = (double)nn->grad_clip;
+  return nn_isfinite_checked_double(norm2) && norm2 > limit * limit ? (float)(limit / sqrt(norm2)) : 1.0f;
+}
+
+static double nn_sum_squares(const float *v, size_t n)
+{
+  double sum = 0.0;
+  for (size_t idx = 0; idx < n; idx++)
+    sum += (double)v[idx] * v[idx];
+  return sum;
+}
+
+static void nn_scale(float *v, size_t n, float factor)
+{
+  for (size_t idx = 0; idx < n; idx++)
+    v[idx] *= factor;
+}
+
 // Applies the mean of the batch_count gradients summed so far as one
 // optimizer step, then zeroes the sums for the next batch.
 static void nn_batch_apply(nn_t *nn, float rate)
@@ -1189,7 +1223,20 @@ static void nn_batch_apply(nn_t *nn, float rate)
   if (nn->batch_count == 0 || !nn->weight_grad_sum)
     return;
   nn->adam_step++;
-  const float scale = 1.0f / (float)nn->batch_count;
+  float scale = 1.0f / (float)nn->batch_count;
+  // Gradient clipping (nn_set_gradient_clip()), of the batch's mean.
+  if (nn->grad_clip > 0.0f) {
+    double norm2 = 0.0;
+    for (int layer = 1; layer < (int)nn->depth; layer++) {
+      if (!nn_layer_has_params(nn, layer))
+        continue;
+      int rows, row_len, bias_count;
+      quantized_layer_shape(nn, layer, &rows, &row_len, &bias_count);
+      norm2 += nn_sum_squares(nn->weight_grad_sum[layer], (size_t)rows * row_len) +
+               nn_sum_squares(nn->bias_grad_sum[layer], (size_t)bias_count);
+    }
+    scale *= nn_clip_scale(nn, norm2 * scale * scale);
+  }
   for (int layer = 1; layer < (int)nn->depth; layer++) {
     if (!nn_layer_has_params(nn, layer))
       continue;
@@ -2458,6 +2505,74 @@ static const float *nn_bptt_bias_grad(nn_t *nn, int layer, const float *grad, in
   return b->bias_grad;
 }
 
+// Clips one sample's gradient, before nn_train() applies any of it: its
+// length over every layer's weights and biases, the earlier timesteps'
+// contributions under nn_set_bptt_depth() included, scaled down to
+// grad_clip if it's longer. Each gradient is scaled where nn_train() will
+// read it: an FC or output layer's weight gradients are loss[layer] times
+// its input, formed as they're applied, so scaling loss[layer] scales them
+// and its biases' together; a CNN's and recurrent layer's weight gradients
+// are in weight_adj, and their biases' come from loss[layer] (CNN, RNN) or
+// the gate gradients (LSTM, GRU), plus nn_bptt_backward()'s total.
+static void nn_clip_gradient(nn_t *nn)
+{
+  double norm2 = 0.0;
+  for (int layer = 1; layer < (int)nn->depth; layer++) {
+    const uint8_t type = nn->layer_type[layer];
+    if (!nn_layer_has_params(nn, layer))
+      continue;
+    const size_t in = nn->width[layer - 1], out = nn->width[layer];
+    if (type == LAYER_TYPE_CNN) {
+      const cnn_t *cnn = nn->config[layer];
+      const int plane = cnn->out_w * cnn->out_h;
+      norm2 += nn_sum_squares(nn->weight_adj[layer], (size_t)cnn->out_channels * cnn->in_channels *
+                                                         cnn->kernel_size * cnn->kernel_size);
+      for (int c = 0; c < cnn->out_channels; c++) {
+        double db = 0.0;
+        for (int k = 0; k < plane; k++)
+          db += nn->loss[layer][c * plane + k];
+        norm2 += db * db;
+      }
+    } else if (type == LAYER_TYPE_RNN || type == LAYER_TYPE_LSTM || type == LAYER_TYPE_GRU) {
+      const size_t rows = (size_t)nn_recurrent_gates(type) * out;
+      const float *grad = type == LAYER_TYPE_LSTM ? nn->lstm_gate_grad[layer] :
+                          type == LAYER_TYPE_GRU ? nn->gru_gate_grad[layer] : nn->loss[layer];
+      const struct nn_bptt_layer *b = nn->bptt ? nn->bptt[layer] : NULL;
+      norm2 += nn_sum_squares(nn->weight_adj[layer], rows * (in + out));
+      for (size_t idx = 0; idx < rows; idx++) {
+        const double g = (double)grad[idx] + (b ? b->bias_grad[idx] : 0.0f);
+        norm2 += g * g;
+      }
+    } else {
+      norm2 += nn_sum_squares(nn->loss[layer], out) * (nn_sum_squares(nn->neuron[layer - 1], in) + 1.0);
+    }
+  }
+  const float factor = nn_clip_scale(nn, norm2);
+  if (factor == 1.0f)
+    return;
+  for (int layer = 1; layer < (int)nn->depth; layer++) {
+    const uint8_t type = nn->layer_type[layer];
+    if (!nn_layer_has_params(nn, layer))
+      continue;
+    const size_t in = nn->width[layer - 1], out = nn->width[layer];
+    if (type == LAYER_TYPE_CNN) {
+      const cnn_t *cnn = nn->config[layer];
+      nn_scale(nn->weight_adj[layer], (size_t)cnn->out_channels * cnn->in_channels * cnn->kernel_size * cnn->kernel_size,
+               factor);
+      nn_scale(nn->loss[layer], (size_t)cnn->out_channels * cnn->out_w * cnn->out_h, factor);
+    } else if (type == LAYER_TYPE_RNN || type == LAYER_TYPE_LSTM || type == LAYER_TYPE_GRU) {
+      const size_t rows = (size_t)nn_recurrent_gates(type) * out;
+      nn_scale(nn->weight_adj[layer], rows * (in + out), factor);
+      nn_scale(type == LAYER_TYPE_LSTM ? nn->lstm_gate_grad[layer] :
+               type == LAYER_TYPE_GRU ? nn->gru_gate_grad[layer] : nn->loss[layer], rows, factor);
+      if (nn->bptt && nn->bptt[layer])
+        nn_scale(nn->bptt[layer]->bias_grad, rows, factor);
+    } else {
+      nn_scale(nn->loss[layer], out, factor);
+    }
+  }
+}
+
 // A quantized model's 8-bit layers (see nn_quantize() in nn.h). First,
 // the layer's n inputs to unsigned 8-bit, into q: the range from the
 // smallest to the largest, widened to include 0, in 255 equal steps, so
@@ -3128,6 +3243,7 @@ nn_t *nn_init(void)
   nn->bias_grad_sum = NULL;
   nn->bptt_depth = 1;
   nn->bptt = NULL;
+  nn->grad_clip = 0.0f;
   nn->activation_buffer = NULL;
   nn->conv_scratch = NULL;
   nn->conv_scratch_len = 0;
@@ -3338,6 +3454,18 @@ nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activa
     else
       fprintf(stderr, "nn_add_layer: unsupported activation %d\n", activation);
     return type_err;
+  }
+  // NONE outputs 0 whatever its input, with a derivative of 0: a layer
+  // that applies it outputs nothing and passes no gradient back, so it and
+  // every layer below it never learn. Every layer type applies its
+  // activation, POOL and DROPOUT included (LINEAR makes theirs a
+  // pass-through), except INPUT and the gated LSTM and GRU, whose
+  // nonlinearities are fixed.
+  if (activation == ACTIVATION_FUNCTION_TYPE_NONE && layer_type != LAYER_TYPE_INPUT &&
+      layer_type != LAYER_TYPE_LSTM && layer_type != LAYER_TYPE_GRU) {
+    fprintf(stderr, "nn_add_layer: layer type %d can't take activation NONE: it would output 0 and never learn "
+                    "(for a pass-through, use LINEAR)\n", (int)layer_type);
+    return NN_ERROR_UNSUPPORTED_ACTIVATION;
   }
   uint32_t layer_width;
   nn_error_t shape_err = nn_check_layer_shape((uint32_t)layer_type, width, config, nn->depth > 0,
@@ -3954,39 +4082,6 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
   // once per batch instead. Only ever read back under NN_OPTIMIZER_ADAM.
   if (nn->batch_size <= 1)
     nn->adam_step++;
-  // Update biases (optimizer step -- SGD/MOMENTUM/ADAM, see nn_optimizer_apply() --
-  // or, when mini-batching, add to the batch's sums; see nn_param_update())
-  for (i = 1; i < (int)nn->depth; i++) {
-    if (nn->layer_type[i] == LAYER_TYPE_CNN) {
-      cnn_t *cnn = nn->config[i];
-      int out_c  = cnn->out_channels;
-      int x_out  = cnn->out_w;
-      int y_out  = cnn->out_h;
-      int plane  = x_out * y_out;
-      float db[256]; // out_channels is a uint8_t (max 255)
-      for (j = 0; j < out_c; ++j) {
-        db[j] = 0.0f;
-        for (k = 0; k < plane; ++k)
-          db[j] += nn->loss[i][j * plane + k];
-      }
-      nn_param_update(nn, i, true, db, out_c, rate);
-    } else if (nn->layer_type[i] == LAYER_TYPE_POOL || nn->layer_type[i] == LAYER_TYPE_DROPOUT) {
-      // Pooling and dropout both have no bias
-    } else if (nn->layer_type[i] == LAYER_TYPE_LSTM) {
-      // 4*hidden biases (one per gate per hidden unit); the gradient for
-      // each comes from lstm_gate_grad[i], not loss[i] (which is repurposed
-      // as scratch space for this layer type -- see the backprop loop above).
-      nn_param_update(nn, i, true, nn_bptt_bias_grad(nn, i, nn->lstm_gate_grad[i], 4 * (int)nn->width[i]), 4 * (int)nn->width[i], rate);
-    } else if (nn->layer_type[i] == LAYER_TYPE_GRU) {
-      // 3*hidden biases (one per gate per hidden unit); the gradient for
-      // each comes from gru_gate_grad[i], not loss[i] (which is repurposed
-      // as scratch space for this layer type -- see the backprop loop above).
-      nn_param_update(nn, i, true, nn_bptt_bias_grad(nn, i, nn->gru_gate_grad[i], 3 * (int)nn->width[i]), 3 * (int)nn->width[i], rate);
-    } else {
-      // FC / output / RNN layers
-      nn_param_update(nn, i, true, nn_bptt_bias_grad(nn, i, nn->loss[i], (int)nn->width[i]), (int)nn->width[i], rate);
-    }
-  }
   // Calculate the weight adjustments. Note that their update is delayed until
   // after full backprop traversal. The weights cannot be updated while
   // back-propagating, because back propagating each layer depends on the next
@@ -4157,6 +4252,45 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
       const int total = nn_recurrent_gates(nn->layer_type[i]) * (int)nn->width[i] * ((int)nn->width[i - 1] + (int)nn->width[i]);
       for (k = 0; k < total; k++)
         nn->weight_adj[i][k] += nn->bptt[i]->weight_grad[k];
+    }
+  }
+  // Gradient clipping (nn_set_gradient_clip()): every gradient is now
+  // computed and none applied, so the whole update can be scaled down at
+  // once. When mini-batching, nn_batch_apply() clips the batch's mean
+  // instead.
+  if (nn->grad_clip > 0.0f && nn->batch_size <= 1)
+    nn_clip_gradient(nn);
+  // Update biases (optimizer step -- SGD/MOMENTUM/ADAM, see nn_optimizer_apply() --
+  // or, when mini-batching, add to the batch's sums; see nn_param_update())
+  for (i = 1; i < (int)nn->depth; i++) {
+    if (nn->layer_type[i] == LAYER_TYPE_CNN) {
+      cnn_t *cnn = nn->config[i];
+      int out_c  = cnn->out_channels;
+      int x_out  = cnn->out_w;
+      int y_out  = cnn->out_h;
+      int plane  = x_out * y_out;
+      float db[256]; // out_channels is a uint8_t (max 255)
+      for (j = 0; j < out_c; ++j) {
+        db[j] = 0.0f;
+        for (k = 0; k < plane; ++k)
+          db[j] += nn->loss[i][j * plane + k];
+      }
+      nn_param_update(nn, i, true, db, out_c, rate);
+    } else if (nn->layer_type[i] == LAYER_TYPE_POOL || nn->layer_type[i] == LAYER_TYPE_DROPOUT) {
+      // Pooling and dropout both have no bias
+    } else if (nn->layer_type[i] == LAYER_TYPE_LSTM) {
+      // 4*hidden biases (one per gate per hidden unit); the gradient for
+      // each comes from lstm_gate_grad[i], not loss[i] (which is repurposed
+      // as scratch space for this layer type -- see the backprop loop above).
+      nn_param_update(nn, i, true, nn_bptt_bias_grad(nn, i, nn->lstm_gate_grad[i], 4 * (int)nn->width[i]), 4 * (int)nn->width[i], rate);
+    } else if (nn->layer_type[i] == LAYER_TYPE_GRU) {
+      // 3*hidden biases (one per gate per hidden unit); the gradient for
+      // each comes from gru_gate_grad[i], not loss[i] (which is repurposed
+      // as scratch space for this layer type -- see the backprop loop above).
+      nn_param_update(nn, i, true, nn_bptt_bias_grad(nn, i, nn->gru_gate_grad[i], 3 * (int)nn->width[i]), 3 * (int)nn->width[i], rate);
+    } else {
+      // FC / output / RNN layers
+      nn_param_update(nn, i, true, nn_bptt_bias_grad(nn, i, nn->loss[i], (int)nn->width[i]), (int)nn->width[i], rate);
     }
   }
   // Apply weight adjustments (optimizer step -- SGD/MOMENTUM/ADAM, see
@@ -4355,6 +4489,18 @@ nn_error_t nn_train_flush(nn_t *nn, float rate)
 }
 
 // See the comment on this in nn.h.
+nn_error_t nn_set_gradient_clip(nn_t *nn, float max_norm)
+{
+  if (!nn)
+    return NN_ERROR_INVALID_ARGUMENT;
+  if (nn->immutable)
+    return NN_ERROR_READ_ONLY_MODEL;
+  if (!nn_isfinite_checked(max_norm) || !(max_norm >= 0.0f))
+    return NN_ERROR_INVALID_ARGUMENT;
+  nn->grad_clip = max_norm;
+  return NN_ERROR_NONE;
+}
+
 nn_error_t nn_set_bptt_depth(nn_t *nn, int depth)
 {
   if (!nn || depth < 1)
@@ -5271,6 +5417,7 @@ static nn_t *nn_load_model_inplace_impl(const uint8_t *data, size_t size, bool c
   nn->bias_grad_sum = NULL;
   nn->bptt_depth = 1;
   nn->bptt = NULL;
+  nn->grad_clip = 0.0f;
   nn->activation_buffer = NULL;
   nn->conv_scratch = NULL;
   nn->conv_scratch_len = 0;
