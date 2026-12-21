@@ -7,12 +7,15 @@
 
 // Trains a CNN to tell a cat from a dog in a cropped photo, from the
 // train.csv/validation.csv prepare_data.c builds out of the Kaggle Cats and
-// Dogs and Oxford-IIIT Pet datasets. Same training loop as ../character_recognition/train_cnn.c
-// (softmax output, early stopping on validation error), with conv+pool
-// stages scaled to this task's 48x48 color input and a global-average-
-// pooling head instead of fully-connected layers -- see this example's
-// README for how this task differs from MNIST and what that does to
-// accuracy.
+// Dogs and Oxford-IIIT Pet datasets. The training loop starts from
+// ../character_recognition/train_cnn.c's (softmax output, early stopping on
+// validation error), with conv+pool stages scaled to this task's 48x48
+// color input and a global-average-pooling head instead of fully-connected
+// layers. Three things in it are specific to this example: Adam with
+// mini-batches, a fresh random mirror and shift of every row each time it
+// is used, and halving the learning rate whenever validation error stops
+// improving -- see this example's README for what each was measured to be
+// worth.
 
 #include <float.h>
 #include <stdbool.h>
@@ -35,6 +38,48 @@
 // Hard safety cap so training can't run forever even if validation error
 // somehow keeps eking out tiny improvements indefinitely.
 #define MAX_EPOCHS 500
+// The learning rate is halved after every epoch that doesn't improve
+// validation error, and training stops once it has been halved this many
+// times in total (1/64 of where it started). Counting the halvings in
+// total, not in a row, is what ends a run: with the rate already tiny,
+// validation error keeps improving by hair-widths, and each of those
+// would otherwise restart the early-stopping count above (one measured
+// run went 154 epochs that way, for no gain).
+#define MAX_LR_HALVINGS 6
+// Online augmentation: each time a training row is used, it is mirrored
+// left-right with probability 1/2 and shifted by up to this many pixels
+// in each direction (edge pixels repeat into the gap). prepare_data.c's
+// rows are fixed, so without this the network saw the exact same ~46,000
+// images every epoch and began memorizing them.
+#define AUG_MAX_SHIFT 4
+// Adam's updates are averaged over this many rows (nn_set_batch_size()).
+#define BATCH_SIZE 32
+// Channels of the first conv stage; each later stage doubles it. 16 gives
+// 98,466 parameters; 8 gives 25,042 and a quarter of the flash, a third
+// of the compute and about 100 KiB of RAM instead of about 182 KiB, at
+// about 2.5 points less accuracy (see this example's README).
+#define BASE_CHANNELS 16
+
+// Writes a randomly mirrored and shifted copy of one CHW row (image_prep.h's
+// layout) to `out` -- see AUG_MAX_SHIFT. Uses rand(), so NN_SEED repeats it.
+static void augment(const float *in, float *out) {
+  int flip = rand() & 1;
+  int dx = (rand() % (2 * AUG_MAX_SHIFT + 1)) - AUG_MAX_SHIFT;
+  int dy = (rand() % (2 * AUG_MAX_SHIFT + 1)) - AUG_MAX_SHIFT;
+  for (int c = 0; c < IMG_CHANNELS; c++) {
+    for (int y = 0; y < IMG_SIZE; y++) {
+      int sy = y + dy;
+      if (sy < 0) sy = 0;
+      if (sy >= IMG_SIZE) sy = IMG_SIZE - 1;
+      for (int x = 0; x < IMG_SIZE; x++) {
+        int sx = (flip ? IMG_SIZE - 1 - x : x) + dx;
+        if (sx < 0) sx = 0;
+        if (sx >= IMG_SIZE) sx = IMG_SIZE - 1;
+        out[(c * IMG_SIZE + y) * IMG_SIZE + x] = in[(c * IMG_SIZE + sy) * IMG_SIZE + sx];
+      }
+    }
+  }
+}
 
 int main(int argc, char *argv[]) {
   if (argc != 2) {
@@ -46,15 +91,9 @@ int main(int argc, char *argv[]) {
   // Tunable hyperparameters
   int num_inputs = IMG_INPUTS;
   int num_outputs = CLASS_COUNT;
-  // 5x smaller than ../character_recognition/train_cnn.c's 0.005. In an
-  // earlier version of this example trained on Oxford-IIIT Pet alone (see
-  // this example's README), 0.005 scored the same within run-to-run noise
-  // (74.7% vs. 73.9% test accuracy, 2 and 5 runs); 0.001 is kept because
-  // it takes smaller steps per epoch, and with every training image
-  // augmented into several rows, one epoch is already more than one pass
-  // over the same photos.
+  // Adam's usual starting rate; halved as validation error stalls (see
+  // MAX_LR_HALVINGS).
   float learning_rate = 0.001f;
-  float annealing = 1.0f;
   // End of tunable parameters
   data_t *train_data;
   data_t *validation_data;
@@ -104,8 +143,8 @@ int main(int argc, char *argv[]) {
     // ../character_recognition/train_cnn.c's two: a 48x48 crop of a pet
     // on a couch or a lawn is a lot less clean than a centered digit on
     // a blank background, and every extra stage extracts a further level of
-    // features. Channels double as the spatial size halves: 48x48x8 ->
-    // 24x24x16 -> 12x12x32 -> 6x6x64, pooled to 3x3x64.
+    // features. Channels double as the spatial size halves: 48x48x16 ->
+    // 24x24x32 -> 12x12x64 -> 6x6x128, pooled to 3x3x128 (BASE_CHANNELS).
     //
     // Every conv layer uses GELU. Without an activation, a conv layer is
     // linear, leaving max pooling as the only nonlinearity between stages
@@ -119,7 +158,7 @@ int main(int argc, char *argv[]) {
       .in_h = IMG_SIZE,
       .in_w = IMG_SIZE,
       .in_channels = IMG_CHANNELS,
-      .out_channels = 8,
+      .out_channels = BASE_CHANNELS,
       .kernel_size = 5,
       .stride = 1,
       .padding = 2,
@@ -131,7 +170,7 @@ int main(int argc, char *argv[]) {
     pool_t pool1 = {
       .in_h = IMG_SIZE,
       .in_w = IMG_SIZE,
-      .channels = 8,
+      .channels = BASE_CHANNELS,
       .pool_size = 2,
       .stride = 2,
       .pooling_type = POOLING_TYPE_MAX,
@@ -140,8 +179,8 @@ int main(int argc, char *argv[]) {
     cnn_t cnn2 = {
       .in_h = IMG_SIZE / 2,
       .in_w = IMG_SIZE / 2,
-      .in_channels = 8,
-      .out_channels = 16,
+      .in_channels = BASE_CHANNELS,
+      .out_channels = BASE_CHANNELS * 2,
       .kernel_size = 3,
       .stride = 1,
       .padding = 1,
@@ -153,7 +192,7 @@ int main(int argc, char *argv[]) {
     pool_t pool2 = {
       .in_h = IMG_SIZE / 2,
       .in_w = IMG_SIZE / 2,
-      .channels = 16,
+      .channels = BASE_CHANNELS * 2,
       .pool_size = 2,
       .stride = 2,
       .pooling_type = POOLING_TYPE_MAX,
@@ -162,8 +201,8 @@ int main(int argc, char *argv[]) {
     cnn_t cnn3 = {
       .in_h = IMG_SIZE / 4,
       .in_w = IMG_SIZE / 4,
-      .in_channels = 16,
-      .out_channels = 32,
+      .in_channels = BASE_CHANNELS * 2,
+      .out_channels = BASE_CHANNELS * 4,
       .kernel_size = 3,
       .stride = 1,
       .padding = 1,
@@ -175,7 +214,7 @@ int main(int argc, char *argv[]) {
     pool_t pool3 = {
       .in_h = IMG_SIZE / 4,
       .in_w = IMG_SIZE / 4,
-      .channels = 32,
+      .channels = BASE_CHANNELS * 4,
       .pool_size = 2,
       .stride = 2,
       .pooling_type = POOLING_TYPE_MAX,
@@ -184,8 +223,8 @@ int main(int argc, char *argv[]) {
     cnn_t cnn4 = {
       .in_h = IMG_SIZE / 8,
       .in_w = IMG_SIZE / 8,
-      .in_channels = 32,
-      .out_channels = 64,
+      .in_channels = BASE_CHANNELS * 4,
+      .out_channels = BASE_CHANNELS * 8,
       .kernel_size = 3,
       .stride = 1,
       .padding = 1,
@@ -197,16 +236,16 @@ int main(int argc, char *argv[]) {
     pool_t pool4 = {
       .in_h = IMG_SIZE / 8,
       .in_w = IMG_SIZE / 8,
-      .channels = 64,
+      .channels = BASE_CHANNELS * 8,
       .pool_size = 2,
       .stride = 2,
       .pooling_type = POOLING_TYPE_MAX,
     };
     nn_add_layer(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, (pool_t *)&pool4);
-    // Global average pooling: averages each of the 64 3x3 feature maps down
-    // to a single value, so the output layer sees 64 inputs -- "how much of
-    // each learned feature is anywhere in the crop" -- rather than a
-    // flattened 576-wide map. A flatten -> 64-unit GELU FC -> 30% dropout
+    // Global average pooling: averages each of the 128 3x3 feature maps
+    // down to a single value, so the output layer sees 128 inputs -- "how
+    // much of each learned feature is anywhere in the crop" -- rather than a
+    // flattened 1,152-wide map. A flatten -> 64-unit GELU FC -> 30% dropout
     // head in its place (as ../character_recognition/train_cnn.c uses) was
     // measured, when this example trained on Oxford-IIIT Pet alone, at the
     // same accuracy within run-to-run noise with 6x the parameters. With no
@@ -214,7 +253,7 @@ int main(int argc, char *argv[]) {
     pool_t gap = {
       .in_h = IMG_SIZE / 16,
       .in_w = IMG_SIZE / 16,
-      .channels = 64,
+      .channels = BASE_CHANNELS * 8,
       .pool_size = IMG_SIZE / 16,
       .stride = IMG_SIZE / 16,
       .pooling_type = POOLING_TYPE_AVG,
@@ -254,6 +293,12 @@ int main(int argc, char *argv[]) {
     printf("Starting validation error (existing model): %.5f\n", best_validation_error);
   }
   int epochs_since_improvement = 0;
+  int lr_halvings = 0;
+  // Adam's moment accumulators aren't saved to the model file (see
+  // nn_set_optimizer() in nn.h), so a resumed run starts them afresh.
+  nn_set_optimizer(nn, NN_OPTIMIZER_ADAM, 0.9f, 0.999f, 1e-8f);
+  nn_set_batch_size(nn, BATCH_SIZE);
+  static float augmented[IMG_INPUTS];
   printf("train error, validation error, learning rate\n");
   while (epochs < MAX_EPOCHS) {
     // It is critical to shuffle training data before each epoch
@@ -261,9 +306,9 @@ int main(int argc, char *argv[]) {
     // Train on each row of training data
     total_train_error = 0.0f;
     for (j = 0; j < train_data->num_rows; j++) {
-      float *input = train_data->input[j];
       float *target = train_data->target[j];
-      total_train_error += nn_train(nn, input, target, learning_rate);
+      augment(train_data->input[j], augmented);
+      total_train_error += nn_train(nn, augmented, target, learning_rate);
     }
     train_error = total_train_error / (float)train_data->num_rows;
     // Check the model against the validation data
@@ -276,7 +321,6 @@ int main(int argc, char *argv[]) {
     validation_error = total_validation_err / (float)validation_data->num_rows;
     epochs++;
     printf("%.5f, %.5f, %.5f\n", train_error, validation_error, learning_rate);
-    learning_rate *= annealing;
     if (validation_error < best_validation_error) {
       best_validation_error = validation_error;
       epochs_since_improvement = 0;
@@ -299,6 +343,13 @@ int main(int argc, char *argv[]) {
       }
     } else {
       epochs_since_improvement++;
+      learning_rate *= 0.5f;
+      lr_halvings++;
+      if (lr_halvings >= MAX_LR_HALVINGS) {
+        printf("Learning rate halved %d times (best: %.5f) -- stopping.\n",
+               MAX_LR_HALVINGS, best_validation_error);
+        break;
+      }
       if (epochs_since_improvement >= EARLY_STOPPING_PATIENCE) {
         printf("No validation improvement for %d epochs (best: %.5f) -- stopping early.\n",
                EARLY_STOPPING_PATIENCE, best_validation_error);

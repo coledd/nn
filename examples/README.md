@@ -14,7 +14,7 @@ Read in order, they also tell a story. Each example needs a little more memory, 
 | 2 | [Gesture recognition](gesture_recognition/README.md) | RNN | Tell four gestures apart from a 32-sample burst of accelerometer readings | 388 |
 | 3 | [Fall detection](fall_detection/README.md) | RNN, GRU and LSTM; real recordings; runs on an STM32U585 | Watch a continuous accelerometer stream and flag a fall, sample by sample | 337 / 977 / 1,297 |
 | 4 | [Wake word detection](wake_word_detection/README.md) | CNN, with a GRU baseline | Decide whether a second of real speech is the wake word | 14.8K (CNN) / 5,121 (GRU) |
-| 5 | [Image classification](image_classification/README.md) | CNN | Tell a cat from a dog in an ordinary photo | 25K |
+| 5 | [Image classification](image_classification/README.md) | CNN | Tell a cat from a dog in an ordinary photo | 98K |
 | 6 | [Object detection](object_detection/README.md) | Fully convolutional CNN | Find and count every red cell, white cell and platelet in a blood smear | 16K |
 | 7 | [Predictive maintenance](predictive_maintenance/README.md) | FC, behind an FFT front end | Name the fault developing in a machine from its vibration, months before it fails | 4,792 |
 | 8 | [Prosthetic hand](prosthetic_hand/README.md) | FC, behind an EMG front end, fine-tuned on the device | Decode hand and wrist movements from forearm muscle signals | 4,423 |
@@ -39,7 +39,7 @@ The always-on listener in front of a voice-controlled device: each second of rea
 
 <a href="image_classification/README.md"><img src="image_classification/figures/banner.svg" alt="Example 05, Image Classification" width="100%"></a>
 
-The decision a camera-equipped pet door makes on its own microcontroller: cat or dog. A 25K-parameter CNN trained on about 23,000 ordinary photos from two public datasets, preprocessed by the same code that would run on the device, scores **86% on a balanced test set** — and fits in 26 KB of flash quantized to int8. Accuracy is broken down per breed, all 37 of them.
+The decision a camera-equipped pet door makes on its own microcontroller: cat or dog. A 98K-parameter CNN trained on about 23,000 ordinary photos from two public datasets, preprocessed by the same code that would run on the device, scores **91% on a balanced test set** — and fits in 98 KB of flash quantized to int8, or 88% in 26 KB at a quarter the size. Accuracy is broken down per breed, all 37 of them.
 
 <a href="object_detection/README.md"><img src="object_detection/figures/banner.svg" alt="Example 06, Object Detection" width="100%"></a>
 

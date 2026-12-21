@@ -6,7 +6,7 @@
 # Figures for examples/image_classification/README.md. The photo grid is
 # read from the downloaded Kaggle Cats and Dogs images (run make in the
 # example first); the charts plot the results the README reports: the
-# reference model is the seed-1 run (NN_SEED=1 ./train model.txt), and the
+# reference model is the seed-3 run (NN_SEED=3 ./train model.txt), and the
 # ranges span the runs with seeds 1-5.
 #
 #   python3 tools/docs/image_classification.py
@@ -33,9 +33,9 @@ def make_banner():
            "Image Classification",
            ["Telling a cat from a dog in an ordinary photo, on",
             "the microcontroller in a camera-equipped pet door."],
-           [("86%", "accuracy, balanced", "Kaggle test set"),
-            ("26 KB", "int8 model", "in flash"),
-            ("25K", "parameters,", "4-stage CNN")],
+           [("91%", "accuracy, balanced", "Kaggle test set"),
+            ("98 KB", "int8 model", "in flash"),
+            ("98K", "parameters,", "4-stage CNN")],
            ["Kaggle Cats and Dogs + Oxford-IIIT Pet", "~23,300 training photos", "48×48 RGB input",
             "Global average pooling"])
 
@@ -46,11 +46,11 @@ def architecture():
     from xml.sax.saxutils import escape
     blocks = [  # (title, detail lines, output shape, fill, stroke)
         ("Input", ["RGB, normalized", "per image"], "48×48×3", "#f1f5f9", "#64748b"),
-        ("Stage 1", ["5×5 conv, 8 filters", "GELU · 2×2 max pool"], "24×24×8", "#dbeafe", "#2563eb"),
-        ("Stage 2", ["3×3 conv, 16 filters", "GELU · 2×2 max pool"], "12×12×16", "#dbeafe", "#2563eb"),
-        ("Stage 3", ["3×3 conv, 32 filters", "GELU · 2×2 max pool"], "6×6×32", "#dbeafe", "#2563eb"),
-        ("Stage 4", ["3×3 conv, 64 filters", "GELU · 2×2 max pool"], "3×3×64", "#dbeafe", "#2563eb"),
-        ("Global avg pool", ["one value per", "feature map"], "1×1×64", "#ccfbf1", "#0d9488"),
+        ("Stage 1", ["5×5 conv, 16 filters", "GELU · 2×2 max pool"], "24×24×16", "#dbeafe", "#2563eb"),
+        ("Stage 2", ["3×3 conv, 32 filters", "GELU · 2×2 max pool"], "12×12×32", "#dbeafe", "#2563eb"),
+        ("Stage 3", ["3×3 conv, 64 filters", "GELU · 2×2 max pool"], "6×6×64", "#dbeafe", "#2563eb"),
+        ("Stage 4", ["3×3 conv, 128 filters", "GELU · 2×2 max pool"], "3×3×128", "#dbeafe", "#2563eb"),
+        ("Global avg pool", ["one value per", "feature map"], "1×1×128", "#ccfbf1", "#0d9488"),
         ("Output", ["softmax", "cat · dog"], "2", "#dcfce7", "#16a34a"),
     ]
     font = style.SVG_FONT
@@ -76,7 +76,7 @@ def architecture():
             out.append(f'  <line x1="{x - gap + 2}" y1="{y0 + bh / 2}" x2="{x - 2}" y2="{y0 + bh / 2}" stroke="#374151" '
                        'stroke-width="2" marker-end="url(#arrow)"/>')
     out.append(f'  <text x="{width / 2}" y="236" text-anchor="middle" font-family="{font}" font-size="15" fill="{style.MUTED}">'
-               '25,042 parameters · 3.4 million multiply-adds per image · 26,220 bytes as an int8 inplace model</text>')
+               '98,466 parameters · 10.7 million multiply-adds per image · 100,484 bytes as an int8 inplace model</text>')
     out.append('</svg>\n')
     with open(os.path.join(OUT, "architecture.svg"), "w") as f:
         f.write("\n".join(out))
@@ -123,9 +123,9 @@ def photos():
 
 
 def accuracy():
-    """test.c's output for the reference model (seed 1), with the overall range across seeds 1-5."""
-    groups = [("Kaggle test set\n(balanced; guessing 50%)", 85.76, (84.2, 86.9), 85.8, 85.7, 50.0),
-              ("Oxford-IIIT test set\n(2:1 dogs; always \"dog\" 67.8%)", 83.84, (83.8, 86.3), 74.6, 88.2, 67.8)]
+    """test.c's output for the reference model (seed 3), with the overall range across seeds 1-5."""
+    groups = [("Kaggle test set\n(balanced; guessing 50%)", 90.96, (90.3, 91.5), 90.6, 91.4, 50.0),
+              ("Oxford-IIIT test set\n(2:1 dogs; always \"dog\" 67.8%)", 90.27, (89.7, 90.3), 84.3, 93.1, 67.8)]
     fig, ax = plt.subplots(figsize=(9.5, 4.0))
     w = 0.12
     for g, (name, overall, (lo, hi), cat, dog, baseline) in enumerate(groups):
@@ -149,11 +149,11 @@ def accuracy():
 
 
 def breeds():
-    """test.c's per-breed table, reference model (seed 1): the five hardest and four easiest breeds."""
-    rows = [("Bengal", "cat", 61.0), ("Scottish Terrier", "dog", 66.7), ("Sphynx", "cat", 67.0),
-            ("Persian", "cat", 68.0), ("Egyptian Mau", "cat", 69.1),
-            ("Basset Hound", "dog", 97.0), ("English Setter", "dog", 97.0),
-            ("Beagle", "dog", 98.0), ("Saint Bernard", "dog", 99.0)]
+    """test.c's per-breed table, reference model (seed 3): the five hardest and four easiest breeds."""
+    rows = [("Sphynx", "cat", 62.0), ("Scottish Terrier", "dog", 73.7), ("Bengal", "cat", 74.0),
+            ("Keeshond", "dog", 81.8), ("Egyptian Mau", "cat", 84.5),
+            ("American Pit Bull Terrier", "dog", 98.0), ("Leonberger", "dog", 98.0),
+            ("Beagle", "dog", 99.0), ("English Setter", "dog", 99.0)]
     fig, ax = plt.subplots(figsize=(9.5, 4.2))
     ys = list(range(len(rows)))
     ys = [y if y < 5 else y + 0.8 for y in ys]  # a gap between the hardest and the easiest
