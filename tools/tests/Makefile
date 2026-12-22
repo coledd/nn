@@ -10,7 +10,7 @@ TEST_CFLAGS = -Wall -Wextra -O2 -g -march=native -flto -I../..
 TEST_LDFLAGS = -lm -lmvec
 
 PROGRAMS = test_models test_models_short test_models_pixels test_alloc test_grad test_grad_pixels test_data \
-           test_mnist prepare_mnist
+           test_mnist prepare_mnist test_features
 
 # test_models and test_grad again, against an nn.c built the way a
 # microcontroller without float vector instructions gets it: with
@@ -80,16 +80,20 @@ DSP_ELFS = test_dsp_Os_dsp.elf test_dsp_Os_nodsp.elf test_dsp_O2_dsp.elf test_ds
 # benchmark builds it and at -Os as the prosthetic hand's make stm32 does.
 # Built with glibc_rand.c, so it trains the same models as on the desktop.
 GRAD_M33_ELFS = test_grad_m33_Ofast.elf test_grad_m33_Os.elf
+# test_features_m33: test_features, the FFT and wake word's log-mel
+# features, on a Cortex-M33 in QEMU, with fft.c and audio_features.c
+# built as firmware gets them, at -Ofast and -Os like test_grad_m33.
+FEATURES_M33_ELFS = test_features_m33_Ofast.elf test_features_m33_Os.elf
 ifneq ($(HAVE_ARM_CC),)
 ifneq ($(HAVE_QEMU),)
-PROGRAMS += $(DSP_ELFS) $(GRAD_M33_ELFS)
+PROGRAMS += $(DSP_ELFS) $(GRAD_M33_ELFS) $(FEATURES_M33_ELFS)
 # newlib-nano if the toolchain has it, as tools/bench/device does.
 DSP_NANO := $(if $(wildcard $(shell $(ARM_CC) -mcpu=cortex-m33 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard \
 	-print-file-name=libc_nano.a)),-specs=nano.specs)
 endif
 endif
 
-.PHONY: all test warnings dsp grad_m33 clean
+.PHONY: all test warnings dsp grad_m33 features_m33 clean
 
 all: $(PROGRAMS)
 
@@ -142,15 +146,27 @@ test: $(PROGRAMS)
 	./test_grad_pixels 2> test_grad_pixels.log || status=1; \
 	./test_data 2> test_data.log || status=1; \
 	./test_mnist ./prepare_mnist 2> test_mnist.log || status=1; \
+	./test_features 2> test_features.log || status=1; \
 	if [ -n "$(HAVE_ARM_CC)" ] && [ -n "$(HAVE_QEMU)" ]; then $(MAKE) --no-print-directory dsp || status=1; \
 	else echo "test_dsp: skipped ($(ARM_CC) or $(QEMU) not installed)"; fi; \
 	if [ -n "$(HAVE_ARM_CC)" ] && [ -n "$(HAVE_QEMU)" ]; then $(MAKE) --no-print-directory grad_m33 || status=1; \
 	else echo "test_grad_m33: skipped ($(ARM_CC) or $(QEMU) not installed)"; fi; \
+	if [ -n "$(HAVE_ARM_CC)" ] && [ -n "$(HAVE_QEMU)" ]; then $(MAKE) --no-print-directory features_m33 || status=1; \
+	else echo "test_features_m33: skipped ($(ARM_CC) or $(QEMU) not installed)"; fi; \
 	if [ $$status -eq 0 ]; then echo "All tests passed."; else echo "Some tests FAILED."; fi; \
 	exit $$status
 
 nn.o: ../../nn.c ../../nn.h
 	$(CC) $(CFLAGS) -c $< -o $@
+
+# fft.c and audio_features.c as they ship, like nn.o.
+features_fft.o: ../../fft.c ../../fft.h
+	$(CC) $(CFLAGS) -c $< -o $@
+features_audio.o: ../../audio_features.c ../../audio_features.h ../../fft.h
+	$(CC) $(CFLAGS) -c $< -o $@
+
+test_features: test_features.c test.h features_fft.o features_audio.o
+	$(CC) $(TEST_CFLAGS) test_features.c features_fft.o features_audio.o $(TEST_LDFLAGS) -o $@
 
 # Runs each of test_dsp's builds in QEMU (its output in test_dsp_*.log,
 # with the CRLF line endings QEMU's console gives it), checks that each
@@ -279,6 +295,36 @@ test_grad_pixels: test_grad.c test.h nn_pixels.o
 	$(CC) $(filter-out -flto,$(TEST_CFLAGS)) test_grad.c nn_pixels.o $(TEST_LDFLAGS) -o $@
 
 clean:
-	$(RM) $(PROGRAMS) test_models_clang test_grad_clang $(DSP_ELFS) $(GRAD_M33_ELFS)
+	$(RM) $(PROGRAMS) test_models_clang test_grad_clang $(DSP_ELFS) $(GRAD_M33_ELFS) $(FEATURES_M33_ELFS)
 	$(RM) nn.o nn_clang.o nn_nolto.o nn_short.o nn_pixels.o nn_m33_*.o test_grad_m33.o data_prep.o *.log
+	$(RM) features_fft.o features_audio.o features_m33_*.o test_features_m33.o
 	$(RM) -r enum_files
+
+# Runs test_features_m33's builds in QEMU, like grad_m33.
+features_m33: $(FEATURES_M33_ELFS)
+	@status=0; \
+	for opt in Ofast Os; do \
+		timeout 120 $(QEMU) -M mps2-an505 -nographic -semihosting -kernel test_features_m33_$$opt.elf \
+			> test_features_m33_$$opt.log 2>&1 || status=1; \
+		line=$$(grep '^test_features_m33: ' test_features_m33_$$opt.log | tr -d '\r'); \
+		if [ -n "$$line" ]; then echo "$${line%%:*} -$$opt:$${line#*:}"; \
+		else echo "FAIL test_features_m33: the -$$opt build didn't finish in QEMU (see test_features_m33_$$opt.log)"; status=1; fi; \
+	done; \
+	exit $$status
+
+.SECONDARY: features_m33_Ofast.o features_m33_Os.o
+features_m33_%.o: ../../fft.c ../../audio_features.c ../../fft.h ../../audio_features.h
+	$(ARM_CC) $(M33_CPU) -$* -Wall -Wextra -ffunction-sections -fdata-sections -I../.. -c ../../fft.c -o $(@:.o=_fft.o)
+	$(ARM_CC) $(M33_CPU) -$* -Wall -Wextra -ffunction-sections -fdata-sections -I../.. -c ../../audio_features.c \
+		-o $(@:.o=_audio.o)
+	$(ARM_CC) $(M33_CPU) -r -nostdlib $(@:.o=_fft.o) $(@:.o=_audio.o) -o $@
+
+test_features_m33.o: test_features.c test.h ../../fft.h ../../audio_features.h
+	$(ARM_CC) $(M33_CPU) -O2 -g -Wall -Wextra -ffunction-sections -fdata-sections -I../.. -Dmain=test_main -c $< -o $@
+
+test_features_m33_%.elf: test_features_m33.o target_main.c features_m33_%.o $(DEVICE)/startup.c $(DEVICE)/syscalls.c \
+		$(DEVICE)/board_qemu.c $(DEVICE)/board.h $(DEVICE)/qemu_an505.ld $(DEVICE)/sections.ld
+	$(ARM_CC) $(M33_CPU) -O2 -Wall -Wextra -ffunction-sections -fdata-sections -I$(DEVICE) \
+		-DTEST_NAME='"test_features_m33"' test_features_m33.o target_main.c features_m33_$*.o $(DEVICE)/startup.c \
+		$(DEVICE)/syscalls.c $(DEVICE)/board_qemu.c $(DSP_NANO) $(if $(DSP_NANO),-u _printf_float) -specs=nosys.specs \
+		-Wl,--gc-sections -Wl,--no-warn-rwx-segments -L$(DEVICE) -T $(DEVICE)/qemu_an505.ld -lm -o $@

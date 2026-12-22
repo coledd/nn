@@ -15,3 +15,5 @@ test_dsp_*.elf
 test_grad_m33_*.elf
 nn_m33_*.o
 test_grad_m33.o
+test_features
+test_features_m33_*.elf
