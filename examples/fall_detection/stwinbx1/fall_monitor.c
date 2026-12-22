@@ -11,12 +11,16 @@
 // nn_predict() per sample.
 //
 //   1. Boot: checks the network computes on the board what it did on the
-//      desktop (model_data.h), and prints how long a prediction takes.
+//      desktop (model_data.h), and prints how long a prediction takes. If
+//      it doesn't, it stops there, orange LED on.
 //   2. Calibration: the wearer stands still and upright for two seconds
 //      (orange LED on). The average acceleration is "up"; every later
 //      sample is rotated so that up reads +1 g on z, as in training. The
 //      same samples, timed by the cycle counter, give the sensor's real
-//      rate: set to 26 Hz, it can be ten percent off.
+//      rate: set to 26 Hz, it can be ten percent off. Two seconds that
+//      don't average about 1 g, or that moved, are retried after the
+//      orange LED blinks for a second: "up" taken from them would turn
+//      every later sample wrongly, for as long as the device is worn.
 //   3. Resampling: from that rate to MODEL_RATE_HZ, by linear
 //      interpolation between the two samples either side, so the network
 //      sees movement at the speed it learned it.
@@ -43,6 +47,13 @@
 #define SETTLE_SAMPLES IMU_RATE_HZ // discarded after power-up: the first are stale
 #define CALIBRATION_SAMPLES (2 * IMU_RATE_HZ)
 #define ALERT_LED_SAMPLES (10 * MODEL_RATE_HZ)
+// Calibration is accepted only if the average acceleration's length is
+// within CALIBRATION_G of 1 g (this board's sensor reads 0.96-1.05 g at
+// rest, depending on which way up it is), and the samples' spread about
+// it, the root of the three axes' variances summed, is at most
+// CALIBRATION_STILL_G: lying still, it's under 0.01 g; walking, tenths.
+#define CALIBRATION_G 0.15f
+#define CALIBRATION_STILL_G 0.05f
 
 static float rotation[3][3];
 
@@ -101,25 +112,52 @@ int main(void)
   printf("# model: %u bytes in flash, check %s (board %.6f, desktop %.6f), %lu cycles per prediction (%.1f us)\n",
          (unsigned)model_size, ok ? "ok" : "MISMATCH", (double)out, (double)model_check_expected,
          (unsigned long)(cycles / MODEL_CHECK_STEPS), 1e6 * (double)cycles / MODEL_CHECK_STEPS / (double)hz);
+  if (!ok) {
+    // A model that doesn't compute what it was trained to can't be
+    // trusted to detect anything.
+    printf("# stopped: the model doesn't compute here what it did on the desktop\n");
+    led_orange(true);
+    return 1;
+  }
   printf("# ISM330DHCX set to %d Hz (its trim register says %+.1f%% off)\n", IMU_RATE_HZ, 0.15 * imu_freq_fine);
 
   float a[3];
   for (int t = 0; t < SETTLE_SAMPLES; t++)
     imu_read(a);
-  printf("# calibrating: stand still and upright for 2 seconds\n");
-  led_orange(true);
   // The calibration samples also time the sensor against the cycle
   // counter: its real rate can be several percent off what it was set to.
-  float g[3] = {0};
-  uint32_t first = 0;
-  for (int t = 0; t < CALIBRATION_SAMPLES; t++) {
-    imu_read(a);
-    if (t == 0)
-      first = board_cycles();
-    for (int k = 0; k < 3; k++)
-      g[k] += a[k] / CALIBRATION_SAMPLES;
+  float g[3];
+  double rate;
+  for (;;) {
+    printf("# calibrating: stand still and upright for 2 seconds\n");
+    led_orange(true);
+    float sum[3] = {0}, sum2[3] = {0};
+    uint32_t first = 0;
+    for (int t = 0; t < CALIBRATION_SAMPLES; t++) {
+      imu_read(a);
+      if (t == 0)
+        first = board_cycles();
+      for (int k = 0; k < 3; k++) {
+        sum[k] += a[k];
+        sum2[k] += a[k] * a[k];
+      }
+    }
+    rate = (double)(CALIBRATION_SAMPLES - 1) * (double)hz / (double)(board_cycles() - first);
+    float spread2 = 0.0f;
+    for (int k = 0; k < 3; k++) {
+      g[k] = sum[k] / CALIBRATION_SAMPLES;
+      spread2 += fmaxf(sum2[k] / CALIBRATION_SAMPLES - g[k] * g[k], 0.0f);
+    }
+    float length = sqrtf(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]), spread = sqrtf(spread2);
+    if (fabsf(length - 1.0f) <= CALIBRATION_G && spread <= CALIBRATION_STILL_G)
+      break;
+    printf("# calibration rejected: averaged %.3f g, spread %.3f g (want 1 +- %.2f g, at most %.2f g); again\n",
+           (double)length, (double)spread, (double)CALIBRATION_G, (double)CALIBRATION_STILL_G);
+    for (int t = 0; t < IMU_RATE_HZ; t++) {
+      imu_read(a);
+      led_orange((t / (IMU_RATE_HZ / 8)) % 2 == 0);
+    }
   }
-  double rate = (double)(CALIBRATION_SAMPLES - 1) * (double)hz / (double)(board_cycles() - first);
   set_rotation(g);
   led_orange(false);
   printf("# measured %.2f samples/s (%+.1f%%); resampling to %d\n", rate, 100.0 * (rate / IMU_RATE_HZ - 1.0),
