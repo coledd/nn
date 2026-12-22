@@ -17,7 +17,9 @@
 //
 // 1. Every layer type that trains (FC with every activation, softmax with
 //    cross-entropy, CNN with padding and stride, MAX and AVG
-//    POOL, RNN, LSTM, GRU) on one sample, starting from a reset state.
+//    POOL, RNN, LSTM, GRU) on one sample, starting from a reset state,
+//    including each layer's gradient into the layer below: a strided CNN
+//    over another, and every pair of recurrent layers, one over the other.
 // 2. Full backpropagation through time: with nn_set_bptt_depth() and
 //    nn_set_batch_size() both set to a sequence's length, the one update
 //    at its end must be the gradient of the whole sequence's error,
@@ -318,6 +320,22 @@ static void check_cnn(void)
     check_gradients(pt ? "CNN, AVG POOL" : "CNN, MAX POOL", nn, &s);
     nn_free(nn);
   }
+  // Stride 2 over another CNN, unpadded and padded, so its gradient into
+  // that layer is checked too: a desktop build computes it with its own
+  // loop for a stride other than 1 (see nn_conv_backward() in nn.c).
+  for (int pad = 0; pad < 2; pad++) {
+    srand(1);
+    nn_t *nn = nn_init();
+    add(nn, LAYER_TYPE_INPUT, 2 * 7 * 7, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+    cnn_t c1 = {7, 7, 2, 5, 3, 1, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+    add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &c1);
+    cnn_t c2 = {7, 7, 5, 5, 3, 2, (uint8_t)pad, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+    add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_SIGMOID, &c2);
+    add(nn, LAYER_TYPE_OUTPUT, 3, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+    sequence_t s = make_sequence(nn, 1, 1, false);
+    check_gradients(pad ? "CNN, stride 2 over another, padded" : "CNN, stride 2 over another", nn, &s);
+    nn_free(nn);
+  }
 }
 
 // Stride-1 CNN layers with padding and 3x3 and 5x5 kernels, the
@@ -445,6 +463,24 @@ static void check_recurrent(void)
   sequence_t s = make_sequence(nn, 1, 1, false);
   check_gradients("RNN, LSTM, GRU, one timestep", nn, &s);
   nn_free(nn);
+  // Every pair, one over the other, so each type's gradient into each
+  // type below it is checked. One timestep: over more, the gradient
+  // through time stops at a recurrent layer's own input, so the lower
+  // layer's isn't the true one (see nn_set_bptt_depth() in README.md).
+  for (int a = 0; a < 3; a++)
+    for (int b = 0; b < 3; b++) {
+      srand(1);
+      nn = nn_init();
+      add(nn, LAYER_TYPE_INPUT, 3, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+      add(nn, types[a], 4, ACTIVATION_FUNCTION_TYPE_TANH, NULL);
+      add(nn, types[b], 3, ACTIVATION_FUNCTION_TYPE_TANH, NULL);
+      add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+      s = make_sequence(nn, 1, 1, false);
+      char what[64];
+      snprintf(what, sizeof(what), "%s over %s, one timestep", names[b], names[a]);
+      check_gradients(what, nn, &s);
+      nn_free(nn);
+    }
   // Each alone, reading the input directly, over a whole sequence.
   for (int t = 0; t < 3; t++) {
     srand(1);
