@@ -16,8 +16,8 @@
 // relative tolerance, not exactly.
 //
 // 1. Every layer type that trains (FC with every activation, softmax with
-//    cross-entropy, CNN with padding and stride, MAX and AVG
-//    POOL, RNN, LSTM, GRU) on one sample, starting from a reset state,
+//    cross-entropy, CNN with padding and stride, MIN, MAX and AVG
+//    POOL of several sizes and strides, RNN, LSTM, GRU) on one sample, starting from a reset state,
 //    including each layer's gradient into the layer below: a strided CNN
 //    over another, and every pair of recurrent layers, one over the other.
 // 2. Full backpropagation through time: with nn_set_bptt_depth() and
@@ -302,7 +302,7 @@ static void check_activations(void)
 
 static void check_cnn(void)
 {
-  for (int pt = 0; pt < 2; pt++) {
+  for (int pt = 0; pt < 3; pt++) {
     srand(1);
     nn_t *nn = nn_init();
     add(nn, LAYER_TYPE_INPUT, 2 * 7 * 7, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
@@ -313,13 +313,35 @@ static void check_cnn(void)
     add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &c1);
     cnn_t c2 = {4, 4, 5, 5, 2, 1, 0, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
     add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_SIGMOID, &c2);
-    pool_t p = {3, 3, 5, 2, 1, pt ? POOLING_TYPE_AVG : POOLING_TYPE_MAX, 0, 0};
+    pool_t p = {3, 3, 5, 2, 1, pt == 2 ? POOLING_TYPE_MIN : pt ? POOLING_TYPE_AVG : POOLING_TYPE_MAX, 0, 0};
     add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &p);
     add(nn, LAYER_TYPE_OUTPUT, 3, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
     sequence_t s = make_sequence(nn, 1, 1, false);
-    check_gradients(pt ? "CNN, AVG POOL" : "CNN, MAX POOL", nn, &s);
+    check_gradients(pt == 2 ? "CNN, MIN POOL" : pt ? "CNN, AVG POOL" : "CNN, MAX POOL", nn, &s);
     nn_free(nn);
   }
+  // Each pooling type over a CNN's 7x7 output, 2x2 with stride 2 (nn.c's
+  // own loop for that) and 1, and 3x3 with stride 2.
+  static const int pool_shapes[3][2] = {{2, 2}, {2, 1}, {3, 2}};
+  static const pooling_type_t pool_types[3] = {POOLING_TYPE_MIN, POOLING_TYPE_MAX, POOLING_TYPE_AVG};
+  static const char *pool_names[3] = {"MIN", "MAX", "AVG"};
+  for (int si = 0; si < 3; si++)
+    for (int ti = 0; ti < 3; ti++) {
+      srand(1);
+      nn_t *nn = nn_init();
+      add(nn, LAYER_TYPE_INPUT, 2 * 7 * 7, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+      cnn_t c = {7, 7, 2, 3, 3, 1, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+      add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &c);
+      pool_t p = {7, 7, 3, (uint8_t)pool_shapes[si][0], (uint8_t)pool_shapes[si][1], pool_types[ti], 0, 0};
+      add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &p);
+      add(nn, LAYER_TYPE_OUTPUT, 3, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+      sequence_t s = make_sequence(nn, 1, 1, false);
+      char what[64];
+      snprintf(what, sizeof(what), "CNN, %s POOL %dx%d, stride %d", pool_names[ti], pool_shapes[si][0],
+               pool_shapes[si][0], pool_shapes[si][1]);
+      check_gradients(what, nn, &s);
+      nn_free(nn);
+    }
   // Stride 2 over another CNN, unpadded and padded, so its gradient into
   // that layer is checked too: a desktop build computes it with its own
   // loop for a stride other than 1 (see nn_conv_backward() in nn.c).

@@ -70,6 +70,9 @@
 //    weights, summed exactly, scaled, plus its bias, and for a recurrent
 //    layer, its step -- checked against an independent implementation
 //    here, for CNN layers with and without padding and stride.
+// 11. Float convolution and pooling. A CNN layer's outputs must be the
+//    convolution written out directly, and a MIN, MAX or AVG POOL layer's
+//    each window's minimum, maximum or mean.
 //    nn_dequantize() must give exactly the int8 values times their scales,
 //    and the quantized model must still predict close to the float one.
 
@@ -106,16 +109,18 @@ static nn_t *fc_model(void)
   return nn;
 }
 
-// CNN (with padding, then without) and MAX and AVG POOL. (Dilation isn't
-// implemented: nn_add_layer() takes only 1.)
+// CNN (with padding, then without) and MAX, MIN and AVG POOL. (Dilation
+// isn't implemented: nn_add_layer() takes only 1.)
 static nn_t *cnn_model(void)
 {
   nn_t *nn = nn_init();
-  add(nn, LAYER_TYPE_INPUT, 36, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
-  cnn_t cnn = {6, 6, 1, 2, 3, 1, 1, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  add(nn, LAYER_TYPE_INPUT, 64, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  cnn_t cnn = {8, 8, 1, 2, 3, 1, 1, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
   add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_RELU, &cnn);
-  pool_t pool = {6, 6, 2, 2, 2, POOLING_TYPE_MAX, 0, 0};
+  pool_t pool = {8, 8, 2, 2, 2, POOLING_TYPE_MAX, 0, 0};
   add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &pool);
+  pool_t pool_min = {4, 4, 2, 2, 1, POOLING_TYPE_MIN, 0, 0};
+  add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &pool_min);
   cnn_t cnn2 = {3, 3, 2, 2, 2, 1, 0, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
   add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_SILU, &cnn2);
   pool_t pool2 = {2, 2, 2, 2, 1, POOLING_TYPE_AVG, 0, 0};
@@ -1877,6 +1882,53 @@ static void check_cnn_float(void)
   }
 }
 
+// Float POOL layers against pooling written out directly: MIN, MAX and
+// AVG, each 2x2 with stride 2 (nn.c's own loop for that) and 1, and 3x3
+// with stride 2, over two channels.
+static void check_pool_float(void)
+{
+  static const int shapes[3][2] = {{2, 2}, {2, 1}, {3, 2}};
+  static const pooling_type_t types[3] = {POOLING_TYPE_MIN, POOLING_TYPE_MAX, POOLING_TYPE_AVG};
+  static const char *names[3] = {"MIN", "MAX", "AVG"};
+  enum { H = 7, W = 7, C = 2 };
+  float in[C * H * W];
+  for (int i = 0; i < C * H * W; i++)
+    in[i] = sinf(1.7f * (float)i);
+  for (int si = 0; si < 3; si++)
+    for (int ti = 0; ti < 3; ti++) {
+      const int k = shapes[si][0], stride = shapes[si][1];
+      nn_t *nn = nn_init();
+      add(nn, LAYER_TYPE_INPUT, C * H * W, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+      pool_t p = {H, W, C, (uint8_t)k, (uint8_t)stride, types[ti], 0, 0};
+      add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &p);
+      add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+      nn_predict(nn, in);
+      const pool_t *pc = nn->config[1];
+      int wrong = 0;
+      for (int c = 0; c < C; c++)
+        for (int oy = 0; oy < pc->out_h; oy++)
+          for (int ox = 0; ox < pc->out_w; ox++) {
+            double want = types[ti] == POOLING_TYPE_MIN ? INFINITY : types[ti] == POOLING_TYPE_MAX ? -INFINITY : 0.0;
+            for (int ky = 0; ky < k; ky++)
+              for (int kx = 0; kx < k; kx++) {
+                const double v = in[(c * H + oy * stride + ky) * W + ox * stride + kx];
+                if (types[ti] == POOLING_TYPE_MIN)
+                  want = fmin(want, v);
+                else if (types[ti] == POOLING_TYPE_MAX)
+                  want = fmax(want, v);
+                else
+                  want += v / (k * k);
+              }
+            const double got = nn->neuron[1][(c * pc->out_h + oy) * pc->out_w + ox];
+            if (!(fabs(got - want) <= 1e-6))
+              wrong++;
+          }
+      CHECK(pc->out_h == (H - k) / stride + 1 && pc->out_w == (W - k) / stride + 1 && wrong == 0,
+            "%s pool %dx%d, stride %d: %d outputs aren't their window's", names[ti], k, k, stride, wrong);
+      nn_free(nn);
+    }
+}
+
 // A CNN layer with stride 2 and padding over two input channels, whose
 // windows are clipped differently at each edge, for check_quantized().
 static nn_t *cnn_stride_model(void)
@@ -2022,6 +2074,7 @@ int main(int argc, char *argv[])
   check_config_bytes();
   check_quantized();
   check_cnn_float();
+  check_pool_float();
   check_activations();
   test_remove_dir();
   (void)argc;
