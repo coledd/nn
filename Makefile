@@ -101,7 +101,7 @@ bench:
 	$(MAKE) -C tools/bench bench
 
 # Retrains the examples' published seed runs and checks that the models
-# come out byte for byte the same. A few minutes, and needs the examples'
+# come out byte for byte the same. About 20 minutes, and needs the examples'
 # prepared data; not part of `test`, since the exact bits can differ with
 # the machine or the compiler. See tools/check_examples/README.md.
 check-examples:

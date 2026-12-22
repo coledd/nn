@@ -42,7 +42,7 @@ RUNS=(
   "character_recognition_fc|character_recognition|train.csv validation.csv|NN_SEED=5 ./train_fc \$OUT/character_recognition_fc.txt"
   "fall_detection|fall_detection||NN_SEED=2 ./train_rnn \$OUT/fall_detection.txt && NN_SEED=2 ./test \$OUT/fall_detection.txt > \$OUT/fall_detection_test"
   "gesture_recognition|gesture_recognition||NN_SEED=1 ./train \$OUT/gesture_recognition.txt"
-  "image_classification|image_classification|train.csv validation.csv test.csv test_oxford.csv test_oxford_labels.txt|NN_SEED=1 ./train \$OUT/image_classification.txt && ./test \$OUT/image_classification.txt > \$OUT/image_classification_test"
+  "image_classification|image_classification|train.csv validation.csv test.csv test_oxford.csv test_oxford_labels.txt|NN_SEED=3 ./train \$OUT/image_classification.txt && ./test \$OUT/image_classification.txt > \$OUT/image_classification_test"
   "object_detection|object_detection|train.csv validation.csv test.csv validation_boxes.txt test_boxes.txt|NN_SEED=2 ./train \$OUT/object_detection.txt && ./test \$OUT/object_detection.txt > \$OUT/object_detection_test"
   "predictive_maintenance|predictive_maintenance||NN_SEED=1 ./train \$OUT/predictive_maintenance.txt"
   "predictive_maintenance_present_only|predictive_maintenance||NN_SEED=1 ./train --present-only \$OUT/predictive_maintenance_present_only.txt"
@@ -67,7 +67,7 @@ for r in "${RUNS[@]}"; do
   (cd "$EX/$dir" && OUT=$OUT bash -c "$cmd" > "$OUT/$name.log" 2>&1 || echo "$?" > "$OUT/$name.failed") &
   pids+=($!)
 done
-echo "retraining ${#ran[@]} runs in parallel (a few minutes)..."
+echo "retraining ${#ran[@]} runs in parallel (about 20 minutes)..."
 wait "${pids[@]}"
 
 # The file each checked result is in.

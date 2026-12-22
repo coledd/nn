@@ -123,7 +123,7 @@ To time prediction and training on models shaped like the examples', for measuri
 make bench
 ```
 
-To retrain the examples' published seed runs and check that the models come out byte for byte the same, after a change that shouldn't alter results (a few minutes; see [`tools/check_examples/`](tools/check_examples/README.md)):
+To retrain the examples' published seed runs and check that the models come out byte for byte the same, after a change that shouldn't alter results (about 20 minutes; see [`tools/check_examples/`](tools/check_examples/README.md)):
 ```
 make check-examples
 ```
