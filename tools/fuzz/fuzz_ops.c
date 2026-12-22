@@ -13,7 +13,7 @@
 // Input layout: one setup byte, then a binary-format model (as written by
 // nn_save_model_binary()), loaded with nn_load_model_memory(). The setup
 // byte picks the training configuration:
-//   bits 0-1  optimizer: SGD, MOMENTUM, ADAM, ADAM
+//   bits 0-1  optimizer: SGD, MOMENTUM, ADAM, ADAM with gradient clipping
 //   bits 2-3  batch size: 1, 2, 3, 4
 //   bits 4-5  BPTT depth: 1, 2, 4, 8
 //   bit 6     prune a neuron before quantizing
@@ -128,6 +128,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
   static const nn_optimizer_t optimizers[] = {NN_OPTIMIZER_SGD, NN_OPTIMIZER_MOMENTUM, NN_OPTIMIZER_ADAM, NN_OPTIMIZER_ADAM};
   nn_set_optimizer(nn, optimizers[setup & 3], 0.9f, 0.999f, 1e-8f);
+  // A limit small enough to clip nearly every update (see
+  // nn_set_gradient_clip()).
+  if ((setup & 3) == 3)
+    nn_set_gradient_clip(nn, 0.01f);
   nn_set_batch_size(nn, 1 + ((setup >> 2) & 3));
   nn_set_bptt_depth(nn, 1 << ((setup >> 4) & 3));
 

@@ -483,7 +483,8 @@ static void nn_activate_derivative(int activation, const float *restrict pre, fl
 // Takes uint32_t so a loader can pass a file's raw 32-bit field before
 // narrowing it (a negative int converts to a huge value and is rejected).
 // Also enforces that SOFTMAX appears only on LAYER_TYPE_OUTPUT (see the
-// comment on ACTIVATION_FUNCTION_TYPE_SOFTMAX in nn.h), and rejects
+// comment on ACTIVATION_FUNCTION_TYPE_SOFTMAX in nn.h) and NONE only where
+// it's ignored (see below), and rejects
 // LAYER_TYPE_NONE and unused numbers, which forward propagation would
 // silently skip.
 static nn_error_t nn_check_layer_types(uint32_t layer_type, uint32_t activation)
@@ -505,6 +506,15 @@ static nn_error_t nn_check_layer_types(uint32_t layer_type, uint32_t activation)
   if (activation >= sizeof(activation_function) / sizeof(activation_function[0]))
     return NN_ERROR_UNSUPPORTED_ACTIVATION;
   if (activation == ACTIVATION_FUNCTION_TYPE_SOFTMAX && layer_type != LAYER_TYPE_OUTPUT)
+    return NN_ERROR_UNSUPPORTED_ACTIVATION;
+  // NONE outputs 0 whatever its input, with a derivative of 0: a layer
+  // that applies it outputs nothing and passes no gradient back, so it and
+  // every layer below it never learn. Every layer type applies its
+  // activation, POOL and DROPOUT included (LINEAR makes theirs a
+  // pass-through), except INPUT and the gated LSTM and GRU, whose
+  // nonlinearities are fixed.
+  if (activation == ACTIVATION_FUNCTION_TYPE_NONE && layer_type != LAYER_TYPE_INPUT &&
+      layer_type != LAYER_TYPE_LSTM && layer_type != LAYER_TYPE_GRU)
     return NN_ERROR_UNSUPPORTED_ACTIVATION;
   return NN_ERROR_NONE;
 }
@@ -3451,21 +3461,12 @@ nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activa
       fprintf(stderr, "nn_add_layer: unsupported layer type %d\n", (int)layer_type);
     else if (activation == ACTIVATION_FUNCTION_TYPE_SOFTMAX)
       fprintf(stderr, "nn_add_layer: SOFTMAX activation is only valid on LAYER_TYPE_OUTPUT (got layer_type=%d)\n", (int)layer_type);
+    else if (activation == ACTIVATION_FUNCTION_TYPE_NONE)
+      fprintf(stderr, "nn_add_layer: layer type %d can't take activation NONE: it would output 0 and never learn "
+                      "(for a pass-through, use LINEAR)\n", (int)layer_type);
     else
       fprintf(stderr, "nn_add_layer: unsupported activation %d\n", activation);
     return type_err;
-  }
-  // NONE outputs 0 whatever its input, with a derivative of 0: a layer
-  // that applies it outputs nothing and passes no gradient back, so it and
-  // every layer below it never learn. Every layer type applies its
-  // activation, POOL and DROPOUT included (LINEAR makes theirs a
-  // pass-through), except INPUT and the gated LSTM and GRU, whose
-  // nonlinearities are fixed.
-  if (activation == ACTIVATION_FUNCTION_TYPE_NONE && layer_type != LAYER_TYPE_INPUT &&
-      layer_type != LAYER_TYPE_LSTM && layer_type != LAYER_TYPE_GRU) {
-    fprintf(stderr, "nn_add_layer: layer type %d can't take activation NONE: it would output 0 and never learn "
-                    "(for a pass-through, use LINEAR)\n", (int)layer_type);
-    return NN_ERROR_UNSUPPORTED_ACTIVATION;
   }
   uint32_t layer_width;
   nn_error_t shape_err = nn_check_layer_shape((uint32_t)layer_type, width, config, nn->depth > 0,

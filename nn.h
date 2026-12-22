@@ -44,8 +44,9 @@ typedef enum {
 
 typedef enum {
   // Outputs 0, with a derivative of 0. For layers whose activation is
-  // ignored: INPUT, LSTM and GRU. nn_add_layer() rejects it on every other
-  // layer type, which it would silence; for a pass-through, use LINEAR.
+  // ignored: INPUT, LSTM and GRU. nn_add_layer() and every loader reject it
+  // on every other layer type, which it would silence; for a pass-through,
+  // use LINEAR.
   ACTIVATION_FUNCTION_TYPE_NONE = 0,
   ACTIVATION_FUNCTION_TYPE_LINEAR,
   ACTIVATION_FUNCTION_TYPE_RELU,
