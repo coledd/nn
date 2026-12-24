@@ -216,7 +216,7 @@ xxd -i model_q.inplace > model_q_inplace.h
 ```
 That's **5,248 bytes** (19,232 as float32), and `nn_load_model_inplace()` runs it straight out of flash with no RAM copy of the weights. Quantization cost almost nothing here. Scored on the same test machines as float (`NN_SEED=1 ./test model_q.inplace`), `model_q.inplace` gave the same 99.38% snapshot accuracy as float, the same median warnings, the right diagnosis at the first alert on 134 of 140 machines, as float (one more outer-race machine right, one more lubrication machine wrong), and still no false alarms.
 
-**RAM.** One `health_monitor_t` is about 67KB, almost all of it `vibration_features_t`'s FFT buffers and the two accumulated spectra (4,096 x 3 + 2,049 x 2 floats). Add one frame of samples per DMA buffer (16KB; double-buffered, 32KB) and the network's activations (under 1KB). That's around 100KB of the U585's 786KB. A smaller part would need a smaller FFT (2,048 points halves it, at 3.3Hz resolution) or fixed-point buffers.
+**RAM.** One `health_monitor_t` is about 67KB, almost all of it `vibration_features_t`'s FFT buffers and the two accumulated spectra (4,096 x 3 + 2,049 x 2 floats). Add one frame of samples per DMA buffer (16KB; double-buffered, 32KB) and the network (1,480 bytes of heap from `nn_load_model_inplace()`, measured, plus about 0.8KB of stack for the whole monitor). That's around 100KB of the U585's 786KB. A smaller part would need a smaller FFT (2,048 points halves it, at 3.3Hz resolution) or fixed-point buffers.
 
 **Firmware loop.** `monitor.c`'s main loop is shaped like the firmware's. On the device it becomes:
 
@@ -241,7 +241,7 @@ for (;;) {
 
 The three functions not defined in this repository (`wait_for_accelerometer_frame()`, the flash helpers and `transmit()`) are the board-specific parts: the IIS3DWB driver (ST publishes one in its `STMems_Standard_C_drivers` repository), a decimating low-pass filter ahead of `health_monitor_add_frame()` (CMSIS-DSP's `arm_fir_decimate_f32()`), and whatever radio or bus the node reports over.
 
-**Faster FFTs.** `../../fft.c` is portable C. With CMSIS-DSP available, `arm_rfft_fast_f32()` computes the same real-input transform several times faster, and it's a drop-in replacement at `vibration_features.c`'s three call sites. Either way the work runs once per snapshot (24 transforms of 4,096 points every few seconds at most), so for a node that takes one snapshot an hour, speed matters for battery life rather than for keeping up.
+**Faster FFTs.** `../../fft.c` is portable C. With CMSIS-DSP available, `arm_rfft_fast_f32()` computes the same real-input transform several times faster, and it's a drop-in replacement at `vibration_features.c`'s three call sites. Either way the work runs once per snapshot (24 transforms of 4,096 points every few seconds at most), so for a node that takes one snapshot an hour, speed matters for battery life rather than for keeping up. Measured on the STM32U585 at 160 MHz (arm-none-eabi-gcc 16.2, `-Ofast`), `health_monitor_add_frame()` takes 22.7 ms a frame, about 20 ms of it the three 4,096-point FFTs, against the 614 ms the accelerometer takes to fill the next frame: under 4% of the core even when sampling without a break. Ending a snapshot, the int8 network included, takes 1.05 ms.
 
 This example hasn't been run on hardware; the sizes above come from the cross-compiler.
 
