@@ -2,7 +2,7 @@
   <img src="figures/banner.svg" alt="Character Recognition: reading handwritten digits on a microcontroller, and measuring what convolution buys over a plain network." width="100%">
 </p>
 
-> **Abstract.** Turning a small handwritten image into a digit is the "hello world" of embedded vision, and the same model shape reads handwritten amounts, form fields and dials on devices with no network connection. This example trains two networks on the same MNIST digits — a convolutional network (CNN) and a plain fully-connected one — and evaluates both with the same test program on MNIST's standard 10,000-digit test set, written by different people than the training digits, so what the convolution layers buy is measured rather than assumed. Over five training runs each, the CNN scores a median of 99.40% (99.38–99.44%) and the fully-connected network 98.78% (98.66–98.84%): about half the mistakes, with about the same number of parameters (100K and 109K) but eight times the arithmetic per digit for the CNN. Quantized to 8-bit integers, neither loses measurable accuracy, and the CNN fits in 100 KB of flash. The library behind it has run this task live on an STM32H7 microcontroller.
+> **Abstract.** Turning a small handwritten image into a digit is the "hello world" of embedded vision, and the same model shape reads handwritten amounts, form fields and dials on devices with no network connection. This example trains two networks on the same MNIST digits — a convolutional network (CNN) and a plain fully-connected one — and evaluates both with the same test program on MNIST's standard 10,000-digit test set, written by different people than the training digits, so what the convolution layers buy is measured rather than assumed. Over five training runs each, the CNN scores a median of 99.40% (99.38–99.44%) and the fully-connected network 98.78% (98.66–98.84%): about half the mistakes, with about the same number of parameters (100K and 109K) but eight times the arithmetic per digit for the CNN. Quantized to 8-bit integers, neither loses measurable accuracy, and the CNN takes 102 KB of flash. The library behind it has run this task live on an STM32H7 microcontroller.
 
 | | |
 |---|---|
@@ -101,7 +101,7 @@ Five runs of each network, with seeds 1–5 (`NN_SEED`, see [`../README.md`](../
 | `train_cnn` | 100,254 | ~880K | 99.38–99.44% (5 runs) | 99.40% | **99.40%** (60) | 5.4 s |
 | `train_fc` | 109,386 | ~109K | 98.66–98.84% (5 runs) | 98.78% | 98.78% (122) | 1.1 s |
 
-Training times are single-threaded on the desktop used for this document. The runs stopped after 19–35 epochs (CNN) and 24–43 (fully connected), so a CNN run takes 2–3 minutes and a fully-connected one under a minute.
+Training times are single-threaded on the desktop used for this document. The runs stopped after 19–35 epochs (CNN) and 24–43 (fully connected), so a CNN run takes 1.7–3.2 minutes and a fully-connected one under a minute.
 
 **What convolution buys.** With slightly fewer parameters, the CNN makes about half the mistakes on digits from writers it never saw: 60 against 122 for the two reference models. It also stands up to the published record: LeNet-5, the convolutional network MNIST was introduced with, scored 99.05% on this same test set [1].
 

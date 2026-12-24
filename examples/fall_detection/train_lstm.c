@@ -111,7 +111,7 @@ static float run_sequence(nn_t *nn, float window[SEQUENCE_LEN][NUM_AXES], float 
 // be one that false-alarms. With this 200-sequence validation set that is
 // rare: over seeds 1-60 per architecture (NN_SEED, see example_seed.h), the
 // two rules chose the same epoch in 179 of 180 runs, and in the other (a
-// GRU) the lowest-error epoch failed 10 of 500 extra test sequences.
+// GRU) the lowest-error epoch failed 10 of 1,000 extra test sequences.
 static int validate(nn_t *nn, float window[][SEQUENCE_LEN][NUM_AXES], float label[][SEQUENCE_LEN],
                     const bool *is_fall, int count, float *error)
 {

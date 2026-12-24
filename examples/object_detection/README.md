@@ -71,7 +71,7 @@ Detectors like YOLO [2] and SSD [3] predict, for every grid cell, an "is there a
 
 **Why soft targets.** With a target of 1 at the center cell alone, a white cell is 1 positive cell out of 192 in its heatmap, and a photo has one white cell. The cheapest way to drive MSE down is then to predict ~0 everywhere — and on this data that's what training does: white-cell and platelet F1 stay at zero. Spreading each target over its neighbors gives every object several cells of positive signal, and stops penalizing a prediction that's one cell off as harshly as one that's nowhere near. `heatmap_decode()`'s local-maximum step turns each blob back into one detection.
 
-The trade-off is that there are no boxes, just centers, and two objects of the same class whose centers fall in the same cell count as one. For blood cells neither matters much. A count doesn't need boxes, and at 16×12, 99.5% of the labeled objects in the validation and test sets have a cell to themselves.
+The trade-off is that there are no boxes, just centers, and two objects of the same class whose centers fall in the same cell count as one. For blood cells neither matters much. A count doesn't need boxes, and at 16×12, 99.5% of the labeled objects in the validation and test sets are still counted separately.
 
 **No library changes were needed.** The network's last layer is a `LAYER_TYPE_CNN` with a 1×1 kernel and a sigmoid, not a `LAYER_TYPE_OUTPUT`: `nn_train()` computes the loss on whatever the final layer is. A 1×1 convolution applies the same small classifier at every grid cell, and its CHW output is exactly the heatmap layout. A fully-connected output layer in its place would need 3.5 million weights to connect every feature to every output; the 1×1 convolution needs 99.
 
@@ -92,7 +92,7 @@ The trade-off is that there are no boxes, just centers, and two objects of the s
 | 5 | CNN | 16×12×32 | 3×3 kernel, "same" padding, GELU |
 | 6 | CNN | 16×12×3 | 1×1 kernel, sigmoid (MSE loss): RBC, WBC, platelet heatmaps |
 
-15,763 trainable parameters. Layers 4 and 5 run at the output grid's resolution with no pooling, so neighboring cells stay distinct, and they widen what each output cell sees to 27×27 input pixels (a white cell is ~20 across at this scale). The first layer's stride of 2 takes the frame straight from 64×48 to 32×24, so no full-resolution 64×48×8 feature map is ever held in RAM; a stride-1 convolution followed by pooling would need about two-thirds more activation memory (122 KiB) for the same accuracy.
+15,763 trainable parameters. Layers 4 and 5 run at the output grid's resolution with no pooling, so neighboring cells stay distinct, and they widen what each output cell sees to 27×27 input pixels (a white cell is ~20 across at this scale). The first layer's stride of 2 takes the frame straight from 64×48 to 32×24, so no full-resolution 64×48×8 feature map is ever held in RAM; a stride-1 convolution followed by pooling would need about two-thirds more activation memory (122 KiB, against this layout's 72 KiB) for the same accuracy.
 
 ### 4.3 Choosing the threshold
 

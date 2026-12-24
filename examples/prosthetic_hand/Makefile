@@ -72,7 +72,7 @@ lda.o: lda.c lda.h $(CHANNELS_STAMP)
 	$(CC) $(CFLAGS) -c $<
 
 # fetch_ninapro.py is an order-only prerequisite: editing or re-checking-out
-# the script mustn't make 6GB of already-downloaded recordings out of date.
+# the script mustn't make 7GB of already-downloaded recordings out of date.
 $(DATASET_DIR)/db2_s%_e1.mat: | fetch_ninapro.py
 	mkdir -p $(DATASET_DIR)
 	python fetch_ninapro.py $(NINAPRO_URL)/DB2_Preproc/DB2_s$*.zip /S$*_E1_A1.mat $@

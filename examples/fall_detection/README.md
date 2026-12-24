@@ -8,7 +8,7 @@
 |---|---|
 | **Task** | Continuous classification of a 3-axis accelerometer stream, one sample at a time: everyday activity, or a fall |
 | **Data** | Real: the chest sensor of the UCI "Simulated Falls and Daily Living Activities" dataset (17 people, 3,302 recordings at 25 Hz). Synthetic: `fall_data.[ch]`, to introduce the method |
-| **Model** | One recurrent layer of 16 units (GRU or LSTM; a plain RNN on synthetic data only) → sigmoid; 977 / 1,297 parameters |
+| **Model** | One recurrent layer of 16 units (GRU or LSTM; a plain RNN is enough on synthetic data, not on real recordings) → sigmoid; 977 / 1,297 parameters |
 | **Hardware** | STEVAL-STWINBX1 (STWIN.box): STM32U585 Cortex-M33 at 160 MHz, ISM330DHCX accelerometer, resampled to 25 Hz. 97 µs and 5.2 KB of flash per prediction; 0.24% of the processor's time |
 | **Result** | On people it never saw: 89.6-92.5% of falls detected, 6.2-7.9% of everyday activities alerted (LSTM, three training seeds) |
 
@@ -25,7 +25,7 @@ Fall-detection pendants and smartwatch fall alerts protect older and at-risk peo
 </p>
 <p align="center"><sub><b>Figure 1.</b> A fall-detection pendant. The accelerometer feeds the network one sample at a time; only an alert ever leaves the device. Schematic, not to scale.</sub></p>
 
-The firmware in [`stwinbx1/`](stwinbx1) runs on ST's [STEVAL-STWINBX1](https://www.st.com/en/evaluation-tools/steval-stwinbx1.html) (STWIN.box), a sensor development kit: an STM32U585 Cortex-M33 microcontroller with 2 MB of flash and 768 KB of RAM, and an ISM330DHCX accelerometer and gyroscope, among other sensors. It reads the accelerometer 26 times a second and makes one `nn_predict()` call per sample (section 7).
+The firmware in [`stwinbx1/`](stwinbx1) runs on ST's [STEVAL-STWINBX1](https://www.st.com/en/evaluation-tools/steval-stwinbx1.html) (STWIN.box), a sensor development kit: an STM32U585 Cortex-M33 microcontroller with 2 MB of flash and 786 KB of RAM, and an ISM330DHCX accelerometer and gyroscope, among other sensors. It reads the accelerometer at about 28 samples a second, resamples them to the 25 a second the network learned from, and makes one `nn_predict()` call per resampled sample (section 7).
 
 ## 3. The data
 
@@ -48,9 +48,9 @@ The UCI "Simulated Falls and Daily Living Activities" dataset [3] is a set of re
 <p align="center">
   <img src="figures/real.svg" alt="Three charts of the magnitude of acceleration. A synthetic fall: steady at 1 g, a drop to exactly 0 g for a few timesteps, a spike to almost 4 g, then 1 g again. A real forward fall from the dataset: steady at 1 g, then a few seconds of swings between 0.41 and 2.6 g, then 1 g. Real jogging: swings between 0.24 and 2.8 g twice a second." width="900">
 </p>
-<p align="center"><sub><b>Figure 7.</b> The synthetic fall beside a real one and a real jog (dataset volunteer 101, chest sensor). A real fall isn't free fall: the chest never got below 0.41 g, and jogging went lower, and higher, twice a second.</sub></p>
+<p align="center"><sub><b>Figure 3.</b> The synthetic fall beside a real one and a real jog (dataset volunteer 101, chest sensor). A real fall isn't free fall: the chest never got below 0.41 g, and jogging went lower, and higher, twice a second.</sub></p>
 
-Figure 7 shows the problem with the synthetic data. Its free fall drops to 0 g, a level its normal activity never comes near, so any model that notices the magnitude collapsing catches every fall. Across the dataset's falls, the median lowest reading is 0.26-0.55 g depending on the kind of fall, while jogging reaches 0.17 g and a stumble 0.35 g, and their peaks overlap too.
+Figure 3 shows the problem with the synthetic data. Its free fall drops to 0 g, a level its normal activity never comes near, so any model that notices the magnitude collapsing catches every fall. Across the dataset's falls, the median lowest reading is 0.26-0.55 g depending on the kind of fall, while jogging reaches 0.17 g and a stumble 0.35 g, and their peaks overlap too.
 
 ## 4. Method: three recurrent layers, on synthetic data
 
@@ -61,17 +61,17 @@ The library has three recurrent layer types, and the example trains each on the 
 <p align="center">
   <img src="figures/architecture_rnn.svg" alt="RNN architecture: input of 3 accelerometer axes into a 16-unit tanh RNN layer with a recurrent self-loop carrying hidden state h, into a single sigmoid output for fall probability." width="760">
 </p>
-<p align="center"><sub><b>Figure 3.</b> RNN (<code>train_rnn.c</code>): one hidden state, passed through tanh at every step.</sub></p>
+<p align="center"><sub><b>Figure 4.</b> RNN (<code>train_rnn.c</code>): one hidden state, passed through tanh at every step.</sub></p>
 
 <p align="center">
   <img src="figures/architecture_gru.svg" alt="GRU architecture: input of 3 accelerometer axes into a 16-unit GRU layer with a recurrent self-loop carrying hidden state h, gated by reset and update gates, into a single sigmoid output." width="760">
 </p>
-<p align="center"><sub><b>Figure 4.</b> GRU (<code>train_gru.c</code>): one hidden state, with reset and update gates deciding how much of it to keep at each step.</sub></p>
+<p align="center"><sub><b>Figure 5.</b> GRU (<code>train_gru.c</code>): one hidden state, with reset and update gates deciding how much of it to keep at each step.</sub></p>
 
 <p align="center">
   <img src="figures/architecture_lstm.svg" alt="LSTM architecture: input of 3 accelerometer axes into a 16-unit LSTM layer with two recurrent loops, cell state c gated by forget and input gates, and hidden state h, into a single sigmoid output." width="760">
 </p>
-<p align="center"><sub><b>Figure 5.</b> LSTM (<code>train_lstm.c</code>): a hidden state plus a separately gated cell state, built to hold a signal over long gaps.</sub></p>
+<p align="center"><sub><b>Figure 6.</b> LSTM (<code>train_lstm.c</code>): a hidden state plus a separately gated cell state, built to hold a signal over long gaps.</sub></p>
 
 | | RNN | GRU | LSTM |
 |---|---|---|---|
@@ -86,7 +86,7 @@ Each layer is followed by one sigmoid output. A GRU has about three times an RNN
 
 All three train with `nn_train()` once per timestep, against that timestep's own label, on 100 freshly synthesized sequences per epoch. After each epoch they score a fixed validation set of 200 sequences, 100 normal and 100 with a fall, the same way `test.c` does, and keep the epoch with the **fewest detection mistakes** — missed falls plus false alarms — using mean error only to break ties. Training stops after 10 epochs without a better one.
 
-Selecting on detection mistakes rather than on mean error is the safer rule. A brief spike above 0.5 during normal activity costs a single timestep's worth of error but is a whole false alarm, so the epoch with the lowest error can be one that false-alarms. With a validation set this size it rarely comes up. Replaying both rules over the same training runs (seeds 1-60 per architecture), they chose the same epoch in 179 of 180. In the other, a GRU, the lowest-error epoch made one validation mistake, and on ten extra test sets (500 sequences) it missed 7 falls and false-alarmed 3 times; the epoch selecting on mistakes chose was perfect on all of them. `test.c` then evaluates a saved model on 100 new sequences, 50 normal and 50 with a fall, and reports:
+Selecting on detection mistakes rather than on mean error is the safer rule. A brief spike above 0.5 during normal activity costs a single timestep's worth of error but is a whole false alarm, so the epoch with the lowest error can be one that false-alarms. With a validation set this size it rarely comes up. Replaying both rules over the same training runs (seeds 1-60 per architecture), they chose the same epoch in 179 of 180. In the other, a GRU, the lowest-error epoch made one validation mistake, and on ten extra test sets (1,000 sequences) it missed 7 falls and false-alarmed 3 times; the epoch selecting on mistakes chose was perfect on all of them. `test.c` then evaluates a saved model on 100 new sequences, 50 normal and 50 with a fall, and reports:
 
 - **per-timestep accuracy** over all 15,000 timesteps;
 - **recall:** falls whose first detection (output at or above 0.5) came at or after the onset — a trigger before the onset counts as a miss;
@@ -100,7 +100,7 @@ On synthetic data, each architecture was trained and tested twenty times, with s
 <p align="center">
   <img src="figures/runs.svg" alt="Dot plots of twenty runs per architecture. Training epochs before early stopping, on a log scale: RNN median 67 with three runs at the 500-epoch cap, GRU median 118.5 with one at the cap, LSTM median 53. Per-timestep test accuracy: RNN and GRU median 100 percent with lows of 99.3 and 99.7, LSTM median 99.97 percent with several runs between 98.6 and 99.3." width="900">
 </p>
-<p align="center"><sub><b>Figure 6.</b> Twenty training runs per architecture, each tested on 100 fresh sequences. Each dot is one run; the bar is the median. Every run of every architecture detected all 50 falls with no false alarms, so detection isn't plotted.</sub></p>
+<p align="center"><sub><b>Figure 7.</b> Twenty training runs per architecture, each tested on 100 fresh sequences. Each dot is one run; the bar is the median. Every run of every architecture detected all 50 falls with no false alarms, so detection isn't plotted.</sub></p>
 
 | | RNN | GRU | LSTM |
 |---|---|---|---|
@@ -110,9 +110,9 @@ On synthetic data, each architecture was trained and tested twenty times, with s
 | Training time on a desktop, median (longest) | 0.5 s (3.6 s) | 1.8 s (7.3 s) | 1.0 s (3.0 s) |
 | Mean detection latency | 0 timesteps | 0 timesteps | 0 timesteps |
 
-**All three detect falls reliably.** Every saved model, in all 60 runs, caught all 50 test falls and raised no false alarms, and did the same on ten more test sets each (seeds 1001-1010, 500 more sequences). The free fall is unlike anything in normal activity, and every model flagged it at once: the mean time from onset to the first detection was 0.0 timesteps in every run, to the one decimal `test` prints.
+**All three detect falls reliably.** Every saved model, in all 60 runs, caught all 50 test falls and raised no false alarms, and did the same on ten more test sets each (seeds 1001-1010, 1,000 more sequences). The free fall is unlike anything in normal activity, and every model flagged it at once: the mean time from onset to the first detection was 0.0 timesteps in every run, to the one decimal `test` prints.
 
-**The plain RNN is enough for this task, and trains fastest** (median 0.5 seconds; its epochs are the cheapest, though it takes more of them than the LSTM). Its hidden state is pushed through tanh at every step, but the evidence it needs — the free fall, the impact, and a magnitude that settles at 1 g with the axes at new values — is strong enough to hold. In three runs its validation error kept creeping down at zero mistakes until the 500-epoch cap; it costs a few seconds. Its learning rate matters. Early in training its validation mistakes swing between 0 and 200 from one epoch to the next, and at Adam's 0.01, where it trained in half the epochs, early stopping now and then kept a lucky early epoch: 10 of 200 seeds gave a model that missed a fall or false-alarmed somewhere in 550 test sequences, though it made no mistakes on validation. At 0.005, 1 of 200 did. Longer patience or a minimum number of epochs didn't fix it.
+**The plain RNN is enough for this task, and trains fastest** (median 0.5 seconds; its epochs are the cheapest, though it takes more of them than the LSTM). Its hidden state is pushed through tanh at every step, but the evidence it needs — the free fall, the impact, and a magnitude that settles at 1 g with the axes at new values — is strong enough to hold. In three runs its validation error kept creeping down at zero mistakes until the 500-epoch cap; it costs a few seconds. Its learning rate matters. Early in training its validation mistakes swing between 0 and 200 from one epoch to the next, and at Adam's 0.01, where it trained in half the epochs, early stopping now and then kept a lucky early epoch: 10 of 200 seeds gave a model that missed a fall or false-alarmed somewhere in 1,100 test sequences, though it made no mistakes on validation. At 0.005, 1 of 200 did. Longer patience or a minimum number of epochs didn't fix it.
 
 **The GRU is the most accurate timestep by timestep** — 100.00% in 19 of 20 runs, against 17 for the RNN and 7 for the LSTM — but takes the longest to train, a median of 118.5 epochs with plain SGD, and one run reached the 500-epoch cap. **The LSTM** trains in the fewest epochs, a median of 53, and is the least exact timestep by timestep (median 99.97%, low 98.65%), without missing any detection. Per-timestep accuracy is the least important of these numbers: recall and false alarms are what a wearer would notice, and those are perfect for all three. Every run of all three trained in under 8 seconds on a desktop.
 
@@ -147,7 +147,7 @@ On synthetic data, each architecture was trained and tested twenty times, with s
 
 **Trained on real data, the model is usable, and its mistakes are specific.** Most kinds of fall are caught 83-99% of the time. The misses concentrate in rolling out of bed (64%), which starts lying down, so it ends somewhere the wearer already was, and falling onto the knees (81%), which ends upright. The false alerts concentrate in getting into and out of bed (12% and 22%), which end and start where falls do, and in jogging, stumbling and sitting down hard on soft furniture (7.5-10%). Walking, bending and sitting on a chair rarely alert (1-4%).
 
-**People differ.** For ten of the 17 volunteers, their everyday activities raised 0-2 alerts out of 80-96; for five, 6-15; for one, 28 (seed-1 LSTM, appendix C). With 17 people, how far that spread reaches in a larger population is unknown.
+**People differ.** For eleven of the 17 volunteers, their everyday activities raised 0-2 alerts out of 80-96; for five, 6-15; for one, 28 (seed-1 LSTM, appendix C). With 17 people, how far that spread reaches in a larger population is unknown.
 
 **What the alerts per hour mean.** They're per hour of these activities, which were chosen to look like falls, back to back. A day of real life is mostly sitting, standing and walking, which alert far less often (1-4% of recordings), but this dataset can't say how often per real day; that needs long recordings of people going about their lives.
 
@@ -240,7 +240,7 @@ Each volunteer's folder also holds a `Bilgi.txt` with their name and contact det
 
 **The firmware** needs `arm-none-eabi-gcc`, [STM32CubeProgrammer](https://www.st.com/en/development-tools/stm32cubeprog.html) and an STLINK-V3 on the board's STDC14 connector (CN4), as for the device benchmark. The board is powered from its own USB-C socket (or its battery), not from the STLINK, which carries the console. `make probe-flash` flashes `probe.elf` instead, which only prints the accelerometer's samples and their rate.
 
-`NN_SEED` repeats a run exactly (see [`../README.md`](../README.md)). The figures in this document are generated by `tools/docs/fall_detection.py`; figure 7 needs the converted recordings, `--uci uci_chest.txt`.
+`NN_SEED` repeats a run exactly (see [`../README.md`](../README.md)). The figures in this document are generated by `tools/docs/fall_detection.py`; figure 3 needs the converted recordings, `--uci uci_chest.txt`.
 
 ## Appendix B. Program output: synthetic data
 
@@ -259,7 +259,7 @@ Sample FALL sequence (|accel| in g, every 3rd timestep):
   ...
 ```
 
-`NN_SEED=2 ./train_rnn model_rnn.txt`, then `NN_SEED=2 ./test model_rnn.txt` (seed 2 of the twenty in figure 6), with the sample sequences cut:
+`NN_SEED=2 ./train_rnn model_rnn.txt`, then `NN_SEED=2 ./test model_rnn.txt` (seed 2 of the twenty in figure 7), with the sample sequences cut:
 
 ```
 Random seed: 2 (NN_SEED=2 repeats it)

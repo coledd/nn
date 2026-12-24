@@ -173,13 +173,13 @@ Per-subject accuracy runs from 80% (subject 11, after four repetitions) down to 
    text	   data	    bss	    dec	    hex	filename
     492	     16	  12800	  13308	   33fc	stm32/emg_features.o
    1371	     28	      0	   1399	    577	stm32/intent_decoder.o
-  36723	      0	      0	  36723	   8f73	stm32/nn.o
-  38586	     44	  12800	  51430	   c8e6	(TOTALS)
+  38301	      0	      0	  38301	   959d	stm32/nn.o
+  40164	     44	  12800	  53008	   cf10	(TOTALS)
 ```
 
 Unlike the other examples, this firmware trains: fine-tuning needs `nn_train()`, so linking with `--gc-sections` drops less of `nn.c` (mostly model file I/O).
 
-**Model.** The shared model goes to flash in float (`../../export model.bin model.inplace --inplace`, 17.8KB). At calibration, `nn_load_model_inplace_copy()` copies it into RAM, where fine-tuning can change it. The fine-tuned model can stay in float — inference is 4,423 multiply-adds every 50ms — or be quantized in place with `nn_quantize()`. Quantization cost nothing measurable here: across seeds 1-5, int8 was within 0.15 points of float (seed 1: 67.24% → 67.27% intact, 44.51% → 44.63% amputee, 1 rep).
+**Model.** The shared model goes to flash in float (`../../export model.bin model.inplace --inplace`, 17.8KB). At calibration, `nn_load_model_inplace_copy()` copies it into RAM, where fine-tuning can change it. The fine-tuned model can stay in float — inference is 4,320 multiply-adds every 50ms — or be quantized in place with `nn_quantize()`. Quantization cost nothing measurable here: across seeds 1-5, int8 was within 0.15 points of float (seed 1: 67.24% → 67.27% intact, 44.51% → 44.63% amputee, 1 rep).
 
 **RAM.** The calibration data is the largest buffer: one repetition is at most 810 feature vectors in this data (104KB). On the board, the model loaded into RAM takes 19,780 bytes of heap, nearly all of it weights, and fine-tuning adds 53,268 bytes, freed when it returns: Adam's state (35KB) and the mini-batch's gradient sums (18KB), a peak heap of 73.0KB. The stack never goes past 2KB. `intent_decoder_t` is 13.4KB, most of it `emg_features_t`'s 200ms ring of samples, plus 12.8KB of static scratch. That's about 205KB of the U585's 786KB during calibration, and about 48KB once the calibration buffer is released.
 

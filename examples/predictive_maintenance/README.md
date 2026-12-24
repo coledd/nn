@@ -243,7 +243,7 @@ The three functions not defined in this repository (`wait_for_accelerometer_fram
 
 **Faster FFTs.** `../../fft.c` is portable C. With CMSIS-DSP available, `arm_rfft_fast_f32()` computes the same real-input transform several times faster, and it's a drop-in replacement at `vibration_features.c`'s three call sites. Either way the work runs once per snapshot (24 transforms of 4,096 points every few seconds at most), so for a node that takes one snapshot an hour, speed matters for battery life rather than for keeping up. Measured on the STM32U585 at 160 MHz (arm-none-eabi-gcc 16.2, `-Ofast`), `health_monitor_add_frame()` takes 22.7 ms a frame, about 20 ms of it the three 4,096-point FFTs, against the 614 ms the accelerometer takes to fill the next frame: under 4% of the core even when sampling without a break. Ending a snapshot, the int8 network included, takes 1.05 ms.
 
-This example hasn't been run on hardware; the sizes above come from the cross-compiler.
+The firmware as a whole hasn't been run on hardware: the sizes above come from the cross-compiler, and the times from the library's functions run on the STM32U585 on their own.
 
 ## 7. Limitations
 
@@ -264,7 +264,7 @@ make
 | Command | What it does |
 |---|---|
 | `./train model.txt` | simulates 400 training and 80 validation machines (20 snapshots each) and trains — under a minute |
-| `./test model.txt` | evaluates on 100 more unseen machines, then runs 160 more to failure, against the trend and ISO alarms |
+| `./test model.txt` | evaluates on 100 more unseen machines, then runs 160 more, 140 of them to failure, against the trend and ISO alarms |
 | `./test --exponential model.txt` | the same, with faults growing exponentially rather than quadratically |
 | `./monitor model.txt BEARING_INNER 42` | follows one machine from installation to failure, day by day (any condition name; the optional seed replays the same machine) |
 | `./train --present-only model_present.txt` then `./test model_present.txt` | the no-baseline comparison model |

@@ -39,7 +39,7 @@ The always-on listener in front of a voice-controlled device: each second of rea
 
 <a href="image_classification/README.md"><img src="image_classification/figures/banner.svg" alt="Example 05, Image Classification" width="100%"></a>
 
-The decision a camera-equipped pet door makes on its own microcontroller: cat or dog. A 98K-parameter CNN trained on about 23,000 ordinary photos from two public datasets, preprocessed by the same code that would run on the device, scores **91% on a balanced test set** — and fits in 98 KB of flash quantized to int8, or 88% in 26 KB at a quarter the size. Accuracy is broken down per breed, all 37 of them.
+The decision a camera-equipped pet door makes on its own microcontroller: cat or dog. A 98K-parameter CNN trained on about 23,000 ordinary photos from two public datasets, preprocessed by the same code that would run on the device, scores **91% on a balanced test set** — and fits in 100 KB of flash quantized to int8, or 88% in 26 KB at a quarter the size. Accuracy is broken down per breed, all 37 of them.
 
 <a href="object_detection/README.md"><img src="object_detection/figures/banner.svg" alt="Example 06, Object Detection" width="100%"></a>
 

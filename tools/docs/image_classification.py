@@ -34,7 +34,7 @@ def make_banner():
            ["Telling a cat from a dog in an ordinary photo, on",
             "the microcontroller in a camera-equipped pet door."],
            [("91%", "accuracy, balanced", "Kaggle test set"),
-            ("98 KB", "int8 model", "in flash"),
+            ("100 KB", "int8 model", "in flash"),
             ("98K", "parameters,", "4-stage CNN")],
            ["Kaggle Cats and Dogs + Oxford-IIIT Pet", "~23,300 training photos", "48×48 RGB input",
             "Global average pooling"])

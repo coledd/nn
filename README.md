@@ -104,7 +104,7 @@ There are other embedded neural network options out there -- TensorFlow Lite for
 
 * **Small enough to audit, not just small enough to run.** The entire library is two files (`nn.c`/`nn.h`), pure C with no dependency beyond libc/libm -- no C++, no interpreter, no flatbuffers/kernel-registration machinery to pull in or port. For safety-critical or certified embedded work, where someone has to actually read and sign off on what's running, handing a reviewer a library they can get through in an afternoon is a real advantage over auditing a framework's dependency graph. Pure C also means it builds cleanly on toolchains where a C++ requirement is itself an obstacle.
 
-* **Zero-copy, flash-resident deployment as a first-class format.** `nn_load_model_inplace()` aliases a model's weights directly out of a flash-resident buffer -- no RAM copy, no parse step. A small GRU keyword-spotting model (20 inputs, 32 hidden units) quantized to int8 and exported with `export --inplace` comes to 5,852 bytes, loaded straight out of `.rodata` with zero additional RAM for weights. The RAM that remains, the activations, comes to two buffers shared by the whole network instead of two per layer, since inference only ever needs the layer being computed and the one below it: the character recognition CNN's activations take 31 KiB instead of 94, and the wake word CNN's 76 KiB instead of 249, with bit-identical outputs. See [Model File Format](#model-file-format) below for the full format and `export`'s `--inplace` flag, just below.
+* **Zero-copy, flash-resident deployment as a first-class format.** `nn_load_model_inplace()` aliases a model's weights directly out of a flash-resident buffer -- no RAM copy, no parse step. A small GRU keyword-spotting model (20 inputs, 32 hidden units) quantized to int8 and exported with `export --inplace` comes to 5,852 bytes, loaded straight out of `.rodata` with zero additional RAM for weights. The RAM that remains, the activations, comes to two buffers shared by the whole network instead of two per layer, since inference only ever needs the layer being computed and the one below it: the character recognition CNN's activations take 31 KiB instead of 94, and the wake word CNN's 76 KiB instead of 249, with bit-identical outputs. (Those are the float activation buffers alone; with the int8 layers' buffers added, the two models measure about 36 and 83 KiB on a Cortex-M33.) See [Model File Format](#model-file-format) below for the full format and `export`'s `--inplace` flag, just below.
 
 What this library is deliberately not: a place to run attention or transformer-based models (see the Features section above for why), and not an attempt to match TFLite Micro's model zoo, vendor board support, or CMSIS-NN-level kernel optimization. The target is small, classic on-device models that need to keep learning after deployment, on whatever MCU toolchain you already have -- not the broadest possible model support.
 
@@ -200,7 +200,7 @@ cd examples/gesture_recognition
 ./test gesture_model.txt
 ```
 
-To evaluate a fall-detection model instead (prints per-timestep accuracy, recall, false alarms, and detection latency against a fresh, larger batch of synthesized sequences; works the same for any of the three trained models above):
+To evaluate a fall-detection model instead (prints per-timestep accuracy, recall, false alarms, and detection latency against a fresh batch of synthesized sequences; works the same for any of the three trained models above):
 ```
 cd examples/fall_detection
 ./test fall_model_rnn.txt

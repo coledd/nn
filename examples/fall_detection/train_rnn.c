@@ -103,7 +103,7 @@ static float run_sequence(nn_t *nn, float window[SEQUENCE_LEN][NUM_AXES], float 
 // be one that false-alarms. With this 200-sequence validation set that is
 // rare: over seeds 1-60 per architecture (NN_SEED, see example_seed.h), the
 // two rules chose the same epoch in 179 of 180 runs, and in the other (a
-// GRU) the lowest-error epoch failed 10 of 500 extra test sequences.
+// GRU) the lowest-error epoch failed 10 of 1,000 extra test sequences.
 static int validate(nn_t *nn, float window[][SEQUENCE_LEN][NUM_AXES], float label[][SEQUENCE_LEN],
                     const bool *is_fall, int count, float *error)
 {
@@ -149,7 +149,7 @@ int main(int argc, char *argv[]) {
   // first few epochs. Early on, validation mistakes swing between 0 and 200
   // from one epoch to the next, and at 0.01 early stopping now and then kept a
   // lucky early epoch: over 200 seeds (NN_SEED, see example_seed.h), 10 models
-  // missed a fall or false-alarmed on 550 test sequences. At 0.005, 1 did, for
+  // missed a fall or false-alarmed on 1,100 test sequences. At 0.005, 1 did, for
   // about twice the epochs. Longer patience (3 of 100) or a minimum number of
   // epochs (6 of 100 on fresh seeds) didn't fix it; 0.003 was no better than
   // 0.005 and slower again.

@@ -214,7 +214,7 @@ int main(int argc, char *argv[]) {
   // library's default depth of 1, the GRU only learned to carry evidence
   // across frames indirectly: five runs missed 8-17% of test wake words at
   // threshold 0.5 while false-triggering on 4-13% of other clips. At the
-  // full SEQUENCE_LEN that became 5.1%/1.7% (medians), at about 17 times
+  // full SEQUENCE_LEN that became 5.1%/2.8% (medians of runs/final), at about 17 times
   // the training time per epoch (minutes rather than seconds).
   nn_set_bptt_depth(nn, SEQUENCE_LEN);
   int epochs_since_improvement = 0;
