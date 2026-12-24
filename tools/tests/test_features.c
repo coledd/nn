@@ -14,9 +14,7 @@
 //    from 1 to 1024 points; at 2048 and 4096 (predictive maintenance's
 //    frame), against complex tones, whose transforms are known exactly, as
 //    a full DFT would be too slow in QEMU. ifft(fft(x)) must give x back
-//    at every size. fft() computes each stage's twiddle factors by
-//    repeated multiplication in float, so its error grows with the
-//    length: the tolerance does too (see FFT_TOL).
+//    at every size, to within what float allows (see FFT_TOL).
 // 2. The mel filterbank: one row per mel bin, none empty, each a
 //    triangle rising from 0 to 1 at its center and back, the centers in
 //    increasing order.
@@ -35,14 +33,13 @@
 #define PI_D 3.14159265358979323846
 #define MAX_N 4096
 #define DFT_MAX_N 1024
-// fft()'s largest error allowed, over the transform's root-mean-square.
-// Its twiddle factors come from repeated multiplication in float, whose
-// error builds up along each stage, most for high-frequency tones:
-// measured at up to 1.4e-4 at 2048 points and 1.3e-3 at 4096, where
-// twiddles from cosf() and sinf() would give about a tenth as much. These
-// limits leave room for that; a real mistake, a wrong butterfly, bit
-// reversal or direction, is off by about 1.
-#define FFT_TOL(n) ((n) <= 1024 ? 1e-4 : (n) <= 2048 ? 5e-4 : 5e-3)
+// fft()'s largest error allowed, over the transform's root-mean-square:
+// measured at up to 1.4e-6 through 1024 points and 2.3e-5 at 4096, on
+// the desktop and in QEMU. A real mistake, a wrong butterfly, bit
+// reversal, direction or twiddle, is off by about 1, or by far more than
+// this at the larger sizes: plain repeated rotation of the twiddles, as
+// fft() once did, was off by 1.3e-3 at 4096.
+#define FFT_TOL(n) ((n) <= 1024 ? 1e-5 : 1e-4)
 
 // The wake word example's settings (examples/wake_word_detection/
 // wake_word_data.h).
