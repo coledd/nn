@@ -84,13 +84,14 @@ STREAM = {
 # The same NN_SEED=1 CNN confirmed by the NN_SEED=1 GRU (both must score at
 # or above the threshold), waking only after three consecutive windows do
 # (stream's "cnn+gru, 3 consecutive windows" table; rows at zero false
-# wake-ups can't be drawn on a log scale).
+# wake-ups can't be drawn on a log scale; above 0.97 it stays at 0.18 per
+# hour while the misses climb to 50%, so those rows are left off).
 STREAM["CNN + GRU, 3 windows in a row"] = [
     (0.05, 2.6, 204.73), (0.1, 4.6, 156.68), (0.15, 6.2, 115.00), (0.2, 6.2, 67.30), (0.25, 6.2, 38.51),
     (0.3, 6.2, 26.85), (0.35, 7.2, 11.31), (0.4, 7.2, 7.60), (0.45, 7.2, 6.54), (0.5, 7.2, 6.54),
     (0.55, 7.7, 5.12), (0.6, 7.7, 4.06), (0.65, 9.2, 2.83), (0.7, 9.7, 2.12), (0.75, 9.7, 1.41),
     (0.8, 11.3, 1.06), (0.85, 12.3, 0.88), (0.9, 14.9, 0.71), (0.95, 20.0, 0.53), (0.96, 21.0, 0.35),
-    (0.97, 23.1, 0.18), (0.98, 26.7, 0.18), (0.99, 34.9, 0.18), (0.995, 49.7, 0.18)]
+    (0.97, 23.1, 0.18)]
 # The CNN + GRU pairs (seed n with seed n) and CNNs alone, three windows in
 # a row, of seeds 1-5 whose validation stream reached at most 1 false
 # wake-up per hour, at the threshold it picked: (false wake-ups per hour,
@@ -219,7 +220,7 @@ def tradeoff_figure():
     ax.set_xticks([0.1, 0.2, 0.5, 1, 2, 5, 10], ["0.1%", "0.2%", "0.5%", "1%", "2%", "5%", "10%"])
     ax.minorticks_off()
     ax.set_xlim(0.05, 10)
-    ax.set_ylim(0, 14)
+    ax.set_ylim(0, 16)
     ax.yaxis.set_major_formatter(lambda v, _: f"{v:.0f}%")
     ax.set_xlabel("false-accept rate (other audio taken for “marvin”)", fontsize=9)
     ax.set_ylabel("false-reject rate\n(missed “marvin”)", fontsize=9)
@@ -236,7 +237,7 @@ def stream_figure():
     ax.scatter([t[0] for t in STREAM_TUNED], [t[1] for t in STREAM_TUNED], s=60, marker="D", color=style.INK, zorder=5,
                label="CNN, 4 of 5 runs, threshold set on\nvalidation for at most 10 false wake-ups/h")
     ax.scatter([t[0] for t in STREAM_CONFIRMED], [t[1] for t in STREAM_CONFIRMED], s=60, marker="s", color=style.INK,
-               zorder=5, label="CNN + GRU, 3 windows, 5 runs, threshold\nset on validation for at most 1 per hour")
+               zorder=5, label="CNN + GRU, 3 windows, 5 runs (one at 0/h,\noff the scale), threshold set on\nvalidation for at most 1 per hour")
     ax.scatter([t[0] for t in STREAM_CNN3], [t[1] for t in STREAM_CNN3], s=70, marker="^", facecolor=style.SURFACE,
                edgecolor=style.INK, linewidth=1.5, zorder=5, label="CNN, 3 windows, 2 of 5 runs, the same way")
     ax.set_xscale("log")
