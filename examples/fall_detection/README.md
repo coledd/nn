@@ -2,14 +2,14 @@
   <img src="figures/banner.svg" alt="Fall Detection: watching a live accelerometer stream for the free-fall, impact and stillness of a fall, with three recurrent layers." width="100%">
 </p>
 
-> **Abstract.** A fall-detection pendant watches its wearer's movement continuously and has to tell a real fall from everything else a body does. This example classifies a live 3-axis accelerometer stream one sample at a time with a small recurrent network, and runs it on a real microcontroller: ST's STWIN.box, an STM32U585 with an ISM330DHCX accelerometer, where one prediction takes 98 µs and the model is 5.2 KB. It starts on synthetic data, where a plain RNN, a GRU and an LSTM all detect every fall with no false alarms. Tested on 3,302 real recordings of 17 people performing 20 kinds of fall and 16 everyday activities, those same models fail: they catch 96.6-99.0% of falls but alert on 54-87% of everyday activities, every time someone sits or lies down. The synthetic data was too easy. Trained on the real recordings instead, and always tested on a person the model has never seen, the LSTM detects 89.6-92.5% of falls about half a second after the impact, and alerts on 6.2-7.9% of everyday activities — mostly getting into and out of bed, jogging and stumbling. That model is the one that runs on the board.
+> **Abstract.** A fall-detection pendant watches its wearer's movement continuously and has to tell a real fall from everything else a body does. This example classifies a live 3-axis accelerometer stream one sample at a time with a small recurrent network, and runs it on a real microcontroller: ST's STWIN.box, an STM32U585 with an ISM330DHCX accelerometer, where one prediction takes 97 µs and the model is 5.2 KB. It starts on synthetic data, where a plain RNN, a GRU and an LSTM all detect every fall with no false alarms. Tested on 3,302 real recordings of 17 people performing 20 kinds of fall and 16 everyday activities, those same models fail: they catch 96.6-99.0% of falls but alert on 54-87% of everyday activities, every time someone sits or lies down. The synthetic data was too easy. Trained on the real recordings instead, and always tested on a person the model has never seen, the LSTM detects 89.6-92.5% of falls about half a second after the impact, and alerts on 6.2-7.9% of everyday activities — mostly getting into and out of bed, jogging and stumbling. That model is the one that runs on the board.
 
 | | |
 |---|---|
 | **Task** | Continuous classification of a 3-axis accelerometer stream, one sample at a time: everyday activity, or a fall |
 | **Data** | Real: the chest sensor of the UCI "Simulated Falls and Daily Living Activities" dataset (17 people, 3,302 recordings at 25 Hz). Synthetic: `fall_data.[ch]`, to introduce the method |
 | **Model** | One recurrent layer of 16 units (GRU or LSTM; a plain RNN on synthetic data only) → sigmoid; 977 / 1,297 parameters |
-| **Hardware** | STEVAL-STWINBX1 (STWIN.box): STM32U585 Cortex-M33 at 160 MHz, ISM330DHCX accelerometer, resampled to 25 Hz. 98 µs and 5.2 KB of flash per prediction; 0.25% of the processor's time |
+| **Hardware** | STEVAL-STWINBX1 (STWIN.box): STM32U585 Cortex-M33 at 160 MHz, ISM330DHCX accelerometer, resampled to 25 Hz. 97 µs and 5.2 KB of flash per prediction; 0.24% of the processor's time |
 | **Result** | On people it never saw: 89.6-92.5% of falls detected, 6.2-7.9% of everyday activities alerted (LSTM, three training seeds) |
 
 ## 1. The problem
@@ -179,23 +179,23 @@ The accelerometer is the ISM330DHCX, on an SPI bus it shares with three other se
 ```
 # switching to 160 MHz
 # fall monitor: STEVAL-STWINBX1 (STM32U585), 160 MHz, instruction cache on
-# model: 5240 bytes in flash, check ok (board 0.002557, desktop 0.002557), 15704 cycles per prediction (98.2 us)
+# model: 5240 bytes in flash, check ok (board 0.002557, desktop 0.002557), 15583 cycles per prediction (97.4 us)
 # ISM330DHCX set to 26 Hz (its trim register says +5.2% off)
 # calibrating: stand still and upright for 2 seconds
-# measured 28.28 samples/s (+8.8%); resampling to 25
-# up is (-0.140, 0.040, 1.038) g in the sensor's axes; monitoring
+# measured 28.27 samples/s (+8.7%); resampling to 25
+# up is (-0.088, -0.135, 1.041) g in the sensor's axes; monitoring
 # t x y z p
-0 0.000 -0.001 1.047 0.025
-1 -0.001 -0.001 1.049 0.009
-2 0.000 -0.000 1.048 0.005
+0 -0.000 0.000 1.054 0.025
+1 0.000 -0.000 1.053 0.010
+2 -0.000 0.000 1.054 0.005
 ...
 ```
 
 | On the STWIN.box | |
 |---|---|
 | Model | LSTM, 16 units, 1,297 parameters: 5,240 bytes in flash (inplace format, 32-bit floats) |
-| One prediction | 15,704 cycles: 98 µs at 160 MHz |
-| Processor time at 25 predictions a second | 0.25% |
+| One prediction | 15,583 cycles: 97 µs at 160 MHz |
+| Processor time at 25 predictions a second | 0.24% |
 | Firmware | 56 KB of flash, including the model and the library |
 | Board's result for the test sequence | the same as the desktop's, to 6 decimal places |
 

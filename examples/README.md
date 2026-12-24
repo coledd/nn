@@ -31,7 +31,7 @@ Classifies a short burst of 3-axis accelerometer readings as still, shake, tilt 
 
 <a href="fall_detection/README.md"><img src="fall_detection/figures/banner.svg" alt="Example 03, Fall Detection" width="100%"></a>
 
-Watches a chest-worn accelerometer for a fall, one sample at a time, and runs on a real microcontroller, ST's STWIN.box, in **98 µs per sample** from a 5.2 KB model. Three recurrent layers (RNN, GRU, LSTM) all catch every fall on synthetic data, and then fail on real recordings of 17 people, alerting every time someone sits or lies down. Trained on the real recordings instead and tested on people it never saw, an LSTM **detects 89.6-92.5% of falls about half a second after impact, and alerts on 6.2-7.9% of fall-like everyday activities**, with every mistake broken down by activity.
+Watches a chest-worn accelerometer for a fall, one sample at a time, and runs on a real microcontroller, ST's STWIN.box, in **97 µs per sample** from a 5.2 KB model. Three recurrent layers (RNN, GRU, LSTM) all catch every fall on synthetic data, and then fail on real recordings of 17 people, alerting every time someone sits or lies down. Trained on the real recordings instead and tested on people it never saw, an LSTM **detects 89.6-92.5% of falls about half a second after impact, and alerts on 6.2-7.9% of fall-like everyday activities**, with every mistake broken down by activity.
 
 <a href="wake_word_detection/README.md"><img src="wake_word_detection/figures/banner.svg" alt="Example 04, Wake Word Detection" width="100%"></a>
 
