@@ -70,11 +70,22 @@ int audio_features_num_frames(const audio_features_t *af, int num_samples, int h
 // audio_features.c for why that's done here (self-contained, per clip)
 // rather than left to the caller. Because normalization needs the whole
 // sequence's statistics, this is a batch operation over a fixed window,
-// not an incremental/streaming one -- audio_features_frame() remains the
-// building block for a caller that wants raw, unnormalized per-frame
-// energies one at a time. `out` must have room for
+// not an incremental one. `out` must have room for
 // audio_features_num_frames(af, num_samples, hop) * af->num_mel_bins
 // floats.
 void audio_features_extract_sequence(audio_features_t *af, const float *pcm, int num_samples, int hop, float *out);
+
+// The normalization audio_features_extract_sequence() ends with: scales
+// `n` raw log-mel energies (a whole sequence of audio_features_frame()
+// outputs) to zero mean and unit variance, in place. For a listener whose
+// window slides by a whole number of hops: keep the window's raw frames in
+// a ring, compute only the new ones with audio_features_frame(), copy the
+// ring in order and normalize the copy. That gives the features
+// audio_features_extract_sequence() would for the same samples for a
+// fraction of the work: on a Cortex-M33 exactly (examples/
+// wake_word_detection's README, section 6), and on the desktop within
+// float rounding (7e-7), because with -flto gcc compiles the batch
+// version's sums specially for the length it's called with.
+void audio_features_normalize(float *features, int n);
 
 #endif /* AUDIO_FEATURES_H */

@@ -22,10 +22,13 @@
 //    double: a Hann window, the power spectrum, the filterbank, and
 //    log(energy + 1e-6). audio_features_num_frames() at its edges, and
 //    audio_features_extract_sequence() must leave its rows at zero mean
-//    and unit variance.
+//    and unit variance. A window stepped by whole hops, from a ring of
+//    its frames computed one at a time and audio_features_normalize(),
+//    must give what audio_features_extract_sequence() does.
 
 #include <math.h>
 #include <stdbool.h>
+#include <string.h>
 #include "audio_features.h"
 #include "fft.h"
 #include "test.h"
@@ -225,6 +228,29 @@ static void check_audio_features(void)
   for (int m = 1; m < NUM_MEL_BINS; m++)
     same_order = same_order && ((out[m] > out[m - 1]) == (seq[m] > seq[m - 1]));
   CHECK(same_order, "audio_features_extract_sequence(): its first row isn't the first frame's, rescaled");
+
+  // A listener's way: the window steps 5 hops; the frames it already had
+  // sit in a ring, only the new ones are computed, and a copy is
+  // normalized. It must give the next window's sequence, to within the
+  // rounding -flto's differently compiled sums leave (7e-7 measured), and
+  // exactly on the Cortex-M33.
+  enum { STEP = 5 };
+  const int frames2 = audio_features_num_frames(af, SAMPLE_RATE - STEP * HOP_LEN, HOP_LEN);
+  static float ring[SAMPLE_RATE / HOP_LEN][NUM_MEL_BINS], step_seq[SAMPLE_RATE / HOP_LEN * NUM_MEL_BINS];
+  for (int t = 0; t < frames2; t++)
+    audio_features_frame(af, pcm + t * HOP_LEN, ring[t % frames2]);
+  for (int t = frames2; t < frames2 + STEP; t++) // the window moves STEP hops
+    audio_features_frame(af, pcm + t * HOP_LEN, ring[t % frames2]);
+  for (int t = 0; t < frames2; t++)
+    memcpy(step_seq + t * NUM_MEL_BINS, ring[(STEP + t) % frames2], sizeof ring[0]);
+  audio_features_normalize(step_seq, frames2 * NUM_MEL_BINS);
+  audio_features_extract_sequence(af, pcm + STEP * HOP_LEN, SAMPLE_RATE - STEP * HOP_LEN, HOP_LEN, seq);
+  double step_worst = 0.0;
+  for (int i = 0; i < frames2 * NUM_MEL_BINS; i++)
+    step_worst = fmax(step_worst, fabs(step_seq[i] - seq[i]));
+  CHECK(frames2 == frames - STEP && step_worst <= 1e-5,
+        "audio_features_normalize() over a ring stepped %d hops: %.3g off audio_features_extract_sequence()", STEP,
+        step_worst);
   audio_features_free(af);
 }
 

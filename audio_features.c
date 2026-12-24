@@ -140,36 +140,39 @@ int audio_features_num_frames(const audio_features_t *af, int num_samples, int h
   return 1 + (num_samples - af->frame_len) / hop;
 }
 
+void audio_features_normalize(float *features, int n)
+{
+  // Per-clip mean/variance normalization: real recordings vary widely in
+  // overall loudness and spectral tilt (a quiet vs. a loud speaker, a
+  // near-field vs. far-field mic), which otherwise shows up as a
+  // per-clip-varying offset and scale in the raw log-mel energies --
+  // exactly the kind of inconsistent input that makes a downstream model's
+  // training noisy or slow to converge. Normalizing each sequence on its
+  // own needs no corpus-wide statistics that training and a deployed
+  // target would otherwise have to keep in sync -- it's self-contained,
+  // and applies identically whether the sequence ends up in a training CSV
+  // row or fed straight into nn_predict().
+  if (n <= 0)
+    return;
+  float mean = 0.0f;
+  for (int i = 0; i < n; i++)
+    mean += features[i];
+  mean /= (float)n;
+  float variance = 0.0f;
+  for (int i = 0; i < n; i++) {
+    float d = features[i] - mean;
+    variance += d * d;
+  }
+  variance /= (float)n;
+  float inv_std = 1.0f / sqrtf(variance + 1e-6f);
+  for (int i = 0; i < n; i++)
+    features[i] = (features[i] - mean) * inv_std;
+}
+
 void audio_features_extract_sequence(audio_features_t *af, const float *pcm, int num_samples, int hop, float *out)
 {
   int num_frames = audio_features_num_frames(af, num_samples, hop);
   for (int t = 0; t < num_frames; t++)
     audio_features_frame(af, pcm + t * hop, out + t * af->num_mel_bins);
-
-  // Per-clip mean/variance normalization: real recordings vary widely in
-  // overall loudness and spectral tilt (a quiet vs. a loud speaker, a
-  // near-field vs. far-field mic), which otherwise shows up as a
-  // per-clip-varying offset and scale in the raw log-mel energies above --
-  // exactly the kind of inconsistent input that makes a downstream model's
-  // training noisy or slow to converge. Doing this here, over the whole
-  // sequence just computed, needs no corpus-wide statistics that training
-  // and a deployed target would otherwise have to keep in sync -- it's
-  // self-contained, and applies identically whether `out` ends up in a
-  // training CSV row or fed straight into nn_predict().
-  int n = num_frames * af->num_mel_bins;
-  if (n > 0) {
-    float mean = 0.0f;
-    for (int i = 0; i < n; i++)
-      mean += out[i];
-    mean /= (float)n;
-    float variance = 0.0f;
-    for (int i = 0; i < n; i++) {
-      float d = out[i] - mean;
-      variance += d * d;
-    }
-    variance /= (float)n;
-    float inv_std = 1.0f / sqrtf(variance + 1e-6f);
-    for (int i = 0; i < n; i++)
-      out[i] = (out[i] - mean) * inv_std;
-  }
+  audio_features_normalize(out, num_frames * af->num_mel_bins);
 }
