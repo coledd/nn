@@ -15,7 +15,7 @@ make flash      # in another: flash the board, which then runs the benchmark
 ```
 # switching to 160 MHz
 # nn device benchmark: STEVAL-STWINBX1 (STM32U585), 160 MHz, instruction cache on
-# 14.3.1 20250623, -Ofast
+# 16.2.0, -Ofast
 benchmark                from    cycles/call    us/call  outputs
 fc                       flash         ...         ...  ok
 fc                       RAM           ...         ...  ok
