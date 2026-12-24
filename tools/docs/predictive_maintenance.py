@@ -291,18 +291,18 @@ ISO_NAME = "ISO 10816 alarm (2.8 mm/s)"
 # (README appendix B). Warning: median days, over the machines each alarm
 # warned on, and how many of 20 that was. Severity: median over all 20 at
 # the first warning; None = most failed before it warned.
-WARN = {"model": [72, 78, 81, 72, 71, 72, 74], "trend": [49, 36, 40, 6, 6, 6, 6],
+WARN = {"model": [71, 79, 81, 74, 72, 73, 75], "trend": [49, 36, 40, 6, 6, 6, 6],
         "iso": [21, 17, 27, 2, 3, 2, 2]}
 WARNED = {"model": [20] * 7, "trend": [20] * 7, "iso": [16, 15, 16, 9, 8, 5, 7]}
-SEVERITY = {"model": [0.068, 0.034, 0.029, 0.060, 0.069, 0.064, 0.058],
+SEVERITY = {"model": [0.074, 0.034, 0.028, 0.054, 0.061, 0.056, 0.056],
             "trend": [0.250, 0.408, 0.353, 0.884, 0.892, 0.879, 0.877],
             "iso": [0.707, 0.755, 0.629, None, None, None, None]}
-SEVERITY_EXP = {"model": [0.059, 0.030, 0.021, 0.052, 0.063, 0.059, 0.053],
+SEVERITY_EXP = {"model": [0.070, 0.031, 0.020, 0.051, 0.059, 0.057, 0.047],
                 "trend": [0.260, 0.444, 0.347, 0.948, 0.952, 0.950, 0.951],
                 "iso": [0.751, 0.868, 0.705, None, None, None, None]}
-CONFUSION = [[215, 1, 0, 0, 0, 0, 0, 0], [1, 184, 0, 0, 0, 0, 0, 0], [0, 0, 189, 0, 0, 0, 0, 0],
+CONFUSION = [[213, 1, 0, 0, 0, 0, 2, 0], [2, 183, 0, 0, 0, 0, 0, 0], [0, 0, 189, 0, 0, 0, 0, 0],
              [1, 0, 0, 207, 0, 0, 0, 0], [0, 0, 0, 0, 188, 0, 0, 0], [2, 0, 0, 0, 0, 212, 0, 0],
-             [0, 0, 0, 0, 0, 0, 201, 0], [0, 0, 0, 0, 0, 1, 0, 198]]
+             [0, 0, 0, 0, 0, 0, 201, 0], [0, 0, 0, 0, 0, 2, 0, 197]]
 
 
 def warning_time():
@@ -466,7 +466,7 @@ def life(tmp):
 def baseline_value():
     labels = ["Accuracy,\nseverity 0.05–0.10", "Accuracy,\nseverity 0.10–0.20", "Accuracy,\noverall",
               "Diagnosis right\nat first alert"]
-    with_b = [94.3, 100.0, 99.62, 134 / 140 * 100]
+    with_b = [91.4, 100.0, 99.38, 134 / 140 * 100]
     without = [61.4, 87.0, 95.81, 130 / 140 * 100]
     fig, axes = plt.subplots(1, 2, figsize=(11, 3.9), gridspec_kw={"width_ratios": [2.4, 1]})
     ax = axes[0]
