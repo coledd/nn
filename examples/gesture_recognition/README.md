@@ -89,6 +89,18 @@ The firmware loop is the test loop: call `nn_reset_state()` when a gesture begin
 
 Exported in the zero-copy inplace format that `nn_load_model_inplace()` runs straight out of flash (`../../export ... --inplace`; see the top-level README), the model is 1,604 bytes. Quantized to 8 bits first with `../../quantize`, it is 580 bytes, and still classified all 200 test windows correctly, for each of ten models tested (seeds 1–10).
 
+Measured on an STM32U585, a Cortex-M33 at 160 MHz, with the seed-1 model running from flash (arm-none-eabi-gcc 16.2, `-Ofast`), over a 32-sample gesture, its outputs within 5e-7 of the desktop's:
+
+| | Float32 | Int8 |
+|---|---|---|
+| Flash | 1,604 bytes | 580 bytes |
+| RAM: heap after `nn_load_model_inplace()` | 888 bytes | 1,032 bytes |
+| Stack, at most | under 1 KB | under 1 KB |
+| One sample | 5,467 cycles: 34 µs | 6,765 cycles: 42 µs |
+| Processor time at 100 samples a second | 0.34% | 0.42% |
+
+At this size, 8 bits save a kilobyte of flash and cost both RAM and time: the int8 layers add buffers for their inputs in 8 (and, on a CPU with the DSP extension, 16) bits, and with only 3 inputs and 16 units, quantizing those inputs and rescaling the results is most likely a large share of the work. On a part with a floating-point unit, the float model is the better choice unless flash is what's short.
+
 ## 7. Limitations
 
 - **Synthetic gestures.** Real gestures vary with the person, the device's orientation on the wrist, gravity's direction and everyday motion. A product model needs recorded data, and probably all three axes of a gyroscope as well.
