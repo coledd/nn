@@ -168,28 +168,26 @@ Comparing a machine's frequency fingerprint now with the one it had when healthy
 
 Everything above is simulated. The IMS bearing dataset [5] is real: four bearings on one shaft, turned at a nominal 2,000 rpm by a belt-driven AC motor under a 6,000 lb radial load, each with an accelerometer on its housing, recorded for one second every 10 minutes until bearings failed. Three tests ran for 7 to 44 days. Two ended in an outer-race failure (test 2, bearing 1; test 3, bearing 3). One ended with an inner-race defect on bearing 3 and a roller defect on bearing 4 (test 1); the model has no class for a roller defect. `ims.c` runs the recordings through the same `vibration_features.[ch]` and `health_monitor.[ch]` as the firmware. Each recording is resampled from 20 kHz to the device's 6.67 kHz and gives two overlapping frames, and four consecutive recordings (40 minutes) make one 8-frame snapshot. Each bearing's first 4 snapshots are its baseline, and an alert again needs 3 faulty snapshots in a row, here 2 hours. The same two traditional alarms watch the same snapshots.
 
-The IMS results in this document (this section, figure 11, appendix B, and the real-bearing statements in the abstract and section 7) were measured before `../../fft.c`'s twiddle factors were made more accurate. The simulated results above were re-run after that change, which moved them slightly; these have not been re-run yet, so their exact counts may differ by a little.
-
-**Trained on the simulator alone, the model failed.** The rig was configured in `machine_sim.c` (built with `MACHINE_IMS_RIG`, see `machine_sim.h`): its running speed, bearing geometry, no gearbox, 60 Hz mains. The resulting model alerted on 2–89% of the snapshots of bearings that never failed. Two features of the real rig weren't in the simulator, and both were set from the recordings, where they show in any healthy hour. The belt slips: the shaft turns at about 1,930 rpm, not 2,000, which puts its 1× right on the edge of a fingerprint band. And the drive motor's own 1×, at about 29 Hz, reaches the bearings as strongly as the shaft's and swings in level from one snapshot to the next. Both now vary in the simulated rig. Neither change was enough. A real machine's healthy spectrum, and how it drifts, is something a simulator gets only roughly right.
+**Trained on the simulator alone, the model failed.** The rig was configured in `machine_sim.c` (built with `MACHINE_IMS_RIG`, see `machine_sim.h`): its running speed, bearing geometry, no gearbox, 60 Hz mains. The resulting model (seed 1) alerted on 28–87% of the snapshots of bearings that never failed. Two features of the real rig weren't in the simulator, and both were set from the recordings, where they show in any healthy hour. The belt slips: the shaft turns at about 1,930 rpm, not 2,000, which puts its 1× right on the edge of a fingerprint band. And the drive motor's own 1×, at about 29 Hz, reaches the bearings as strongly as the shaft's and swings in level from one snapshot to the next. Both now vary in the simulated rig. Neither change was enough. A real machine's healthy spectrum, and how it drifts, is something a simulator gets only roughly right.
 
 **Trained with real healthy running, it caught both outer-race failures about two days ahead.** That's what a deployment on a new kind of machine would actually have: weeks of healthy running from a few machines of that type, and no failures. So `ims crossval` trains, for each test, a model that has never seen any of that test's recordings. Half its training snapshots are the other two tests' bearings that never failed, up to 96 hours before each test's end so that no failure's early signs leak in, each compared with its own baseline. Each one is used as is (healthy), or with a synthetic fault added to its raw samples: defect impacts at the bearing's outer- or inner-race rate ringing a random resonance, friction bursts, or shaft-rate tones (`inject_fault()`). The other half are simulated rig machines.
 
 <p align="center">
-  <img src="figures/ims.svg" alt="The last seven days of the two real outer-race failures. Test 2, bearing 1: the ISO velocity stays around 0.7 millimeters per second until the last hours, so neither the ISO alarm nor the trend alarm fires; the model mostly says healthy until about 55 hours before the end, then another fault for a few hours, then outer race, with its alert held from 49 hours before the end. Test 3, bearing 3: the velocity stays near 0.6 until the last 10 hours; the trend alarm fires 2.5 hours before the end and the ISO alarm never; the model's alert is held from 58 hours before the end, first naming lubrication, then outer race for the last day." width="900">
+  <img src="figures/ims.svg" alt="The last seven days of the two real outer-race failures. Test 2, bearing 1: the ISO velocity stays around 0.7 millimeters per second until the last hours, so neither the ISO alarm nor the trend alarm fires; the model mostly says healthy until about 51 hours before the end, then now and then lubrication for a few hours, then outer race, with its alert held from 46 hours before the end. Test 3, bearing 3: the velocity stays near 0.6 until the last 10 hours; the trend alarm fires 2.5 hours before the end and the ISO alarm never; the model says lubrication now and then through the week and mostly from about 60 hours before the end, with its alert held from 47 hours before the end; it names the outer race for the last day." width="900">
 </p>
 <p align="center"><sub><b>Figure 11.</b> The two real outer-race failures' last week (<code>NN_SEED=1 ./ims crossval</code>; each scored by the model trained without its test). The black line is the overall vibration both traditional alarms watch. The strip is the model's answer for each 40-minute snapshot.</sub></p>
 
 | Seeds 1–3 | Test 2, bearing 1 (outer race) | Test 3, bearing 3 (outer race) | Test 1, bearing 3 (inner race) |
 |---|---|---|---|
-| Model: first alert | 46–55 h before the end | 58 h (seed 1: a stray alert at 1,028 h) | throughout the run |
-| Model: false alerts before the last 96 h | 0 of 98 snapshots | 0–10 of 1,444 | 59–227 of 429 |
-| Model: last 48 h | alert on 69–72 of 72 snapshots, 67–69 of them naming the outer race | alert on 69–72 of 72, about 40 naming the outer race and the rest lubrication | alert on 35–41 of 41, nearly all naming lubrication |
+| Model: alert held from | 46–48 h before the end | 47–58 h (seeds 1 and 3: stray alerts from 415 h and 506 h) | on and off from 656 h, a fifth of the way in |
+| Model: false alerts before the last 96 h | 0 of 98 snapshots | 0–81 of 1,444 | 49–80 of 429 |
+| Model: last 48 h | alert on 69–72 of 72 snapshots, 69–71 of them naming the outer race | alert on 71–72 of 72, 39–40 naming the outer race and nearly all the rest lubrication | alert on 32–41 of 41, nearly all naming lubrication |
 | Trend alarm (2× its early level) | never | 2.5 h before the end | 9.4 h |
 | ISO alarm (2.8 mm/s) | never | never | never |
 
 On the outer-race failures, the overall vibration barely moved until the last few hours, so the ISO alarm never fired and the trend alarm gave 2.5 hours' notice at best. The model held its alert for the last two days on both, and named the right fault for most of them. On test 3 it called the fault lubrication for its first day: early on, an outer-race defect is mostly a rise in high-frequency energy, the same confusion as in section 5.2 on simulated machines.
 
-The bearings that never failed show the cost. Before each test's last 96 hours, seven of the eight raised 0.1–2.4% false alerts between them. Test 3's bearing 4 alerted on 36–48% of its snapshots, from about 40% of the way into its 44 days, mostly calling it lubrication: its high-frequency floor drifted up. Test 1 is the ambiguous one. Its failing bearings alerted through much of the run. The dataset's documentation records only how each test ended, so it can't say whether those bearings were already damaged or just unusual. In the last day or two of a test, the bearings next to a failing one often alert too; they share its shaft.
+The bearings that never failed show the cost. Before each test's last 96 hours, seven of the eight raised false alerts on 0.1–1.1% of their snapshots between them (the worst single bearing, 2.6%). Test 3's bearing 4 alerted on 47–54% of its snapshots, from a quarter to two-fifths of the way into its 44 days, mostly calling it lubrication: its high-frequency floor drifted up. Test 1 is the ambiguous one. Its failing bearings alerted through much of the run: bearing 3 on about a quarter of its snapshots, bearing 4 on 75–86%. The dataset's documentation records only how each test ended, so it can't say whether those bearings were already damaged or just unusual. In the last day or two of a test, the bearings next to a failing one often alert too; they share its shaft.
 
 So on two real run-to-failure bearings, with no data from the machine being monitored and no real failure in training, the model warned about two days ahead where the overall level gave hours or nothing, and named the right fault. It also showed what a deployment has to manage. A real bearing's healthy spectrum can drift by more than the model allows, so the baseline needs refreshing or the drift needs learning, and a few weeks of a machine type's own healthy running matter more than anything the simulator does. This rig ran its bearings far past their rated life under heavy load, which makes the warning hours to days rather than the simulated months.
 
@@ -394,52 +392,52 @@ day  severity  ISO 10816 velocity       model says            model alert
 
 On this machine the alert was raised on day 43, 77 days before failure, while the model was still wavering between the inner-race defect and lubrication as the defect emerged; from day 47 it named the inner race every day. The ISO 10816 velocity never left the "acceptable" zones A and B, so a fixed-threshold monitor would have stayed silent until the bearing seized; a trend alarm would have fired on day 115 (figure 7).
 
-`NN_SEED=1 ./ims crossval <data-dir>` (section 5.4; "hours before end" counts back from each test's last recording; measured with the earlier, less accurate FFT, see section 5.4):
+`NN_SEED=1 ./ims crossval <data-dir>` (section 5.4; "hours before end" counts back from each test's last recording):
 ```
 Random seed: 1 (NN_SEED=1 repeats it)
 Model for test 1: healthy recordings from 2.2 2.3 2.4 3.1 3.2 3.4 (test.bearing), plus simulated rig machines
-  9600 training snapshots, 44 epochs, best validation error 0.0440: model_ims_test1.txt
+  9600 training snapshots, 31 epochs, best validation error 0.0464: model_ims_test1.txt
 IMS bearing dataset: 4 recordings per snapshot (8 frames), baseline = first 4 snapshots.
 Alarms held 3 snapshots. Trend: RMS velocity >= 2x its average over the 7 snapshots after the baseline. ISO: >= 2.8 mm/s.
 
 Test 1: 2156 recordings, 829 hours, 539 snapshots
   bearing 1 (no failure)              model: 538.5h before end  first said LUBRICATION     trend: never               ISO: never
-                                      alert on 34 of 535 snapshots, naming LUBRICATION 34
-  bearing 2 (no failure)              model: 649.0h before end  first said LUBRICATION     trend: never               ISO: never
-                                      alert on 8 of 535 snapshots, naming BEARING_INNER 5 LUBRICATION 3
+                                      alert on 6 of 535 snapshots, naming LUBRICATION 6
+  bearing 2 (no failure)              model: 11.4h before end   first said BEARING_OUTER   trend: never               ISO: never
+                                      alert on 7 of 535 snapshots, naming BEARING_OUTER 3 BEARING_INNER 4
   bearing 3 inner race                model: 655.7h before end  first said LUBRICATION     trend: 9.4h before end     ISO: never
-                                      alert on 327 of 535 snapshots, naming IMBALANCE 1 BEARING_INNER 1 LUBRICATION 325
-  bearing 4 roller (no model class)   model: 816.3h before end  first said LUBRICATION     trend: never               ISO: never
-                                      alert on 489 of 535 snapshots, naming LUBRICATION 489
+                                      alert on 145 of 535 snapshots, naming IMBALANCE 1 LUBRICATION 144
+  bearing 4 roller (no model class)   model: 814.9h before end  first said LUBRICATION     trend: never               ISO: never
+                                      alert on 462 of 535 snapshots, naming LUBRICATION 462
 
 Model for test 2: healthy recordings from 1.1 1.2 3.1 3.2 3.4 (test.bearing), plus simulated rig machines
-  9600 training snapshots, 28 epochs, best validation error 0.0391: model_ims_test2.txt
+  9600 training snapshots, 29 epochs, best validation error 0.0571: model_ims_test2.txt
 IMS bearing dataset: 4 recordings per snapshot (8 frames), baseline = first 4 snapshots.
 Alarms held 3 snapshots. Trend: RMS velocity >= 2x its average over the 7 snapshots after the baseline. ISO: >= 2.8 mm/s.
 
 Test 2: 984 recordings, 164 hours, 246 snapshots
-  bearing 1 outer race                model: 54.5h before end   first said LUBRICATION     trend: never               ISO: never
-                                      alert on 77 of 242 snapshots, naming BEARING_OUTER 67 LUBRICATION 10
+  bearing 1 outer race                model: 45.8h before end   first said BEARING_OUTER   trend: never               ISO: never
+                                      alert on 69 of 242 snapshots, naming BEARING_OUTER 69
   bearing 2 (no failure)              model: 12.5h before end   first said BEARING_OUTER   trend: never               ISO: never
                                       alert on 19 of 242 snapshots, naming BEARING_OUTER 19
   bearing 3 (no failure)              model: never                                         trend: never               ISO: never
-  bearing 4 (no failure)              model: 41.2h before end   first said LUBRICATION     trend: never               ISO: never
-                                      alert on 53 of 242 snapshots, naming BEARING_OUTER 20 LUBRICATION 33
+  bearing 4 (no failure)              model: 26.5h before end   first said BEARING_OUTER   trend: never               ISO: never
+                                      alert on 28 of 242 snapshots, naming BEARING_OUTER 28
 
 Model for test 3: healthy recordings from 1.1 1.2 2.2 2.3 2.4 (test.bearing), plus simulated rig machines
-  9600 training snapshots, 24 epochs, best validation error 0.0555: model_ims_test3.txt
+  9600 training snapshots, 34 epochs, best validation error 0.0403: model_ims_test3.txt
 IMS bearing dataset: 4 recordings per snapshot (8 frames), baseline = first 4 snapshots.
 Alarms held 3 snapshots. Trend: RMS velocity >= 2x its average over the 7 snapshots after the baseline. ISO: >= 2.8 mm/s.
 
 Test 3: 6324 recordings, 1072 hours, 1581 snapshots
-  bearing 1 (no failure)              model: 930.3h before end  first said IMBALANCE       trend: never               ISO: never
-                                      alert on 7 of 1577 snapshots, naming IMBALANCE 1 BEARING_OUTER 6
-  bearing 2 (no failure)              model: 286.8h before end  first said MISALIGNMENT    trend: never               ISO: never
-                                      alert on 40 of 1577 snapshots, naming MISALIGNMENT 1 BEARING_OUTER 38 LUBRICATION 1
-  bearing 3 outer race                model: 1027.7h before end first said MISALIGNMENT    trend: 2.5h before end     ISO: never
-                                      alert on 97 of 1577 snapshots, naming IMBALANCE 1 MISALIGNMENT 10 BEARING_OUTER 40 LUBRICATION 46
-  bearing 4 (no failure)              model: 671.5h before end  first said LUBRICATION     trend: never               ISO: never
-                                      alert on 604 of 1577 snapshots, naming BEARING_OUTER 39 LUBRICATION 565
+  bearing 1 (no failure)              model: 949.0h before end  first said LUBRICATION     trend: never               ISO: never
+                                      alert on 46 of 1577 snapshots, naming BEARING_OUTER 7 LUBRICATION 39
+  bearing 2 (no failure)              model: 813.7h before end  first said LUBRICATION     trend: never               ISO: never
+                                      alert on 41 of 1577 snapshots, naming MISALIGNMENT 1 BEARING_OUTER 39 LUBRICATION 1
+  bearing 3 outer race                model: 414.8h before end  first said LUBRICATION     trend: 2.5h before end     ISO: never
+                                      alert on 91 of 1577 snapshots, naming LOOSENESS 1 BEARING_OUTER 39 BEARING_INNER 1 LUBRICATION 50
+  bearing 4 (no failure)              model: 838.3h before end  first said LUBRICATION     trend: never               ISO: never
+                                      alert on 852 of 1577 snapshots, naming BEARING_OUTER 40 LUBRICATION 812
 ```
 
 ## References
