@@ -9,6 +9,9 @@
 #   make flash-loops, make qemu-loops
 #                  the same for loops.c: one dot product's inner loop,
 #                  written several ways, in cycles per weight
+#   make flash-examples
+#                  times the examples' own trained models (bench_examples.c),
+#                  from an example_models.c that make_example_models writes
 
 CC = arm-none-eabi-gcc
 CPU = -mcpu=cortex-m33 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard
@@ -36,7 +39,7 @@ SERIAL ?= $(firstword $(wildcard /dev/serial/by-id/usb-STMicroelectronics_STLINK
 COMMON = bench_device.c startup.c syscalls.c models.c ../../../nn.c
 HEADERS = board.h bench_models.h ../../../nn.h
 
-.PHONY: all flash flash-loops monitor qemu qemu-loops clean
+.PHONY: all flash flash-loops flash-examples monitor qemu qemu-loops clean
 
 all: bench_stwinbx1.elf loops_stwinbx1.elf
 
@@ -73,6 +76,18 @@ loops_qemu.elf: $(LOOPS) board_qemu.c board.h loops.h qemu_an505.ld sections.ld
 	$(CC) $(CFLAGS) -DBENCH_CFLAGS='"$(OPT)"' $(LOOPS) board_qemu.c $(LDFLAGS) -T qemu_an505.ld \
 		-Wl,-Map=$(@:.elf=.map) $(LDLIBS) -o $@
 
+# The examples' trained models: example_models.c comes from
+#   ./make_example_models NAME MODEL.inplace TEST.csv ROWS FRAME_INPUTS FRAMES ... > example_models.c
+make_example_models: make_example_models.c example_models.h ../../../nn.c ../../../nn.h
+	cc -O2 -Wall -Wextra -I../../.. -I. make_example_models.c ../../../nn.c -lm -o $@
+
+EXAMPLES = bench_examples.c startup.c syscalls.c example_models.c ../../../nn.c
+
+bench_examples_stwinbx1.elf: $(EXAMPLES) board_stwinbx1.c board.h example_models.h ../../../nn.h stm32u585.ld sections.ld
+	$(CC) $(CFLAGS) -DBENCH_CFLAGS='"$(OPT)"' $(EXAMPLES) board_stwinbx1.c $(LDFLAGS) -T stm32u585.ld \
+		-Wl,-Map=$(@:.elf=.map) $(LDLIBS) -o $@
+	arm-none-eabi-size $@
+
 define program
 	@if [ -z "$(PROGRAMMER)" ]; then echo "STM32_Programmer_CLI not found: install STM32CubeProgrammer, or set PROGRAMMER=/path/to/STM32_Programmer_CLI"; exit 1; fi
 	"$(PROGRAMMER)" -c port=SWD mode=UR -w $< -v -rst
@@ -82,6 +97,9 @@ flash: bench_stwinbx1.elf
 	$(program)
 
 flash-loops: loops_stwinbx1.elf
+	$(program)
+
+flash-examples: bench_examples_stwinbx1.elf
 	$(program)
 
 # Raw 115200 8N1; Ctrl-C to stop. Start it before `make flash`, or press
@@ -98,4 +116,5 @@ qemu-loops: loops_qemu.elf
 	qemu-system-arm -M mps2-an505 -nographic -semihosting -kernel $<
 
 clean:
-	$(RM) make_models models.c models.c.tmp make_models.tmp make_loop_data loop_data.c loop_data.c.tmp *.elf *.map
+	$(RM) make_models models.c models.c.tmp make_models.tmp make_loop_data loop_data.c loop_data.c.tmp *.elf *.map \
+		make_example_models example_models.c

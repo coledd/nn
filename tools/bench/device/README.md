@@ -38,6 +38,33 @@ The device is deterministic, so a second run gives the same figures, give or tak
 
 The C loops are compiled as `nn.c` is, so they show what the compiler makes of each form; the assembly ones show what the core does with exactly those instructions. Each loop's sum is checked against one computed in double (exact, for int8 × int8), and a wrong one is printed as `WRONG`. `make qemu-loops` checks them on QEMU, without timings.
 
+## The examples' own models
+
+The benchmark above times stand-in models with random weights. `make flash-examples` times the examples' trained models instead, as their READMEs' "Running on the device" sections report them. Each model loads from flash with `nn_load_model_inplace()`. Each test row is copied into a RAM input buffer, as a caller's would be, and run from a reset state: one call for a feed-forward model, every frame for a recurrent one. For each model it prints the heap the model takes once loaded and after predicting (newlib's bytes in use, from `mallinfo()`). For each row it prints the fastest of 3 runs, in cycles and milliseconds, and whether the outputs match the desktop's, within 1e-4.
+
+`make_example_models` builds the firmware's input on the desktop: it takes exported int8 models and the first few rows of their test sets and writes them, with the outputs the desktop predicts, to `example_models.c`. It takes six arguments per model: a name, the inplace model, the test CSV, the number of rows, the inputs per call, and the calls per row. For image classification's reference model (seed 3) and wake word's GRU (seed 1):
+
+```
+make make_example_models
+../../../quantize model.txt model_q.txt && ../../../export model_q.txt ic.inplace --inplace
+../../../quantize gru.txt gru_q.txt && ../../../export gru_q.txt gru.inplace --inplace
+./make_example_models ic ic.inplace ../../../examples/image_classification/test.csv 4 6912 1 \
+    gru gru.inplace ../../../examples/wake_word_detection/test.csv 4 20 49 > example_models.c
+make flash-examples      # with make monitor running
+```
+
+```
+ic: 100484 bytes of flash; heap 198360 bytes once loaded
+  row 0:   30444744 cycles   190.27 ms  outputs ok (largest difference 0 e-9)
+  ...
+  heap after predicting: 198360 bytes; rows 30444744 to 30457762 cycles, mean 30452633 =   190.32 ms
+gru: 5852 bytes of flash; heap 2456 bytes once loaded
+  row 0:    1702411 cycles    10.64 ms  outputs ok (largest difference 0 e-9)
+  ...
+```
+
+The models and `example_models.c`, which holds them as C arrays, are generated, so they aren't committed; `example_models/` is ignored too, for keeping them. Any example whose inputs fit the firmware's 6,912-float buffer (`MAX_ROW_INPUTS` in `bench_examples.c`) can be timed the same way.
+
 ## If something goes wrong
 
 - **Nothing on the console**: check the STLINK's ribbon cable is on CN4, and that `make monitor` found its port: it prints the `stty` command with the port's name (`ls /dev/serial/by-id` lists them). The first line, `# switching to 160 MHz`, is printed at the reset clock, before anything else is set up.

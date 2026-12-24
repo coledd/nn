@@ -7,3 +7,6 @@ make_models.tmp
 make_loop_data
 loop_data.c
 loop_data.c.tmp
+make_example_models
+example_models.c
+example_models/
