@@ -140,7 +140,13 @@ int audio_features_num_frames(const audio_features_t *af, int num_samples, int h
   return 1 + (num_samples - af->frame_len) / hop;
 }
 
-void audio_features_normalize(float *features, int n)
+// Forced inline so that gcc compiles the copy inside
+// audio_features_extract_sequence() as it did when this code was written
+// out there: called as a function, its sums are vectorized in a different
+// order for some clip lengths, which changed the streaming-window rows of
+// the wake word example's train.csv by up to 1.5e-4 and the published
+// model with them.
+static inline __attribute__((always_inline)) void normalize(float *features, int n)
 {
   // Per-clip mean/variance normalization: real recordings vary widely in
   // overall loudness and spectral tilt (a quiet vs. a loud speaker, a
@@ -169,10 +175,15 @@ void audio_features_normalize(float *features, int n)
     features[i] = (features[i] - mean) * inv_std;
 }
 
+void audio_features_normalize(float *features, int n)
+{
+  normalize(features, n);
+}
+
 void audio_features_extract_sequence(audio_features_t *af, const float *pcm, int num_samples, int hop, float *out)
 {
   int num_frames = audio_features_num_frames(af, num_samples, hop);
   for (int t = 0; t < num_frames; t++)
     audio_features_frame(af, pcm + t * hop, out + t * af->num_mel_bins);
-  audio_features_normalize(out, num_frames * af->num_mel_bins);
+  normalize(out, num_frames * af->num_mel_bins);
 }
