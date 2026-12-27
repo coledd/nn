@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="figures/banner.svg" alt="Embedded Neural Networks: eight complete applications, from handwritten digits to prosthetic hands, each built to run on a microcontroller." width="100%">
+  <img src="figures/banner.svg" alt="Embedded Neural Networks: nine complete applications, from handwritten digits to prosthetic hands, each built to run on a microcontroller." width="100%">
 </p>
 
-Eight self-contained examples of building, training and evaluating a network with this library, each written up as a short technical paper: the application, the device it would run on, the data, the method, measured results, how it fits on a microcontroller, and its limitations. Each has its own Makefile (`cd examples/<name> && make`, which builds the shared library from the top-level Makefile as needed) and generates, simulates or downloads its own training data.
+Nine self-contained examples of building, training and evaluating a network with this library, each written up as a short technical paper: the application, the device it would run on, the data, the method, measured results, how it fits on a microcontroller, and its limitations. Each has its own Makefile (`cd examples/<name> && make`, which builds the shared library from the top-level Makefile as needed) and generates, simulates or downloads its own training data.
 
 Training starts from a random seed, which each training and test program prints when it starts. Results vary from seed to seed, which is why the papers report several runs. To repeat a run exactly, set `NN_SEED` to its seed, as in `NN_SEED=12345 ./train model.txt`: with the same data and build, the model comes out the same to the bit.
 
-Read in order, they also tell a story. Each example needs a little more memory, or a little more realism, than the last, and the layer type tracks that escalation. The last two turn it around: their networks are among the simplest in the set, because the work has moved into a signal-processing front end and into what each input is compared against — the same machine's own past, or the same wearer's own calibration.
+Read in order, they also tell a story. Each example needs a little more memory, or a little more realism, than the last, and the layer type tracks that escalation. The last two turn it around: their networks are among the simplest in the set, because the work has moved into a signal-processing front end and into what each input is compared against — the same machine's own past, or the same wearer's own calibration. The last one drops the labels altogether: it learns only what normal looks like, on the device, and flags anything else.
 
 | # | Example | Layer type | Task | Parameters |
 |---|---|---|---|---|
@@ -18,6 +18,7 @@ Read in order, they also tell a story. Each example needs a little more memory, 
 | 6 | [Object detection](object_detection/README.md) | Fully convolutional CNN | Find and count every red cell, white cell and platelet in a blood smear | 16K |
 | 7 | [Predictive maintenance](predictive_maintenance/README.md) | FC, behind an FFT front end | Name the fault developing in a machine from its vibration, months before it fails | 4,792 |
 | 8 | [Prosthetic hand](prosthetic_hand/README.md) | FC, behind an EMG front end, fine-tuned on the device | Decode hand and wrist movements from forearm muscle signals | 4,423 |
+| 9 | [Anomaly detection](anomaly_detection/README.md) | FC autoencoder, fine-tuned and refreshed on the device | Flag any change from one machine's own normal vibration, with no fault data | 4,744 |
 
 ---
 
@@ -52,6 +53,10 @@ Watches a motor and gearbox through an accelerometer and names which of seven fa
 <a href="prosthetic_hand/README.md"><img src="prosthetic_hand/figures/banner.svg" alt="Example 08, Prosthetic Hand" width="100%"></a>
 
 Turns the electrical activity of the forearm muscles, picked up by 8 electrodes in a prosthesis socket, into commands for a powered hand and wrist. A shared model trained on 28 people is fine-tuned to each new wearer **on the device** from under a minute of calibration, and tested on real recordings from 8 intact subjects and 11 amputees against the classifier commercial controllers use. Confidence-based rejection **cuts the hand's wrong movements by more than half**.
+
+<a href="anomaly_detection/README.md"><img src="anomaly_detection/figures/banner.svg" alt="Example 09, Anomaly Detection" width="100%"></a>
+
+Predictive maintenance's machine and fingerprint, with no fault data at all: an autoencoder learns one machine's normal vibration on the sensor itself, fine-tuned in 2.7 seconds on the STM32U585, and flags anything else. Refreshed daily, it follows the machine's drift; a z-score against the first days, never refreshed, catches the slow wear the refreshes would learn as normal. On 140 simulated machines run to failure, at one snapshot every 40 minutes, **every fault was caught, with no false alarms**, while a classifier trained without the fault it met missed every imbalance and misalignment. On the real IMS bearings it caught **all three failures 49–70 hours ahead**.
 
 ---
 

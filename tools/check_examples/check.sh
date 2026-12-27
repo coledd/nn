@@ -20,7 +20,7 @@ trap 'rm -rf "${OUT:?}"' EXIT
 
 # Only the programs the runs use: a plain make would also prepare the
 # data, downloading the dataset if it's missing.
-for t in "character_recognition train_cnn train_fc" "fall_detection train_rnn test" "gesture_recognition train" \
+for t in "anomaly_detection train test" "character_recognition train_cnn train_fc" "fall_detection train_rnn test" "gesture_recognition train" \
          "image_classification train test" "object_detection train test" "predictive_maintenance train" \
          "prosthetic_hand train test" "wake_word_detection train_cnn test"; do
   set -- $t
@@ -38,6 +38,7 @@ done
 # format by it; the name in expected.sha256 doesn't), and some the test
 # program's output too, as $OUT/<name>_test.
 RUNS=(
+  "anomaly_detection|anomaly_detection||NN_SEED=1 ./train \$OUT/anomaly_detection.txt && NN_SEED=1 ./test \$OUT/anomaly_detection.txt > \$OUT/anomaly_detection_test"
   "character_recognition_cnn|character_recognition|train.csv validation.csv|NN_SEED=2 ./train_cnn \$OUT/character_recognition_cnn.txt"
   "character_recognition_fc|character_recognition|train.csv validation.csv|NN_SEED=5 ./train_fc \$OUT/character_recognition_fc.txt"
   "fall_detection|fall_detection||NN_SEED=2 ./train_rnn \$OUT/fall_detection.txt && NN_SEED=2 ./test \$OUT/fall_detection.txt > \$OUT/fall_detection_test"

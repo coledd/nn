@@ -33,6 +33,7 @@ test_oxford.csv
 test_oxford_labels.txt
 train
 train.csv
+train_classifier
 train_cnn
 train_fc
 train_gru

@@ -4,6 +4,7 @@
 
 | Run | Command, in its example's directory | Needs |
 |---|---|---|
+| `anomaly_detection` | `NN_SEED=1 ./train`, then `NN_SEED=1 ./test` on the model (its output is checked too) | nothing |
 | `character_recognition_cnn` | `NN_SEED=2 ./train_cnn` | `train.csv`, `validation.csv` (`prepare_data`) |
 | `character_recognition_fc` | `NN_SEED=5 ./train_fc` | the same |
 | `fall_detection` | `NN_SEED=2 ./train_rnn`, then `NN_SEED=2 ./test` on the model (its output is checked too) | nothing |
