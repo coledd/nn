@@ -5,6 +5,7 @@
 BCCD_Dataset-*.zip
 annotations.tar.gz
 crossval
+data
 dataset
 dequantize
 export

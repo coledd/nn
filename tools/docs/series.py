@@ -17,10 +17,10 @@ if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
     banner(os.path.join(OUT, "banner.svg"), None, "Neural network library · examples",
            "Embedded Neural Networks",
-           ["Nine complete applications, from handwritten digits",
-            "to prosthetic hands, each built to run on a microcontroller."],
-           [("9", "worked examples,", "data to firmware"),
+           ["Ten complete applications, from handwritten digits",
+            "to battery gauges, each built to run on a microcontroller."],
+           [("10", "worked examples,", "data to firmware"),
             ("5", "layer types: FC, CNN,", "RNN, GRU, LSTM"),
-            ("5", "trained on real", "public datasets")],
-           ["Vision", "Audio", "Motion", "Vibration", "Biosignals", "STM32", "C, no dependencies"])
+            ("6", "trained on real", "public datasets")],
+           ["Vision", "Audio", "Motion", "Vibration", "Biosignals", "Batteries", "STM32", "C, no dependencies"])
     print("wrote", os.path.join(OUT, "banner.svg"))

@@ -5,6 +5,7 @@
 | Run | Command, in its example's directory | Needs |
 |---|---|---|
 | `anomaly_detection` | `NN_SEED=1 ./train`, then `NN_SEED=1 ./test` on the model (its output is checked too) | nothing |
+| `battery_state_of_charge` | `NN_SEED=1 ./train data`, then `NN_SEED=1 ./test` on the model (its output is checked too) | the LG 18650HG2 dataset, linked as `data` |
 | `character_recognition_cnn` | `NN_SEED=2 ./train_cnn` | `train.csv`, `validation.csv` (`prepare_data`) |
 | `character_recognition_fc` | `NN_SEED=5 ./train_fc` | the same |
 | `fall_detection` | `NN_SEED=2 ./train_rnn`, then `NN_SEED=2 ./test` on the model (its output is checked too) | nothing |

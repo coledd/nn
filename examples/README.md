@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="figures/banner.svg" alt="Embedded Neural Networks: nine complete applications, from handwritten digits to prosthetic hands, each built to run on a microcontroller." width="100%">
+  <img src="figures/banner.svg" alt="Embedded Neural Networks: ten complete applications, from handwritten digits to battery gauges, each built to run on a microcontroller." width="100%">
 </p>
 
-Nine self-contained examples of building, training and evaluating a network with this library, each written up as a short technical paper: the application, the device it would run on, the data, the method, measured results, how it fits on a microcontroller, and its limitations. Each has its own Makefile (`cd examples/<name> && make`, which builds the shared library from the top-level Makefile as needed) and generates, simulates or downloads its own training data.
+Ten self-contained examples of building, training and evaluating a network with this library, each written up as a short technical paper: the application, the device it would run on, the data, the method, measured results, how it fits on a microcontroller, and its limitations. Each has its own Makefile (`cd examples/<name> && make`, which builds the shared library from the top-level Makefile as needed) and generates, simulates or downloads its own training data.
 
 Training starts from a random seed, which each training and test program prints when it starts. Results vary from seed to seed, which is why the papers report several runs. To repeat a run exactly, set `NN_SEED` to its seed, as in `NN_SEED=12345 ./train model.txt`: with the same data and build, the model comes out the same to the bit.
 
-Read in order, they also tell a story. Each example needs a little more memory, or a little more realism, than the last, and the layer type tracks that escalation. The last two turn it around: their networks are among the simplest in the set, because the work has moved into a signal-processing front end and into what each input is compared against — the same machine's own past, or the same wearer's own calibration. The last one drops the labels altogether: it learns only what normal looks like, on the device, and flags anything else.
+Read in order, they also tell a story. Each example needs a little more memory, or a little more realism, than the last, and the layer type tracks that escalation. The last two turn it around: their networks are among the simplest in the set, because the work has moved into a signal-processing front end and into what each input is compared against — the same machine's own past, or the same wearer's own calibration. Anomaly detection drops the labels altogether: it learns only what normal looks like, on the device, and flags anything else. The last one goes back to a recurrent network, and finds the recurrence doing the real work: a battery's state of charge can't be read from any one moment, only from how the cell has been behaving, and the network has to be trained to remember it.
 
 | # | Example | Layer type | Task | Parameters |
 |---|---|---|---|---|
@@ -19,6 +19,7 @@ Read in order, they also tell a story. Each example needs a little more memory, 
 | 7 | [Predictive maintenance](predictive_maintenance/README.md) | FC, behind an FFT front end | Name the fault developing in a machine from its vibration, months before it fails | 4,792 |
 | 8 | [Prosthetic hand](prosthetic_hand/README.md) | FC, behind an EMG front end, fine-tuned on the device | Decode hand and wrist movements from forearm muscle signals | 4,423 |
 | 9 | [Anomaly detection](anomaly_detection/README.md) | FC autoencoder, fine-tuned and refreshed on the device | Flag any change from one machine's own normal vibration, with no fault data | 4,744 |
+| 10 | [Battery state of charge](battery_state_of_charge/README.md) | GRU, trained through 64 seconds; real cell recordings | Estimate how much charge is left in a lithium-ion cell, once a second, from its voltage, current and temperature | 4,001 |
 
 ---
 
@@ -57,6 +58,10 @@ Turns the electrical activity of the forearm muscles, picked up by 8 electrodes 
 <a href="anomaly_detection/README.md"><img src="anomaly_detection/figures/banner.svg" alt="Example 09, Anomaly Detection" width="100%"></a>
 
 Predictive maintenance's machine and fingerprint, with no fault data at all: an autoencoder learns one machine's normal vibration on the sensor itself, fine-tuned in 2.7 seconds on the STM32U585, and flags anything else. Refreshed daily, it follows the machine's drift; a z-score against the first days, never refreshed, catches the slow wear the refreshes would learn as normal. On 140 simulated machines run to failure, at one snapshot every 40 minutes, **every fault was caught, with no false alarms**, while a classifier trained without the fault it met missed every imbalance and misalignment. On the real IMS bearings it caught **all three failures 49–70 hours ahead**.
+
+<a href="battery_state_of_charge/README.md"><img src="battery_state_of_charge/figures/banner.svg" alt="Example 10, Battery State of Charge" width="100%"></a>
+
+Estimates how much charge is left in a lithium-ion cell, once a second, from the three things a battery-management chip measures: its voltage, current and temperature. A 4,001-parameter GRU, trained on real drive-cycle recordings of an LG 18650HG2 cell from −20 to 40 °C, is compared with what such chips run today. With a realistic current sensor it's off by **1.0% RMSE on drive cycles it never trained on**, half the extended Kalman filter's 2.0%, and after a reset it's back within 3% a median **11 seconds** later, where the Kalman filter takes 13 minutes when it gets there at all. Backpropagating 64 seconds through time is what makes it work: at the library's default of one, its error is 6.5%. **196 µs a second** on the STM32U585.
 
 ---
 
