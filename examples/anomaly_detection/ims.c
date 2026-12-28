@@ -68,6 +68,8 @@
 #define CALIBRATION_BATCH 16
 #define REFRESH_EPOCHS 5
 static int refresh_interval; // --refresh
+static float margin_ae = AM_MARGIN_AE;         // --margin-ae
+static float margin_z = AM_MARGIN_Z;           // --margin-z
 static float margin_frozen = AM_MARGIN_FROZEN; // --margin-frozen
 static FILE *trace;          // --trace: every snapshot's frozen z-score, for choosing its margin
 
@@ -248,7 +250,7 @@ static void calibrate(bearing_t *b, const char *ae_path)
     am_calibration_t cal = {.epochs = v == DET_AE ? FINE_TUNE_EPOCHS : OWN_EPOCHS,
                             .rate = v == DET_AE ? FINE_TUNE_RATE : OWN_RATE,
                             .batch = CALIBRATION_BATCH,
-                            .margin = {AM_MARGIN_AE, AM_MARGIN_Z, margin_frozen},
+                            .margin = {margin_ae, margin_z, margin_frozen},
                             .refresh_epochs = REFRESH_EPOCHS};
     if (v != 0)
       memcpy(&b->am[v], &b->am[0], sizeof(b->am[0]));
@@ -418,6 +420,10 @@ int main(int argc, char *argv[]) {
       refresh_interval = atoi(argv[2]);
     else if (strcmp(argv[1], "--margin-frozen") == 0)
       margin_frozen = strtof(argv[2], NULL);
+    else if (strcmp(argv[1], "--margin-ae") == 0)
+      margin_ae = strtof(argv[2], NULL);
+    else if (strcmp(argv[1], "--margin-z") == 0)
+      margin_z = strtof(argv[2], NULL);
     else if (strcmp(argv[1], "--trace") == 0) {
       trace = fopen(argv[2], "w");
       if (trace == NULL) {
@@ -430,9 +436,9 @@ int main(int argc, char *argv[]) {
     argv += 2;
   }
   if (argc < 3 || argc > 5) {
-    printf("Usage: %s [--refresh N] [--margin-frozen M] [--trace FILE] <autoencoder> <data-dir> [<test> [<bearing>]]\n", argv[0]);
+    printf("Usage: %s [--refresh N] [--margin-ae M] [--margin-z M] [--margin-frozen M] [--trace FILE] <autoencoder> <data-dir> [<test> [<bearing>]]\n", argv[0]);
     printf("  --refresh N   : recalibrate every N snapshots from the recent ones (see anomaly_monitor.h)\n");
-    printf("  --margin-frozen M : the frozen z-score's threshold = M x the highest held-out commissioning score (default %.1f)\n", AM_MARGIN_FROZEN);
+    printf("  --margin-ae M, --margin-z M, --margin-frozen M : threshold = M x the highest held-out commissioning score (defaults %.1f, %.1f and %.1f)\n", AM_MARGIN_AE, AM_MARGIN_Z, AM_MARGIN_FROZEN);
     printf("  --trace FILE  : write each snapshot's test, bearing, index, hours before the end and frozen z-score / its margin-1 threshold\n");
     printf("  <autoencoder> : a model saved by train.c\n");
     printf("  <data-dir>    : where the IMS dataset's archives were extracted (see ../predictive_maintenance/README.md)\n");
