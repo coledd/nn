@@ -78,15 +78,19 @@ static nn_t *cnn_model(void)
 {
   nn_t *nn = nn_init();
   add(nn, LAYER_TYPE_INPUT, 784, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
-  cnn_t c1 = {.in_h = 28, .in_w = 28, .in_channels = 1, .out_channels = 8, .kernel_size = 5, .stride = 1,
-              .padding = 2, .dilation = 1, .weight_init = NN_INIT_XAVIER, .bias_init = NN_INIT_ZEROS};
+  cnn_t c1 = {.in_h = 28, .in_w = 28, .in_channels = 1, .out_channels = 8,
+              .kernel_h = 5, .kernel_w = 5, .stride_h = 1, .stride_w = 1, .padding_h = 2, .padding_w = 2,
+              .weight_init = NN_INIT_XAVIER, .bias_init = NN_INIT_ZEROS};
   add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_GELU, &c1);
-  pool_t p1 = {.in_h = 28, .in_w = 28, .channels = 8, .pool_size = 2, .stride = 2, .pooling_type = POOLING_TYPE_MAX};
+  pool_t p1 = {.in_h = 28, .in_w = 28, .channels = 8, .pool_h = 2, .pool_w = 2,
+               .stride_h = 2, .stride_w = 2, .pooling_type = POOLING_TYPE_MAX};
   add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &p1);
-  cnn_t c2 = {.in_h = 14, .in_w = 14, .in_channels = 8, .out_channels = 16, .kernel_size = 5, .stride = 1,
-              .padding = 2, .dilation = 1, .weight_init = NN_INIT_XAVIER, .bias_init = NN_INIT_ZEROS};
+  cnn_t c2 = {.in_h = 14, .in_w = 14, .in_channels = 8, .out_channels = 16,
+              .kernel_h = 5, .kernel_w = 5, .stride_h = 1, .stride_w = 1, .padding_h = 2, .padding_w = 2,
+              .weight_init = NN_INIT_XAVIER, .bias_init = NN_INIT_ZEROS};
   add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_GELU, &c2);
-  pool_t p2 = {.in_h = 14, .in_w = 14, .channels = 16, .pool_size = 2, .stride = 2, .pooling_type = POOLING_TYPE_MAX};
+  pool_t p2 = {.in_h = 14, .in_w = 14, .channels = 16, .pool_h = 2, .pool_w = 2,
+               .stride_h = 2, .stride_w = 2, .pooling_type = POOLING_TYPE_MAX};
   add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &p2);
   add(nn, LAYER_TYPE_FC, 120, ACTIVATION_FUNCTION_TYPE_GELU, NULL);
   add(nn, LAYER_TYPE_FC, 20, ACTIVATION_FUNCTION_TYPE_GELU, NULL);

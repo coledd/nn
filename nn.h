@@ -178,10 +178,12 @@ typedef struct {
   uint16_t in_w;         // Input width
   uint8_t in_channels;  // # Input feature maps
   uint8_t out_channels; // # Output feature maps
-  uint8_t kernel_size;   // Kernel width and height (square)
-  uint8_t stride;        // Stride
-  uint8_t padding;       // Padding (same for all sides)
-  uint8_t dilation;      // Dilation (same for both dimensions)
+  uint8_t kernel_h;      // Kernel height (1 for a 1-D convolution along the width)
+  uint8_t kernel_w;      // Kernel width
+  uint8_t stride_h;      // Stride down the height
+  uint8_t stride_w;      // Stride along the width
+  uint8_t padding_h;     // Zero padding above and below
+  uint8_t padding_w;     // Zero padding left and right
   // Not used yet: every layer's weights are Xavier-initialized and its
   // biases zeroed, whatever these say. Kept because binary and inplace
   // model files store them. Ascii model files don't.
@@ -195,8 +197,10 @@ typedef struct {
   uint16_t in_h;         // Input height (must match the previous layer's output geometry)
   uint16_t in_w;         // Input width
   uint8_t channels;      // # feature-map channels (must match the previous layer's # output channels)
-  uint8_t pool_size;     // Pooling window width and height (square)
-  uint8_t stride;        // Stride
+  uint8_t pool_h;        // Pooling window height
+  uint8_t pool_w;        // Pooling window width
+  uint8_t stride_h;      // Stride down the height
+  uint8_t stride_w;      // Stride along the width
   pooling_type_t pooling_type; // POOLING_TYPE_MIN, POOLING_TYPE_MAX, or POOLING_TYPE_AVG
   uint16_t out_h;        // Cached output height, computed once by nn_add_layer -- do not set this yourself
   uint16_t out_w;        // Cached output width, computed once by nn_add_layer -- do not set this yourself
@@ -232,7 +236,7 @@ typedef struct {
   // layer (weight[layer][row * row_len + col]), not an array of separately
   // allocated rows -- better cache locality/vectorization than a jagged
   // array, and far fewer allocations. "row"/"row_len" mean neuron/prev-width
-  // for FC & OUTPUT layers, or kernel-index/kernel_size^2 for CNN layers
+  // for FC & OUTPUT layers, or kernel-index/(kernel_h * kernel_w) for CNN layers
   // (see the private quantized_layer_shape() helper in nn.c, which every
   // internal user of these fields calls to get the right row/row_len/count
   // for a given layer).

@@ -35,13 +35,13 @@ static nn_t *cnn_model(void)
 {
   nn_t *nn = nn_init();
   nn_add_layer(nn, LAYER_TYPE_INPUT, 36, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
-  cnn_t cnn = {6, 6, 1, 2, 3, 1, 1, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  cnn_t cnn = {6, 6, 1, 2, 3, 3, 1, 1, 1, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
   nn_add_layer(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_RELU, &cnn);
-  pool_t pool = {6, 6, 2, 2, 2, POOLING_TYPE_MAX, 0, 0};
+  pool_t pool = {6, 6, 2, 2, 2, 2, 2, POOLING_TYPE_MAX, 0, 0};
   nn_add_layer(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &pool);
-  cnn_t cnn2 = {3, 3, 2, 2, 2, 1, 0, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  cnn_t cnn2 = {3, 3, 2, 2, 2, 2, 1, 1, 0, 0, NN_INIT_HE, NN_INIT_HE, 0, 0};
   nn_add_layer(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_SILU, &cnn2);
-  pool_t pool2 = {2, 2, 2, 2, 1, POOLING_TYPE_AVG, 0, 0};
+  pool_t pool2 = {2, 2, 2, 2, 2, 1, 1, POOLING_TYPE_AVG, 0, 0};
   nn_add_layer(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &pool2);
   nn_add_layer(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
   return nn;

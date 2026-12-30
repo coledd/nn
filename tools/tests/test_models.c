@@ -109,22 +109,56 @@ static nn_t *fc_model(void)
   return nn;
 }
 
-// CNN (with padding, then without) and MAX, MIN and AVG POOL. (Dilation
-// isn't implemented: nn_add_layer() takes only 1.)
+// CNN (with padding, then without) and MAX, MIN and AVG POOL.
 static nn_t *cnn_model(void)
 {
   nn_t *nn = nn_init();
   add(nn, LAYER_TYPE_INPUT, 64, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
-  cnn_t cnn = {8, 8, 1, 2, 3, 1, 1, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  cnn_t cnn = {8, 8, 1, 2, 3, 3, 1, 1, 1, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
   add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_RELU, &cnn);
-  pool_t pool = {8, 8, 2, 2, 2, POOLING_TYPE_MAX, 0, 0};
+  pool_t pool = {8, 8, 2, 2, 2, 2, 2, POOLING_TYPE_MAX, 0, 0};
   add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &pool);
-  pool_t pool_min = {4, 4, 2, 2, 1, POOLING_TYPE_MIN, 0, 0};
+  pool_t pool_min = {4, 4, 2, 2, 2, 1, 1, POOLING_TYPE_MIN, 0, 0};
   add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &pool_min);
-  cnn_t cnn2 = {3, 3, 2, 2, 2, 1, 0, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  cnn_t cnn2 = {3, 3, 2, 2, 2, 2, 1, 1, 0, 0, NN_INIT_HE, NN_INIT_HE, 0, 0};
   add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_SILU, &cnn2);
-  pool_t pool2 = {2, 2, 2, 2, 1, POOLING_TYPE_AVG, 0, 0};
+  pool_t pool2 = {2, 2, 2, 2, 2, 1, 1, POOLING_TYPE_AVG, 0, 0};
   add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &pool2);
+  add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  return nn;
+}
+
+// A 1-D CNN, over a row of 24 samples of 2 channels: 1x5 kernels with
+// stride 1 (padded to keep the width), then 1x3 with stride 2, and 1x2
+// MAX and 1x3 AVG pools.
+static nn_t *cnn_1d_model(void)
+{
+  nn_t *nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 2 * 24, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  cnn_t cnn = {1, 24, 2, 4, 1, 5, 1, 1, 0, 2, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_RELU, &cnn);
+  pool_t pool = {1, 24, 4, 1, 2, 1, 2, POOLING_TYPE_MAX, 0, 0};
+  add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &pool);
+  cnn_t cnn2 = {1, 12, 4, 3, 1, 3, 1, 2, 0, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_GELU, &cnn2);
+  pool_t pool2 = {1, 6, 3, 1, 3, 1, 3, POOLING_TYPE_AVG, 0, 0};
+  add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &pool2);
+  add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  return nn;
+}
+
+// Rectangular 2-D kernels and pools: a 3x5 kernel padded 1 and 2 to keep
+// a 6x10 plane, a 3x2 MIN pool, then a 2x1 kernel unpadded.
+static nn_t *cnn_rect_model(void)
+{
+  nn_t *nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 6 * 10, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  cnn_t cnn = {6, 10, 1, 3, 3, 5, 1, 1, 1, 2, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &cnn);
+  pool_t pool = {6, 10, 3, 3, 2, 3, 2, POOLING_TYPE_MIN, 0, 0};
+  add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &pool);
+  cnn_t cnn2 = {2, 5, 3, 5, 2, 1, 1, 1, 0, 0, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_SILU, &cnn2);
   add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
   return nn;
 }
@@ -144,7 +178,8 @@ static nn_t *recurrent_model(void)
 static const struct {
   const char *name;
   nn_t *(*build)(void);
-} models[] = {{"fc", fc_model}, {"cnn", cnn_model}, {"recurrent", recurrent_model}};
+} models[] = {{"fc", fc_model},         {"cnn", cnn_model},           {"cnn 1-D", cnn_1d_model},
+              {"cnn rect", cnn_rect_model}, {"recurrent", recurrent_model}};
 #define NUM_MODELS (int)(sizeof(models) / sizeof(models[0]))
 
 typedef struct {
@@ -277,10 +312,12 @@ static void check_ascii_config(const char *name, const char *path)
     want.in_w = got->in_w;
     want.in_channels = got->in_channels;
     want.out_channels = got->out_channels;
-    want.kernel_size = got->kernel_size;
-    want.stride = got->stride;
-    want.padding = got->padding;
-    want.dilation = got->dilation;
+    want.kernel_h = got->kernel_h;
+    want.kernel_w = got->kernel_w;
+    want.stride_h = got->stride_h;
+    want.stride_w = got->stride_w;
+    want.padding_h = got->padding_h;
+    want.padding_w = got->padding_w;
     want.out_h = got->out_h;
     want.out_w = got->out_w;
     CHECK(memcmp(got, &want, sizeof(want)) == 0,
@@ -1285,13 +1322,14 @@ static nn_t *config_model(unsigned char fill)
   add(nn, LAYER_TYPE_INPUT, 36, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
   cnn_t cnn;
   memset(&cnn, fill, sizeof(cnn));
-  cnn.in_h = 6, cnn.in_w = 6, cnn.in_channels = 1, cnn.out_channels = 2, cnn.kernel_size = 3, cnn.stride = 1;
-  cnn.padding = 1, cnn.dilation = 1, cnn.weight_init = NN_INIT_HE, cnn.bias_init = NN_INIT_ZEROS;
+  cnn.in_h = 6, cnn.in_w = 6, cnn.in_channels = 1, cnn.out_channels = 2, cnn.kernel_h = 3, cnn.kernel_w = 5;
+  cnn.stride_h = 1, cnn.stride_w = 2, cnn.padding_h = 1, cnn.padding_w = 2;
+  cnn.weight_init = NN_INIT_HE, cnn.bias_init = NN_INIT_ZEROS;
   cnn.out_h = 0, cnn.out_w = 0;
   add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_RELU, &cnn);
   pool_t pool;
   memset(&pool, fill, sizeof(pool));
-  pool.in_h = 6, pool.in_w = 6, pool.channels = 2, pool.pool_size = 2, pool.stride = 2;
+  pool.in_h = 6, pool.in_w = 3, pool.channels = 2, pool.pool_h = 2, pool.pool_w = 3, pool.stride_h = 2, pool.stride_w = 1;
   pool.pooling_type = POOLING_TYPE_AVG, pool.out_h = 0, pool.out_w = 0;
   add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &pool);
   add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
@@ -1302,7 +1340,7 @@ static void check_config_bytes(void)
 {
 #ifdef TEST_SHORT_ENUMS
   // Otherwise this build tests nothing test_models doesn't.
-  CHECK(sizeof(nn_init_t) == 1 && sizeof(cnn_t) == 16 && sizeof(pool_t) == 12,
+  CHECK(sizeof(nn_init_t) == 1 && sizeof(cnn_t) == 18 && sizeof(pool_t) == 14,
         "short enums: enums are %zu bytes, cnn_t %zu, pool_t %zu", sizeof(nn_init_t), sizeof(cnn_t), sizeof(pool_t));
 #endif
   char path[2][2][600];
@@ -1329,12 +1367,12 @@ static void check_config_bytes(void)
       continue;
     const cnn_t *c = m->config[1];
     const pool_t *p = m->config[2];
-    CHECK(c->in_h == 6 && c->in_w == 6 && c->in_channels == 1 && c->out_channels == 2 && c->kernel_size == 3 &&
-              c->stride == 1 && c->padding == 1 && c->dilation == 1 && c->weight_init == NN_INIT_HE &&
-              c->bias_init == NN_INIT_ZEROS && c->out_h == 6 && c->out_w == 6,
+    CHECK(c->in_h == 6 && c->in_w == 6 && c->in_channels == 1 && c->out_channels == 2 && c->kernel_h == 3 &&
+              c->kernel_w == 5 && c->stride_h == 1 && c->stride_w == 2 && c->padding_h == 1 && c->padding_w == 2 &&
+              c->weight_init == NN_INIT_HE && c->bias_init == NN_INIT_ZEROS && c->out_h == 6 && c->out_w == 3,
           "config bytes: %s load changed the cnn_t", i ? "inplace" : "binary");
-    CHECK(p->in_h == 6 && p->in_w == 6 && p->channels == 2 && p->pool_size == 2 && p->stride == 2 &&
-              p->pooling_type == POOLING_TYPE_AVG && p->out_h == 3 && p->out_w == 3,
+    CHECK(p->in_h == 6 && p->in_w == 3 && p->channels == 2 && p->pool_h == 2 && p->pool_w == 3 && p->stride_h == 2 &&
+              p->stride_w == 1 && p->pooling_type == POOLING_TYPE_AVG && p->out_h == 3 && p->out_w == 1,
           "config bytes: %s load changed the pool_t", i ? "inplace" : "binary");
     nn_free(m);
   }
@@ -1462,7 +1500,7 @@ static bool param_shape(const nn_t *nn, int L, int *rows, int *row_len, int *bia
     case LAYER_TYPE_CNN: {
       const cnn_t *c = nn->config[L];
       *rows = c->out_channels * c->in_channels;
-      *row_len = c->kernel_size * c->kernel_size;
+      *row_len = c->kernel_h * c->kernel_w;
       *bias_count = c->out_channels;
       return true;
     }
@@ -1578,7 +1616,7 @@ static double int8_reference(const float *x, int n, const int8_t *w, float w_sca
 static float cnn_int8_error(const nn_t *nn, int L)
 {
   const cnn_t *c = nn->config[L];
-  const int n = (int)nn->width[L - 1], k = c->kernel_size;
+  const int n = (int)nn->width[L - 1], kh = c->kernel_h, kw = c->kernel_w;
   long *d = malloc((size_t)n * sizeof(long));
   const float in_scale = reference_inputs(nn->neuron[L - 1], n, d);
   float worst = 0.0f;
@@ -1587,12 +1625,12 @@ static float cnn_int8_error(const nn_t *nn, int L)
       for (int ox = 0; ox < c->out_w; ox++) {
         int64_t acc = 0;
         for (int ic = 0; ic < c->in_channels; ic++)
-          for (int ky = 0; ky < k; ky++)
-            for (int kx = 0; kx < k; kx++) {
-              const int iy = oy * c->stride - c->padding + ky, ix = ox * c->stride - c->padding + kx;
+          for (int ky = 0; ky < kh; ky++)
+            for (int kx = 0; kx < kw; kx++) {
+              const int iy = oy * c->stride_h - c->padding_h + ky, ix = ox * c->stride_w - c->padding_w + kx;
               if (iy < 0 || iy >= c->in_h || ix < 0 || ix >= c->in_w)
                 continue;
-              const int8_t w = nn->weight_quantized[L][((oc * c->in_channels + ic) * k + ky) * k + kx];
+              const int8_t w = nn->weight_quantized[L][((oc * c->in_channels + ic) * kh + ky) * kw + kx];
               acc += (int64_t)d[(ic * c->in_h + iy) * c->in_w + ix] * w;
             }
         const double want = (double)acc * in_scale * nn->weight_scale[L][oc] + nn->bias[L][oc];
@@ -1723,11 +1761,11 @@ static void check_activations(void)
   {
     nn_t *nn = nn_init();
     add(nn, LAYER_TYPE_INPUT, 16, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
-    cnn_t c = {4, 4, 1, 2, 3, 1, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+    cnn_t c = {4, 4, 1, 2, 3, 3, 1, 1, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
     CHECK(nn_add_layer(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_NONE, &c) != NN_ERROR_NONE,
           "CNN with activation NONE: accepted");
     add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &c);
-    pool_t p = {4, 4, 2, 2, 2, POOLING_TYPE_MAX, 0, 0};
+    pool_t p = {4, 4, 2, 2, 2, 2, 2, POOLING_TYPE_MAX, 0, 0};
     CHECK(nn_add_layer(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_NONE, &p) != NN_ERROR_NONE,
           "POOL with activation NONE: accepted");
     nn_free(nn);
@@ -1836,27 +1874,33 @@ static void check_activations(void)
 // Float CNN layers of several shapes against a convolution written out
 // directly, in double, with padding taps skipped: output channel counts
 // on both sides of 4 (nn.c's row loops take output channels 4 at a time,
-// then the rest 1 at a time; see NN_CONV_ROWS), strides 1-3, and padding
-// up to kernel_size - 1.
+// then the rest 1 at a time; see NN_CONV_ROWS), strides 1-3, padding up
+// to the kernel's size - 1, and rectangular kernels, strides and padding:
+// 1-D ones over a single row (kernels 1x3, 1x5 and 1x7, which nn.c
+// handles three ways), and 2-D ones taller than wide and wider than tall.
 static void check_cnn_float(void)
 {
-  static const struct { int h, w, ic, oc, k, stride, pad; } shapes[] = {
-      {7, 7, 2, 5, 3, 2, 1}, {6, 5, 1, 4, 5, 1, 2}, {8, 8, 3, 9, 3, 1, 1},
-      {5, 9, 2, 1, 2, 3, 0}, {9, 6, 3, 8, 5, 2, 4}, {4, 4, 1, 3, 1, 1, 0}};
+  static const struct { int h, w, ic, oc, kh, kw, sh, sw, ph, pw; } shapes[] = {
+      {7, 7, 2, 5, 3, 3, 2, 2, 1, 1},  {6, 5, 1, 4, 5, 5, 1, 1, 2, 2},  {8, 8, 3, 9, 3, 3, 1, 1, 1, 1},
+      {5, 9, 2, 1, 2, 2, 3, 3, 0, 0},  {9, 6, 3, 8, 5, 5, 2, 2, 4, 4},  {4, 4, 1, 3, 1, 1, 1, 1, 0, 0},
+      {1, 40, 2, 5, 1, 3, 1, 1, 0, 1}, {1, 40, 3, 4, 1, 5, 1, 1, 0, 2}, {1, 40, 1, 9, 1, 7, 1, 1, 0, 3},
+      {1, 40, 2, 5, 1, 7, 1, 2, 0, 3}, {1, 33, 4, 1, 1, 4, 1, 3, 0, 0}, {7, 9, 2, 5, 3, 5, 1, 1, 1, 2},
+      {9, 7, 2, 6, 5, 3, 1, 1, 2, 0},  {8, 9, 1, 4, 2, 3, 2, 1, 1, 0},  {6, 9, 3, 5, 3, 1, 1, 2, 1, 0}};
   const int num_shapes = (int)(sizeof(shapes) / sizeof(shapes[0]));
   for (int si = 0; si < num_shapes; si++) {
-    const int h = shapes[si].h, w = shapes[si].w, ic = shapes[si].ic, k = shapes[si].k;
+    const int h = shapes[si].h, w = shapes[si].w, ic = shapes[si].ic, kh = shapes[si].kh, kw = shapes[si].kw;
     srand(1);
     nn_t *nn = nn_init();
     add(nn, LAYER_TYPE_INPUT, ic * h * w, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
-    cnn_t c = {(uint16_t)h, (uint16_t)w, (uint8_t)ic, (uint8_t)shapes[si].oc, (uint8_t)k,
-               (uint8_t)shapes[si].stride, (uint8_t)shapes[si].pad, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
+    cnn_t c = {(uint16_t)h, (uint16_t)w, (uint8_t)ic, (uint8_t)shapes[si].oc, (uint8_t)kh, (uint8_t)kw,
+               (uint8_t)shapes[si].sh, (uint8_t)shapes[si].sw, (uint8_t)shapes[si].ph, (uint8_t)shapes[si].pw,
+               NN_INIT_HE, NN_INIT_HE, 0, 0};
     add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &c);
     add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
     const cnn_t *cc = nn->config[1];
     for (int o = 0; o < cc->out_channels; o++)
       nn->bias[1][o] = 0.3f * sinf((float)o);
-    float in[3 * 9 * 9];
+    float in[3 * 9 * 9]; // the largest shape: 192 floats
     for (int i = 0; i < ic * h * w; i++)
       in[i] = sinf(1.7f * (float)i);
     nn_predict(nn, in);
@@ -1866,40 +1910,44 @@ static void check_cnn_float(void)
         for (int ox = 0; ox < cc->out_w; ox++) {
           double want = nn->bias[1][oc];
           for (int c_in = 0; c_in < ic; c_in++)
-            for (int ky = 0; ky < k; ky++)
-              for (int kx = 0; kx < k; kx++) {
-                const int y = oy * cc->stride - cc->padding + ky, x = ox * cc->stride - cc->padding + kx;
+            for (int ky = 0; ky < kh; ky++)
+              for (int kx = 0; kx < kw; kx++) {
+                const int y = oy * cc->stride_h - cc->padding_h + ky, x = ox * cc->stride_w - cc->padding_w + kx;
                 if (y >= 0 && y < h && x >= 0 && x < w)
-                  want += (double)in[(c_in * h + y) * w + x] * nn->weight[1][((oc * ic + c_in) * k + ky) * k + kx];
+                  want += (double)in[(c_in * h + y) * w + x] * nn->weight[1][((oc * ic + c_in) * kh + ky) * kw + kx];
               }
           const double got = nn->preact[1][(oc * cc->out_h + oy) * cc->out_w + ox];
           const float err = (float)(fabs(got - want) / (1.0 + fabs(want)));
           worst = err > worst || err != err ? err : worst;
         }
-    CHECK(worst <= 1e-5f, "float cnn %dx%dx%d -> %d channels, kernel %d, stride %d, padding %d: %g away from the convolution",
-          h, w, ic, shapes[si].oc, k, shapes[si].stride, shapes[si].pad, (double)worst);
+    CHECK(worst <= 1e-5f,
+          "float cnn %dx%dx%d -> %d channels, kernel %dx%d, stride %dx%d, padding %dx%d: %g away from the convolution", h,
+          w, ic, shapes[si].oc, kh, kw, shapes[si].sh, shapes[si].sw, shapes[si].ph, shapes[si].pw, (double)worst);
     nn_free(nn);
   }
 }
 
 // Float POOL layers against pooling written out directly: MIN, MAX and
-// AVG, each 2x2 with stride 2 (nn.c's own loop for that) and 1, and 3x3
-// with stride 2, over two channels.
+// AVG, each 2x2 with stride 2 (nn.c's own loop for that) and 1, 3x3 with
+// stride 2, and rectangular: 1x2 with stride 1x2, 2x3 with stride 1x2,
+// and 3x1 with stride 2x1, over two channels.
 static void check_pool_float(void)
 {
-  static const int shapes[3][2] = {{2, 2}, {2, 1}, {3, 2}};
+  // Window height and width, then stride down and along.
+  static const int shapes[][4] = {{2, 2, 2, 2}, {2, 2, 1, 1}, {3, 3, 2, 2}, {1, 2, 1, 2}, {2, 3, 1, 2}, {3, 1, 2, 1}};
+  const int num_shapes = (int)(sizeof(shapes) / sizeof(shapes[0]));
   static const pooling_type_t types[3] = {POOLING_TYPE_MIN, POOLING_TYPE_MAX, POOLING_TYPE_AVG};
   static const char *names[3] = {"MIN", "MAX", "AVG"};
   enum { H = 7, W = 7, C = 2 };
   float in[C * H * W];
   for (int i = 0; i < C * H * W; i++)
     in[i] = sinf(1.7f * (float)i);
-  for (int si = 0; si < 3; si++)
+  for (int si = 0; si < num_shapes; si++)
     for (int ti = 0; ti < 3; ti++) {
-      const int k = shapes[si][0], stride = shapes[si][1];
+      const int kh = shapes[si][0], kw = shapes[si][1], sh = shapes[si][2], sw = shapes[si][3];
       nn_t *nn = nn_init();
       add(nn, LAYER_TYPE_INPUT, C * H * W, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
-      pool_t p = {H, W, C, (uint8_t)k, (uint8_t)stride, types[ti], 0, 0};
+      pool_t p = {H, W, C, (uint8_t)kh, (uint8_t)kw, (uint8_t)sh, (uint8_t)sw, types[ti], 0, 0};
       add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &p);
       add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
       nn_predict(nn, in);
@@ -1909,22 +1957,22 @@ static void check_pool_float(void)
         for (int oy = 0; oy < pc->out_h; oy++)
           for (int ox = 0; ox < pc->out_w; ox++) {
             double want = types[ti] == POOLING_TYPE_MIN ? INFINITY : types[ti] == POOLING_TYPE_MAX ? -INFINITY : 0.0;
-            for (int ky = 0; ky < k; ky++)
-              for (int kx = 0; kx < k; kx++) {
-                const double v = in[(c * H + oy * stride + ky) * W + ox * stride + kx];
+            for (int ky = 0; ky < kh; ky++)
+              for (int kx = 0; kx < kw; kx++) {
+                const double v = in[(c * H + oy * sh + ky) * W + ox * sw + kx];
                 if (types[ti] == POOLING_TYPE_MIN)
                   want = fmin(want, v);
                 else if (types[ti] == POOLING_TYPE_MAX)
                   want = fmax(want, v);
                 else
-                  want += v / (k * k);
+                  want += v / (kh * kw);
               }
             const double got = nn->neuron[1][(c * pc->out_h + oy) * pc->out_w + ox];
             if (!(fabs(got - want) <= 1e-6))
               wrong++;
           }
-      CHECK(pc->out_h == (H - k) / stride + 1 && pc->out_w == (W - k) / stride + 1 && wrong == 0,
-            "%s pool %dx%d, stride %d: %d outputs aren't their window's", names[ti], k, k, stride, wrong);
+      CHECK(pc->out_h == (H - kh) / sh + 1 && pc->out_w == (W - kw) / sw + 1 && wrong == 0,
+            "%s pool %dx%d, stride %dx%d: %d outputs aren't their window's", names[ti], kh, kw, sh, sw, wrong);
       nn_free(nn);
     }
 }
@@ -1935,9 +1983,9 @@ static nn_t *cnn_stride_model(void)
 {
   nn_t *nn = nn_init();
   add(nn, LAYER_TYPE_INPUT, 2 * 7 * 7, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
-  cnn_t cnn = {7, 7, 2, 3, 3, 2, 1, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  cnn_t cnn = {7, 7, 2, 3, 3, 3, 2, 2, 1, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
   add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_RELU, &cnn);
-  cnn_t cnn2 = {4, 4, 3, 2, 3, 2, 2, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  cnn_t cnn2 = {4, 4, 3, 2, 3, 3, 2, 2, 2, 2, NN_INIT_HE, NN_INIT_HE, 0, 0};
   add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_GELU, &cnn2);
   add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
   return nn;

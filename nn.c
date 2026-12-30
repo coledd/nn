@@ -550,26 +550,17 @@ static nn_error_t nn_check_layer_shape(uint32_t layer_type, int64_t width, const
     const cnn_t *c = (const cnn_t *)config;
     if (c == NULL)
       return NN_ERROR_INVALID_CONFIG;
-    // dilation is accepted and round-tripped through save/load, but neither
-    // the output-size formula below nor nn_conv2d()'s actual convolution
-    // loop implements it -- silently accepting a non-default value would
-    // produce a different (and wrong, from the caller's expectation) result
-    // instead of what was asked for. Reject rather than silently ignore,
-    // until it's genuinely implemented.
-    if (c->dilation != 1) {
-      fprintf(stderr, "%s: CNN dilation is not implemented (got dilation=%u; only dilation=1 is supported)\n", who, c->dilation);
+    if (c->in_h == 0 || c->in_w == 0 || c->in_channels == 0 || c->out_channels == 0 || c->kernel_h == 0 ||
+        c->kernel_w == 0 || c->stride_h == 0 || c->stride_w == 0) {
+      fprintf(stderr, "%s: CNN in_h, in_w, in_channels, out_channels, kernel_h, kernel_w, stride_h, and stride_w must all be at least 1\n", who);
       return NN_ERROR_INVALID_CONFIG;
     }
-    if (c->in_h == 0 || c->in_w == 0 || c->in_channels == 0 || c->out_channels == 0 || c->kernel_size == 0 || c->stride == 0) {
-      fprintf(stderr, "%s: CNN in_h, in_w, in_channels, out_channels, kernel_size, and stride must all be at least 1\n", who);
-      return NN_ERROR_INVALID_CONFIG;
-    }
-    // Padding must leave at least one valid output position in each spatial
+    // The padded input must hold the kernel at least once in each
     // dimension, or the output-size formula below underflows.
-    if ((int)c->in_h + 2 * (int)c->padding < (int)c->kernel_size ||
-        (int)c->in_w + 2 * (int)c->padding < (int)c->kernel_size) {
-      fprintf(stderr, "%s: CNN padding too large for kernel_size/input dims (in_h=%u, in_w=%u, kernel_size=%u, padding=%u)\n",
-              who, c->in_h, c->in_w, c->kernel_size, c->padding);
+    if ((int)c->in_h + 2 * (int)c->padding_h < (int)c->kernel_h ||
+        (int)c->in_w + 2 * (int)c->padding_w < (int)c->kernel_w) {
+      fprintf(stderr, "%s: CNN kernel larger than its padded input (in_h=%u, in_w=%u, kernel_h=%u, kernel_w=%u, padding_h=%u, padding_w=%u)\n",
+              who, c->in_h, c->in_w, c->kernel_h, c->kernel_w, c->padding_h, c->padding_w);
       return NN_ERROR_INVALID_CONFIG;
     }
     if (!has_prev || (uint64_t)c->in_h * c->in_w * c->in_channels != prev_width) {
@@ -577,8 +568,8 @@ static nn_error_t nn_check_layer_shape(uint32_t layer_type, int64_t width, const
               who, c->in_h, c->in_w, c->in_channels, has_prev ? prev_width : 0);
       return NN_ERROR_INVALID_CONFIG;
     }
-    *out_w = ((c->in_w + 2 * c->padding - c->kernel_size) / c->stride) + 1;
-    *out_h = ((c->in_h + 2 * c->padding - c->kernel_size) / c->stride) + 1;
+    *out_w = ((c->in_w + 2 * c->padding_w - c->kernel_w) / c->stride_w) + 1;
+    *out_h = ((c->in_h + 2 * c->padding_h - c->kernel_h) / c->stride_h) + 1;
     uint64_t w = (uint64_t)c->out_channels * (uint64_t)*out_w * (uint64_t)*out_h;
     // out_w/out_h are cached in uint16_t fields
     if (*out_w > UINT16_MAX || *out_h > UINT16_MAX || w > NN_MAX_LAYER_WIDTH) {
@@ -590,8 +581,9 @@ static nn_error_t nn_check_layer_shape(uint32_t layer_type, int64_t width, const
     const pool_t *p = (const pool_t *)config;
     if (p == NULL)
       return NN_ERROR_INVALID_CONFIG;
-    if (p->channels == 0 || p->pool_size == 0 || p->stride == 0 || p->in_h < p->pool_size || p->in_w < p->pool_size) {
-      fprintf(stderr, "%s: POOL channels, pool_size, and stride must be at least 1, and pool_size at most in_h and in_w\n", who);
+    if (p->channels == 0 || p->pool_h == 0 || p->pool_w == 0 || p->stride_h == 0 || p->stride_w == 0 ||
+        p->in_h < p->pool_h || p->in_w < p->pool_w) {
+      fprintf(stderr, "%s: POOL channels, pool_h, pool_w, stride_h, and stride_w must be at least 1, pool_h at most in_h, and pool_w at most in_w\n", who);
       return NN_ERROR_INVALID_CONFIG;
     }
     if (p->pooling_type != POOLING_TYPE_MIN && p->pooling_type != POOLING_TYPE_MAX && p->pooling_type != POOLING_TYPE_AVG) {
@@ -603,8 +595,8 @@ static nn_error_t nn_check_layer_shape(uint32_t layer_type, int64_t width, const
               who, p->in_h, p->in_w, p->channels, has_prev ? prev_width : 0);
       return NN_ERROR_INVALID_CONFIG;
     }
-    *out_w = ((p->in_w - p->pool_size) / p->stride) + 1;
-    *out_h = ((p->in_h - p->pool_size) / p->stride) + 1;
+    *out_w = ((p->in_w - p->pool_w) / p->stride_w) + 1;
+    *out_h = ((p->in_h - p->pool_h) / p->stride_h) + 1;
     // Never larger than the input, which already matched prev_width.
     *width_out = (uint32_t)p->channels * (uint32_t)*out_w * (uint32_t)*out_h;
   } else if (layer_type == LAYER_TYPE_DROPOUT) {
@@ -673,7 +665,7 @@ static void nn_layer_shape(uint32_t layer_type, uint64_t width, uint64_t prev_wi
   if (layer_type == LAYER_TYPE_CNN) {
     const cnn_t *c = (const cnn_t *)config;
     *rows = (uint64_t)c->out_channels * c->in_channels;
-    *row_len = (uint64_t)c->kernel_size * c->kernel_size;
+    *row_len = (uint64_t)c->kernel_h * c->kernel_w;
     *bias_count = c->out_channels;
   } else if (layer_type == LAYER_TYPE_RNN) {
     *rows = width;
@@ -724,7 +716,7 @@ static uint64_t nn_layer_param_count(const nn_t *nn, uint32_t layer_type, int64_
 }
 
 // A layer's weights, as a set of "rows": for a CNN layer a row is a kernel
-// (out_channels * in_channels of them, row_len = kernel_size^2 wide), with
+// (out_channels * in_channels of them, row_len = kernel_h * kernel_w wide), with
 // bias_count = out_channels; for FC/OUTPUT layers a row is a neuron
 // (width[L] of them, row_len = width[L-1] wide), with bias_count =
 // width[L]. An RNN layer's row is also one neuron (width[L] of them), but
@@ -752,7 +744,7 @@ static void quantized_layer_shape(nn_t *nn, int L, int *rows, int *row_len, int 
 // `groups` scales, each for `group_len` consecutive weights. The rows of
 // quantized_layer_shape(), except in a CNN layer, where one scale covers
 // an output channel's kernels, for every input channel (in_channels *
-// kernel_size^2 weights, already consecutive), so that a convolution can
+// kernel_h * kernel_w weights, already consecutive), so that a convolution can
 // sum across input channels in integers.
 static void quantized_scale_shape(nn_t *nn, int L, int *groups, int *group_len)
 {
@@ -852,9 +844,9 @@ static bool nn_int8_layer_type(uint8_t layer_type)
 // padding (see nn_quantize_padded()): none without padding.
 static size_t nn_conv_padded_len(const cnn_t *cnn)
 {
-  if (!cnn->padding)
+  if (!cnn->padding_h && !cnn->padding_w)
     return 0;
-  return (size_t)cnn->in_channels * (cnn->in_h + 2 * cnn->padding) * (cnn->in_w + 2 * cnn->padding);
+  return (size_t)cnn->in_channels * (cnn->in_h + 2 * cnn->padding_h) * (cnn->in_w + 2 * cnn->padding_w);
 }
 
 // The bytes of nn->input_quantized an 8-bit layer L uses: its inputs (for
@@ -1272,15 +1264,17 @@ static void nn_batch_apply(nn_t *nn, float rate)
 // activation function of its own -- preact[layer] simply mirrors neuron[layer]
 // so the generic activation-derivative machinery in nn_train() (with
 // nn->activation[layer] set to ACTIVATION_FUNCTION_TYPE_LINEAR) is a no-op.
-// One pooling layer's forward pass, with its pooling type and window size
-// as constants where nn_pool_forward() can make them so: a 2x2 max pool
-// took 107 cycles an output on a Cortex-M33 with both read from the layer
-// and a switch on the type per output. The windows are read in the same
-// order as ever, so the outputs and winners are the same.
-static NN_ALWAYS_INLINE void nn_pool_forward_k(nn_t *nn, int layer, const pooling_type_t type, const int psize)
+// One pooling layer's forward pass, with its pooling type and window
+// height and width (ph by pw) as constants where nn_pool_forward() can
+// make them so: a 2x2 max pool took 107 cycles an output on a Cortex-M33
+// with all three read from the layer and a switch on the type per output.
+// The windows are read in the same order as ever, so the outputs and
+// winners are the same.
+static NN_ALWAYS_INLINE void nn_pool_forward_k(nn_t *nn, int layer, const pooling_type_t type, const int ph,
+                                               const int pw)
 {
   const pool_t *pool = nn->config[layer];
-  const int channels = pool->channels, stride = pool->stride, in_w = pool->in_w;
+  const int channels = pool->channels, stride_h = pool->stride_h, stride_w = pool->stride_w, in_w = pool->in_w;
   const int x_out = pool->out_w, y_out = pool->out_h;
   const int plane_in = in_w * pool->in_h;
   const float *in = nn->neuron[layer - 1];
@@ -1292,14 +1286,14 @@ static NN_ALWAYS_INLINE void nn_pool_forward_k(nn_t *nn, int layer, const poolin
     for (int oy = 0; oy < y_out; ++oy) {
       for (int ox = 0; ox < x_out; ++ox, ++oidx) {
         // The window's first input, and its index in the previous layer.
-        const int first = c * plane_in + oy * stride * in_w + ox * stride;
+        const int first = c * plane_in + oy * stride_h * in_w + ox * stride_w;
         const float *win = in + first;
         float result = 0.0f;
         int winner = -1;
         if (type == POOLING_TYPE_MAX || type == POOLING_TYPE_MIN) {
           float best = type == POOLING_TYPE_MAX ? -FLT_MAX : FLT_MAX;
-          for (int ky = 0; ky < psize; ++ky) {
-            for (int kx = 0; kx < psize; ++kx) {
+          for (int ky = 0; ky < ph; ++ky) {
+            for (int kx = 0; kx < pw; ++kx) {
               const float v = win[ky * in_w + kx];
               if (type == POOLING_TYPE_MAX ? v > best : v < best) {
                 best = v;
@@ -1310,10 +1304,10 @@ static NN_ALWAYS_INLINE void nn_pool_forward_k(nn_t *nn, int layer, const poolin
           result = best;
         } else if (type == POOLING_TYPE_AVG) {
           float sum = 0.0f;
-          for (int ky = 0; ky < psize; ++ky)
-            for (int kx = 0; kx < psize; ++kx)
+          for (int ky = 0; ky < ph; ++ky)
+            for (int kx = 0; kx < pw; ++kx)
               sum += win[ky * in_w + kx];
-          result = sum / (float)(psize * psize);
+          result = sum / (float)(ph * pw);
         }
         out[oidx] = result;
         pre[oidx] = result;
@@ -1400,32 +1394,33 @@ void nn_pool_forward(nn_t *nn, int layer)
     fprintf(stderr, "pool2d: inconsistent shape (channels=%d, plane_out=%d, width[%d]=%" PRIu32 ")\n", channels, plane_out, layer, nn->width[layer]);
     return;
   }
-  const int psize = pool->pool_size;
+  const int ph = pool->pool_h, pw = pool->pool_w;
+  const bool square2 = ph == 2 && pw == 2, stride2 = pool->stride_h == 2 && pool->stride_w == 2;
   switch (pool->pooling_type) {
     case POOLING_TYPE_MAX:
-      if (psize == 2 && pool->stride == 2)
+      if (square2 && stride2)
         nn_pool_forward_2x2(nn, layer, POOLING_TYPE_MAX);
-      else if (psize == 2)
-        nn_pool_forward_k(nn, layer, POOLING_TYPE_MAX, 2);
+      else if (square2)
+        nn_pool_forward_k(nn, layer, POOLING_TYPE_MAX, 2, 2);
       else
-        nn_pool_forward_k(nn, layer, POOLING_TYPE_MAX, psize);
+        nn_pool_forward_k(nn, layer, POOLING_TYPE_MAX, ph, pw);
       break;
     case POOLING_TYPE_MIN:
-      if (psize == 2 && pool->stride == 2)
+      if (square2 && stride2)
         nn_pool_forward_2x2(nn, layer, POOLING_TYPE_MIN);
-      else if (psize == 2)
-        nn_pool_forward_k(nn, layer, POOLING_TYPE_MIN, 2);
+      else if (square2)
+        nn_pool_forward_k(nn, layer, POOLING_TYPE_MIN, 2, 2);
       else
-        nn_pool_forward_k(nn, layer, POOLING_TYPE_MIN, psize);
+        nn_pool_forward_k(nn, layer, POOLING_TYPE_MIN, ph, pw);
       break;
     case POOLING_TYPE_AVG:
       // Not with a constant 2: gcc's -Ofast then adds the four in another
       // order, which rounds differently.
-      nn_pool_forward_k(nn, layer, POOLING_TYPE_AVG, psize);
+      nn_pool_forward_k(nn, layer, POOLING_TYPE_AVG, ph, pw);
       break;
     case POOLING_TYPE_NONE:
     default:
-      nn_pool_forward_k(nn, layer, POOLING_TYPE_NONE, psize);
+      nn_pool_forward_k(nn, layer, POOLING_TYPE_NONE, ph, pw);
       break;
   }
 }
@@ -1440,8 +1435,8 @@ static void nn_pool_backward(nn_t *nn, int layer, float *grad_in)
 {
   pool_t *pool = nn->config[layer];
   const int channels = pool->channels;
-  const int psize = pool->pool_size;
-  const int stride = pool->stride;
+  const int ph = pool->pool_h, pw = pool->pool_w;
+  const int stride_h = pool->stride_h, stride_w = pool->stride_w;
   const int x_out = pool->out_w;
   const int y_out = pool->out_h;
   const int plane_out = x_out * y_out;
@@ -1451,9 +1446,9 @@ static void nn_pool_backward(nn_t *nn, int layer, float *grad_in)
 
   for (int c = 0; c < channels; ++c) {
     for (int oy = 0; oy < y_out; ++oy) {
-      const int in_y = oy * stride;
+      const int in_y = oy * stride_h;
       for (int ox = 0; ox < x_out; ++ox) {
-        const int in_x = ox * stride;
+        const int in_x = ox * stride_w;
         const int oidx = c * plane_out + oy * x_out + ox;
         const float g = loss[oidx];
         switch (pool->pooling_type) {
@@ -1462,9 +1457,9 @@ static void nn_pool_backward(nn_t *nn, int layer, float *grad_in)
             grad_in[argmax[oidx]] += g;
             break;
           case POOLING_TYPE_AVG: {
-            const float share = g / (float)(psize * psize);
-            for (int ky = 0; ky < psize; ++ky)
-              for (int kx = 0; kx < psize; ++kx)
+            const float share = g / (float)(ph * pw);
+            for (int ky = 0; ky < ph; ++ky)
+              for (int kx = 0; kx < pw; ++kx)
                 grad_in[c * plane_in + (in_y + ky) * pool->in_w + (in_x + kx)] += share;
             break;
           }
@@ -1641,7 +1636,7 @@ static float *nn_conv_scratch(nn_t *nn, size_t len)
 // output: each tap is one loop over the whole grid, long enough for
 // vector instructions however narrow the layer, where the row loops
 // above run one output row at a time (6 wide, say, under one 8-float
-// vector). The grid's last kernel_size - 1 columns aren't outputs; n is
+// vector). The grid's last kernel_w - 1 columns aren't outputs; n is
 // the grid up to and including the last output.
 typedef struct {
   int pw, pplane, grid, n;
@@ -1650,8 +1645,8 @@ typedef struct {
 static nn_conv_grid_t nn_conv_grid(const cnn_t *cnn)
 {
   nn_conv_grid_t g;
-  g.pw = cnn->in_w + 2 * cnn->padding;
-  g.pplane = g.pw * (cnn->in_h + 2 * cnn->padding);
+  g.pw = cnn->in_w + 2 * cnn->padding_w;
+  g.pplane = g.pw * (cnn->in_h + 2 * cnn->padding_h);
   g.grid = cnn->out_h * g.pw;
   g.n = (cnn->out_h - 1) * g.pw + cnn->out_w;
   return g;
@@ -1722,14 +1717,16 @@ static NN_ALWAYS_INLINE void nn_conv_grid_row1(float *restrict g, const float *r
 
 // Kernel row ky of input channel ic, for output channels oc on (nb of
 // them, 4 or 1), into their sums on the grid: see nn_conv_grid_row4().
+// K is the kernel's width, the layer's kernel_w.
 static NN_ALWAYS_INLINE void nn_conv_grid_row(const nn_t *nn, int layer, const nn_conv_grid_t *g, float *sums,
                                               const float *base, int oc, int nb, int ic, int ky, const int K)
 {
-  const int in_c = ((const cnn_t *)nn->config[layer])->in_channels;
+  const cnn_t *cnn = nn->config[layer];
+  const int in_c = cnn->in_channels, row_len = cnn->kernel_h * K;
   float w[4 * 5]; // K is 3 or 5
   for (int b = 0; b < nb; ++b)
     for (int kx = 0; kx < K; ++kx)
-      w[b * K + kx] = nn->weight[layer][((oc + b) * in_c + ic) * K * K + ky * K + kx];
+      w[b * K + kx] = nn->weight[layer][((oc + b) * in_c + ic) * row_len + ky * K + kx];
   const float *src = base + ky * g->pw;
   if (nb == 4)
     nn_conv_grid_row4(sums, sums + g->grid, sums + 2 * g->grid, sums + 3 * g->grid, src, w, g->n, K);
@@ -1748,10 +1745,11 @@ static NN_ALWAYS_INLINE void nn_conv_grid_row(const nn_t *nn, int layer, const n
 static bool nn_conv2d_padded(nn_t *nn, int layer)
 {
   const cnn_t *cnn = nn->config[layer];
-  if (cnn->stride != 1)
+  if (cnn->stride_h != 1 || cnn->stride_w != 1)
     return false;
-  const int in_c = cnn->in_channels, out_c = cnn->out_channels, k = cnn->kernel_size, p = cnn->padding;
-  const int x_out = cnn->out_w, y_out = cnn->out_h, plane_out = x_out * y_out, row_len = k * k;
+  const int in_c = cnn->in_channels, out_c = cnn->out_channels, kh = cnn->kernel_h, kw = cnn->kernel_w;
+  const int pad_h = cnn->padding_h, pad_w = cnn->padding_w;
+  const int x_out = cnn->out_w, y_out = cnn->out_h, plane_out = x_out * y_out, row_len = kh * kw;
   const nn_conv_grid_t g = nn_conv_grid(cnn);
   float *padded = nn_conv_scratch(nn, (size_t)in_c * g.pplane + 4 * (size_t)g.grid);
   if (!padded)
@@ -1760,7 +1758,7 @@ static bool nn_conv2d_padded(nn_t *nn, int layer)
   memset(padded, 0, (size_t)in_c * g.pplane * sizeof(float));
   for (int ic = 0; ic < in_c; ++ic)
     for (int y = 0; y < cnn->in_h; ++y)
-      memcpy(padded + (size_t)ic * g.pplane + (y + p) * g.pw + p,
+      memcpy(padded + (size_t)ic * g.pplane + (y + pad_h) * g.pw + pad_w,
              nn->neuron[layer - 1] + ((size_t)ic * cnn->in_h + y) * cnn->in_w, cnn->in_w * sizeof(float));
   // Output channels 4 at a time (the last few 1 at a time), as in the row
   // loops: see nn_conv_fwd4().
@@ -1773,22 +1771,22 @@ static bool nn_conv2d_padded(nn_t *nn, int layer)
     }
     for (int ic = 0; ic < in_c; ++ic) {
       const float *base = padded + (size_t)ic * g.pplane;
-      for (int ky = 0; ky < k; ++ky) {
+      for (int ky = 0; ky < kh; ++ky) {
 #if NN_CONV_FMA
-        // A 3x3 or 5x5 kernel's rows fused (see nn_conv_grid_row4()).
-        if (k == 3) {
+        // A kernel 3 or 5 wide has its rows fused (see nn_conv_grid_row4()).
+        if (kw == 3) {
           nn_conv_grid_row(nn, layer, &g, sums, base, oc, nb, ic, ky, 3);
           continue;
         }
-        if (k == 5) {
+        if (kw == 5) {
           nn_conv_grid_row(nn, layer, &g, sums, base, oc, nb, ic, ky, 5);
           continue;
         }
 #endif
-        for (int kx = 0; kx < k; ++kx) {
+        for (int kx = 0; kx < kw; ++kx) {
           float w[4];
           for (int b = 0; b < nb; ++b)
-            w[b] = nn->weight[layer][((oc + b) * in_c + ic) * row_len + ky * k + kx];
+            w[b] = nn->weight[layer][((oc + b) * in_c + ic) * row_len + ky * kw + kx];
           const float *src = base + ky * g.pw + kx;
           if (nb == 4)
             nn_conv_grid_fwd4(sums, sums + g.grid, sums + 2 * g.grid, sums + 3 * g.grid, src, w, g.n);
@@ -1817,13 +1815,14 @@ static NN_ALWAYS_INLINE void nn_conv_grid_back4(float *restrict d, const float *
     d[o] += w0 * l0[o] + w1 * l1[o] + w2 * l2[o] + w3 * l3[o];
 }
 
-// A 3x3 kernel row's three taps of the input gradient at once: d[o], for
-// o in [0, n + 2), gets tap 0's sum over b of w[b * 3] * l_b[o], then tap
-// 1's of w[b * 3 + 1] * l_b[o - 1], then tap 2's -- the same terms in the
-// same order as nn_conv_grid_back4() at d, d + 1 and d + 2, but with d[o]
-// kept in a register between them instead of stored and loaded again:
-// 1.1x to 2.2x faster on the examples' 3x3 layers. (On a 5x5 row, the
-// 20 weights crowd out the sums, and it was slower than a tap at a time.)
+// A row of a kernel 3 wide (3x3, or 1x3, say): its three taps of the
+// input gradient at once: d[o], for o in [0, n + 2), gets tap 0's sum
+// over b of w[b * 3] * l_b[o], then tap 1's of w[b * 3 + 1] *
+// l_b[o - 1], then tap 2's -- the same terms in the same order as
+// nn_conv_grid_back4() at d, d + 1 and d + 2, but with d[o] kept in a
+// register between them instead of stored and loaded again: 1.1x to
+// 2.2x faster on the examples' 3x3 layers. (On a 5x5 row, the 20
+// weights crowd out the sums, and it was slower than a tap at a time.)
 // l_b[-1] and l_b[-2] must be zeros: the previous channel's extra grid
 // columns, or for the first, the two kept before it. Not inlined: inside
 // nn_conv_backward() its 12 weights and loss pointers didn't fit in the
@@ -1863,7 +1862,7 @@ static NN_ALWAYS_INLINE void nn_conv_grid_back1_row3(float *restrict d, const fl
 // nn_conv_backward() for a stride-1 layer, on the padded grid (see
 // nn_conv_grid()): the loss goes onto the grid with its extra columns
 // zero, and each tap adds into a padded copy of the input gradient (a
-// 3x3 kernel's a row of three taps at a time), whose interior is then
+// kernel 3 wide a row of three taps at a time), whose interior is then
 // added into grad_in. Each input's gradient gets the same terms in the
 // same order as from the row loops (the zeros add nothing), so the same
 // results, but for the sign of a zero. Returns
@@ -1872,10 +1871,11 @@ static NN_ALWAYS_INLINE void nn_conv_grid_back1_row3(float *restrict d, const fl
 static bool nn_conv_backward_padded(nn_t *nn, int layer, float *grad_in)
 {
   const cnn_t *cnn = nn->config[layer];
-  if (cnn->stride != 1)
+  if (cnn->stride_h != 1 || cnn->stride_w != 1)
     return false;
-  const int in_c = cnn->in_channels, out_c = cnn->out_channels, k = cnn->kernel_size, p = cnn->padding;
-  const int x_out = cnn->out_w, y_out = cnn->out_h, plane_out = x_out * y_out, row_len = k * k;
+  const int in_c = cnn->in_channels, out_c = cnn->out_channels, kh = cnn->kernel_h, kw = cnn->kernel_w;
+  const int pad_h = cnn->padding_h, pad_w = cnn->padding_w;
+  const int x_out = cnn->out_w, y_out = cnn->out_h, plane_out = x_out * y_out, row_len = kh * kw;
   const nn_conv_grid_t g = nn_conv_grid(cnn);
   // The loss's grid follows two zeros, for nn_conv_grid_back4_row3().
   const size_t len = 2 + (size_t)out_c * g.grid + (size_t)in_c * g.pplane;
@@ -1895,12 +1895,12 @@ static bool nn_conv_backward_padded(nn_t *nn, int layer, float *grad_in)
     const float *l = lp + (size_t)oc * g.grid;
     for (int ic = 0; ic < in_c; ++ic) {
       float *dst = gp + (size_t)ic * g.pplane;
-      if (k == 3) {
-        for (int ky = 0; ky < 3; ++ky) {
+      if (kw == 3) {
+        for (int ky = 0; ky < kh; ++ky) {
           float w[4 * 3];
           for (int b = 0; b < nb; ++b)
             for (int kx = 0; kx < 3; ++kx)
-              w[b * 3 + kx] = nn->weight[layer][((oc + b) * in_c + ic) * 9 + ky * 3 + kx];
+              w[b * 3 + kx] = nn->weight[layer][((oc + b) * in_c + ic) * row_len + ky * 3 + kx];
           float *d = dst + ky * g.pw;
           if (nb == 4)
             nn_conv_grid_back4_row3(d, l, l + g.grid, l + 2 * g.grid, l + 3 * g.grid, w, g.n);
@@ -1909,11 +1909,11 @@ static bool nn_conv_backward_padded(nn_t *nn, int layer, float *grad_in)
         }
         continue;
       }
-      for (int ky = 0; ky < k; ++ky)
-        for (int kx = 0; kx < k; ++kx) {
+      for (int ky = 0; ky < kh; ++ky)
+        for (int kx = 0; kx < kw; ++kx) {
           float w[4];
           for (int b = 0; b < nb; ++b)
-            w[b] = nn->weight[layer][((oc + b) * in_c + ic) * row_len + ky * k + kx];
+            w[b] = nn->weight[layer][((oc + b) * in_c + ic) * row_len + ky * kw + kx];
           float *d = dst + ky * g.pw + kx;
           if (nb == 4)
             nn_conv_grid_back4(d, l, l + g.grid, l + 2 * g.grid, l + 3 * g.grid, w, g.n);
@@ -1926,7 +1926,7 @@ static bool nn_conv_backward_padded(nn_t *nn, int layer, float *grad_in)
   for (int ic = 0; ic < in_c; ++ic)
     for (int y = 0; y < cnn->in_h; ++y) {
       float *dst = grad_in + ((size_t)ic * cnn->in_h + y) * cnn->in_w;
-      const float *src = gp + (size_t)ic * g.pplane + (y + p) * g.pw + p;
+      const float *src = gp + (size_t)ic * g.pplane + (y + pad_h) * g.pw + pad_w;
       for (int x = 0; x < cnn->in_w; ++x)
         dst[x] += src[x];
     }
@@ -1964,10 +1964,11 @@ static NN_ALWAYS_INLINE void nn_conv_grid_wgrad4(float *sum, const float *restri
 static bool nn_conv_wgrad_padded(nn_t *nn, int layer)
 {
   const cnn_t *cnn = nn->config[layer];
-  if (cnn->stride != 1)
+  if (cnn->stride_h != 1 || cnn->stride_w != 1)
     return false;
-  const int in_c = cnn->in_channels, out_c = cnn->out_channels, k = cnn->kernel_size, p = cnn->padding;
-  const int x_out = cnn->out_w, y_out = cnn->out_h, plane_out = x_out * y_out, row_len = k * k;
+  const int in_c = cnn->in_channels, out_c = cnn->out_channels, kh = cnn->kernel_h, kw = cnn->kernel_w;
+  const int pad_h = cnn->padding_h, pad_w = cnn->padding_w;
+  const int x_out = cnn->out_w, y_out = cnn->out_h, plane_out = x_out * y_out, row_len = kh * kw;
   const nn_conv_grid_t g = nn_conv_grid(cnn);
   float *padded = nn_conv_scratch(nn, (size_t)in_c * g.pplane + (size_t)out_c * g.grid);
   if (!padded)
@@ -1976,7 +1977,7 @@ static bool nn_conv_wgrad_padded(nn_t *nn, int layer)
   memset(padded, 0, ((size_t)in_c * g.pplane + (size_t)out_c * g.grid) * sizeof(float));
   for (int ic = 0; ic < in_c; ++ic)
     for (int y = 0; y < cnn->in_h; ++y)
-      memcpy(padded + (size_t)ic * g.pplane + (y + p) * g.pw + p,
+      memcpy(padded + (size_t)ic * g.pplane + (y + pad_h) * g.pw + pad_w,
              nn->neuron[layer - 1] + ((size_t)ic * cnn->in_h + y) * cnn->in_w, cnn->in_w * sizeof(float));
   for (int oc = 0; oc < out_c; ++oc)
     for (int oy = 0; oy < y_out; ++oy)
@@ -1989,8 +1990,8 @@ static bool nn_conv_wgrad_padded(nn_t *nn, int layer)
     const float *l = lp + (size_t)oc * g.grid;
     for (int ic = 0; ic < in_c; ++ic) {
       const float *base = padded + (size_t)ic * g.pplane;
-      for (int ky = 0; ky < k; ++ky)
-        for (int kx = 0; kx < k; ++kx) {
+      for (int ky = 0; ky < kh; ++ky)
+        for (int kx = 0; kx < kw; ++kx) {
           const float *src = base + ky * g.pw + kx;
           float sum[4];
           if (nb == 4)
@@ -1998,7 +1999,7 @@ static bool nn_conv_wgrad_padded(nn_t *nn, int layer)
           else
             sum[0] = nn_conv_wgrad1(l, src, g.n, 1);
           for (int b = 0; b < nb; ++b)
-            nn->weight_adj[layer][((oc + b) * in_c + ic) * row_len + ky * k + kx] = sum[b];
+            nn->weight_adj[layer][((oc + b) * in_c + ic) * row_len + ky * kw + kx] = sum[b];
         }
     }
     oc += nb;
@@ -2021,43 +2022,45 @@ static void nn_conv_backward(nn_t *nn, int layer, float *grad_in)
   cnn_t *cnn = nn->config[layer];
   const int in_c = cnn->in_channels;
   const int out_c = cnn->out_channels;
-  const int ksize = cnn->kernel_size;
+  const int kh = cnn->kernel_h, kw = cnn->kernel_w;
+  const int stride_h = cnn->stride_h, stride_w = cnn->stride_w;
+  const int pad_h = cnn->padding_h, pad_w = cnn->padding_w;
   const int x_out = cnn->out_w;
   const int y_out = cnn->out_h;
   const int plane_out = x_out * y_out;
   const int in_plane = cnn->in_w * cnn->in_h;
-  const int row_len = ksize * ksize;
+  const int row_len = kh * kw;
 
 #if NN_CONV_ROWS
   if (nn_conv_backward_padded(nn, layer, grad_in))
     return;
   // Another stride (or no scratch space): output channels 4 at a time
   // (the last few 1 at a time); see nn_conv_back4().
-  const int stride = cnn->stride;
   for (int oc = 0; oc < out_c;) {
     const int nb = out_c - oc >= 4 ? 4 : 1;
     const float *loss = nn->loss[layer] + oc * plane_out;
     for (int ic = 0; ic < in_c; ++ic) {
       float *dst_base = grad_in + ic * in_plane;
-      for (int ky = 0; ky < ksize; ++ky) {
+      for (int ky = 0; ky < kh; ++ky) {
         int oy_lo, oy_hi;
-        nn_conv_tap_range(ky, stride, cnn->padding, cnn->in_h, y_out, &oy_lo, &oy_hi);
-        for (int kx = 0; kx < ksize; ++kx) {
+        nn_conv_tap_range(ky, stride_h, pad_h, cnn->in_h, y_out, &oy_lo, &oy_hi);
+        for (int kx = 0; kx < kw; ++kx) {
           int ox_lo, ox_hi;
-          nn_conv_tap_range(kx, stride, cnn->padding, cnn->in_w, x_out, &ox_lo, &ox_hi);
+          nn_conv_tap_range(kx, stride_w, pad_w, cnn->in_w, x_out, &ox_lo, &ox_hi);
           float w[4];
           for (int b = 0; b < nb; ++b)
-            w[b] = nn->weight[layer][((oc + b) * in_c + ic) * row_len + ky * ksize + kx];
-          const int n = ox_hi - ox_lo, in_x = ox_lo * stride - cnn->padding + kx;
+            w[b] = nn->weight[layer][((oc + b) * in_c + ic) * row_len + ky * kw + kx];
+          const int n = ox_hi - ox_lo, in_x = ox_lo * stride_w - pad_w + kx;
           for (int oy = oy_lo; oy < oy_hi; ++oy) {
             // Where this tap's input is for output row oy, from column
             // ox_lo on.
-            float *drow = dst_base + (oy * stride - cnn->padding + ky) * cnn->in_w + in_x;
+            float *drow = dst_base + (oy * stride_h - pad_h + ky) * cnn->in_w + in_x;
             const float *lrow = loss + oy * x_out + ox_lo;
             if (nb == 4)
-              nn_conv_back4(drow, lrow, lrow + plane_out, lrow + 2 * plane_out, lrow + 3 * plane_out, w, n, stride);
+              nn_conv_back4(drow, lrow, lrow + plane_out, lrow + 2 * plane_out, lrow + 3 * plane_out, w, n,
+                            stride_w);
             else
-              nn_conv_back1(drow, lrow, w[0], n, stride);
+              nn_conv_back1(drow, lrow, w[0], n, stride_w);
           }
         }
       }
@@ -2068,20 +2071,20 @@ static void nn_conv_backward(nn_t *nn, int layer, float *grad_in)
   for (int oc = 0; oc < out_c; ++oc) {
     const float *loss = nn->loss[layer] + oc * plane_out;
     for (int oy = 0; oy < y_out; ++oy) {
-      const int in_y0 = oy * cnn->stride - cnn->padding;
+      const int in_y0 = oy * stride_h - pad_h;
       const int ky_start = in_y0 < 0 ? -in_y0 : 0;
-      const int ky_end = (in_y0 + ksize > cnn->in_h) ? (cnn->in_h - in_y0) : ksize;
+      const int ky_end = (in_y0 + kh > cnn->in_h) ? (cnn->in_h - in_y0) : kh;
       for (int ox = 0; ox < x_out; ++ox) {
-        const int in_x0 = ox * cnn->stride - cnn->padding;
+        const int in_x0 = ox * stride_w - pad_w;
         const int kx_start = in_x0 < 0 ? -in_x0 : 0;
-        const int kx_end = (in_x0 + ksize > cnn->in_w) ? (cnn->in_w - in_x0) : ksize;
+        const int kx_end = (in_x0 + kw > cnn->in_w) ? (cnn->in_w - in_x0) : kw;
         const float delta = loss[oy * x_out + ox];
         for (int ic = 0; ic < in_c; ++ic) {
           const float *kptr = nn->weight[layer] + (oc * in_c + ic) * row_len;
           float *dst_base = grad_in + ic * in_plane;
           for (int ky = ky_start; ky < ky_end; ++ky) {
             float *drow = dst_base + (in_y0 + ky) * cnn->in_w + in_x0;
-            const float *wrow = kptr + ky * ksize;
+            const float *wrow = kptr + ky * kw;
             for (int kx = kx_start; kx < kx_end; ++kx)
               drow[kx] += delta * wrow[kx];
           }
@@ -2536,7 +2539,7 @@ static void nn_clip_gradient(nn_t *nn)
       const cnn_t *cnn = nn->config[layer];
       const int plane = cnn->out_w * cnn->out_h;
       norm2 += nn_sum_squares(nn->weight_adj[layer], (size_t)cnn->out_channels * cnn->in_channels *
-                                                         cnn->kernel_size * cnn->kernel_size);
+                                                         cnn->kernel_h * cnn->kernel_w);
       for (int c = 0; c < cnn->out_channels; c++) {
         double db = 0.0;
         for (int k = 0; k < plane; k++)
@@ -2567,7 +2570,7 @@ static void nn_clip_gradient(nn_t *nn)
     const size_t in = nn->width[layer - 1], out = nn->width[layer];
     if (type == LAYER_TYPE_CNN) {
       const cnn_t *cnn = nn->config[layer];
-      nn_scale(nn->weight_adj[layer], (size_t)cnn->out_channels * cnn->in_channels * cnn->kernel_size * cnn->kernel_size,
+      nn_scale(nn->weight_adj[layer], (size_t)cnn->out_channels * cnn->in_channels * cnn->kernel_h * cnn->kernel_w,
                factor);
       nn_scale(nn->loss[layer], (size_t)cnn->out_channels * cnn->out_w * cnn->out_h, factor);
     } else if (type == LAYER_TYPE_RNN || type == LAYER_TYPE_LSTM || type == LAYER_TYPE_GRU) {
@@ -3599,7 +3602,7 @@ nn_error_t nn_add_layer(nn_t *nn, layer_type_t layer_type, int width, int activa
     } else {
       // CNN, FC, OUTPUT, and RNN layers all store weight/weight_adj as one
       // flat, row-major buffer of rows*row_len elements: a "row" is a kernel
-      // for CNN layers (row_len = kernel_size^2, one bias per output
+      // for CNN layers (row_len = kernel_h * kernel_w, one bias per output
       // channel), a neuron for FC/OUTPUT layers (row_len = previous layer's
       // width, one bias per neuron), or a neuron for RNN layers (row_len =
       // previous layer's width + this layer's own width, one bias per
@@ -4095,7 +4098,9 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
       cnn_t *cnn = nn->config[i];
       int in_c   = cnn->in_channels;
       int out_c  = cnn->out_channels;
-      int ksize  = cnn->kernel_size;
+      const int kh = cnn->kernel_h, kw = cnn->kernel_w;
+      const int stride_h = cnn->stride_h, stride_w = cnn->stride_w;
+      const int pad_h = cnn->padding_h, pad_w = cnn->padding_w;
       int x_out  = cnn->out_w;
       int y_out  = cnn->out_h;
       int plane_out = x_out * y_out;
@@ -4104,7 +4109,6 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
       if (!nn_conv_wgrad_padded(nn, i)) {
         // Another stride (or no scratch space): output channels 4 at a time
         // (the last few 1 at a time); see nn_conv_wgrad4().
-        const int stride = cnn->stride;
         for (int oc = 0; oc < out_c;) {
           const int nb = out_c - oc >= 4 ? 4 : 1;
           const float *loss = nn->loss[i] + oc * plane_out;
@@ -4114,25 +4118,25 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
             // over the outputs whose input is real, not padding (a padding
             // tap multiplied an implicit zero in the forward pass, so adds
             // nothing; see nn_conv_tap_range()).
-            for (int ky = 0; ky < ksize; ++ky) {
+            for (int ky = 0; ky < kh; ++ky) {
               int oy_lo, oy_hi;
-              nn_conv_tap_range(ky, stride, cnn->padding, cnn->in_h, y_out, &oy_lo, &oy_hi);
-              for (int kx = 0; kx < ksize; ++kx) {
+              nn_conv_tap_range(ky, stride_h, pad_h, cnn->in_h, y_out, &oy_lo, &oy_hi);
+              for (int kx = 0; kx < kw; ++kx) {
                 int ox_lo, ox_hi;
-                nn_conv_tap_range(kx, stride, cnn->padding, cnn->in_w, x_out, &ox_lo, &ox_hi);
-                const int n = ox_hi - ox_lo, in_x = ox_lo * stride - cnn->padding + kx;
+                nn_conv_tap_range(kx, stride_w, pad_w, cnn->in_w, x_out, &ox_lo, &ox_hi);
+                const int n = ox_hi - ox_lo, in_x = ox_lo * stride_w - pad_w + kx;
                 float sum[4] = {0.0f, 0.0f, 0.0f, 0.0f};
                 for (int oy = oy_lo; oy < oy_hi; ++oy) {
-                  const float *src = base + (oy * stride - cnn->padding + ky) * cnn->in_w + in_x;
+                  const float *src = base + (oy * stride_h - pad_h + ky) * cnn->in_w + in_x;
                   const float *lrow = loss + oy * x_out + ox_lo;
                   if (nb == 4)
                     nn_conv_wgrad4(sum, lrow, lrow + plane_out, lrow + 2 * plane_out, lrow + 3 * plane_out, src, n,
-                                   stride);
+                                   stride_w);
                   else
-                    sum[0] += nn_conv_wgrad1(lrow, src, n, stride);
+                    sum[0] += nn_conv_wgrad1(lrow, src, n, stride_w);
                 }
                 for (int b = 0; b < nb; ++b)
-                  nn->weight_adj[i][((oc + b) * in_c + ic) * ksize * ksize + ky * ksize + kx] = sum[b];
+                  nn->weight_adj[i][((oc + b) * in_c + ic) * kh * kw + ky * kw + kx] = sum[b];
               }
             }
           }
@@ -4142,8 +4146,8 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
 #else
       for (int oc = 0; oc < out_c; ++oc) {
         for (int ic = 0; ic < in_c; ++ic) {
-          float *adj = nn->weight_adj[i] + (oc * in_c + ic) * ksize * ksize;
-          memset(adj, 0, ksize * ksize * sizeof(float));
+          float *adj = nn->weight_adj[i] + (oc * in_c + ic) * kh * kw;
+          memset(adj, 0, kh * kw * sizeof(float));
           const float *base = nn->neuron[i - 1] + ic * in_plane;
           for (int oy = 0; oy < y_out; ++oy) {
             // Clip the kernel-tap range to the sub-window that overlaps a
@@ -4151,18 +4155,18 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
             // nn_conv2d()/nn_conv_backward() -- a tap outside this range
             // multiplied an implicit zero (padding) during the forward
             // pass, and so contributes nothing to this weight's gradient.
-            int in_y0 = oy * cnn->stride - cnn->padding;
+            int in_y0 = oy * stride_h - pad_h;
             int ky_start = in_y0 < 0 ? -in_y0 : 0;
-            int ky_end = (in_y0 + ksize > cnn->in_h) ? (cnn->in_h - in_y0) : ksize;
+            int ky_end = (in_y0 + kh > cnn->in_h) ? (cnn->in_h - in_y0) : kh;
             for (int ox = 0; ox < x_out; ++ox) {
-              int in_x0 = ox * cnn->stride - cnn->padding;
+              int in_x0 = ox * stride_w - pad_w;
               int kx_start = in_x0 < 0 ? -in_x0 : 0;
-              int kx_end = (in_x0 + ksize > cnn->in_w) ? (cnn->in_w - in_x0) : ksize;
+              int kx_end = (in_x0 + kw > cnn->in_w) ? (cnn->in_w - in_x0) : kw;
               float delta = nn->loss[i][oc * plane_out + oy * x_out + ox];
               for (int ky = ky_start; ky < ky_end; ++ky) {
                 const float *src = base + (in_y0 + ky) * cnn->in_w + in_x0;
                 for (int kx = kx_start; kx < kx_end; ++kx) {
-                  adj[ky * ksize + kx] += delta * src[kx];
+                  adj[ky * kw + kx] += delta * src[kx];
                 }
               }
             }
@@ -4305,7 +4309,7 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
     if (nn->layer_type[i] == LAYER_TYPE_CNN) {
       cnn_t *cnn = nn->config[i];
       int kernels = cnn->out_channels * cnn->in_channels;
-      int k_elems = cnn->kernel_size * cnn->kernel_size;
+      int k_elems = cnn->kernel_h * cnn->kernel_w;
       int total = kernels * k_elems;
       nn_param_update(nn, i, false, nn->weight_adj[i], total, rate);
     } else if (nn->layer_type[i] == LAYER_TYPE_POOL || nn->layer_type[i] == LAYER_TYPE_DROPOUT) {
@@ -4647,7 +4651,9 @@ nn_t *nn_load_model_ascii(const char *path)
     memset(&dtmp, 0, sizeof(dtmp));
     void *cptr = NULL;
     if (layer_type == LAYER_TYPE_CNN) {
-      if (fscanf(file, " %hu %hu %hhu %hhu %hhu %hhu %hhu %hhu", &ctmp.in_h, &ctmp.in_w, &ctmp.in_channels, &ctmp.out_channels, &ctmp.kernel_size, &ctmp.stride, &ctmp.padding, &ctmp.dilation) != 8) {
+      if (fscanf(file, " %hu %hu %hhu %hhu %hhu %hhu %hhu %hhu %hhu %hhu", &ctmp.in_h, &ctmp.in_w, &ctmp.in_channels,
+                 &ctmp.out_channels, &ctmp.kernel_h, &ctmp.kernel_w, &ctmp.stride_h, &ctmp.stride_w, &ctmp.padding_h,
+                 &ctmp.padding_w) != 10) {
         fclose(file);
         nn_free(nn);
         return NULL;
@@ -4657,7 +4663,8 @@ nn_t *nn_load_model_ascii(const char *path)
       w = 0;
     } else if (layer_type == LAYER_TYPE_POOL) {
       int pt;
-      if (fscanf(file, " %hu %hu %hhu %hhu %hhu %d", &ptmp.in_h, &ptmp.in_w, &ptmp.channels, &ptmp.pool_size, &ptmp.stride, &pt) != 6) {
+      if (fscanf(file, " %hu %hu %hhu %hhu %hhu %hhu %hhu %d", &ptmp.in_h, &ptmp.in_w, &ptmp.channels, &ptmp.pool_h,
+                 &ptmp.pool_w, &ptmp.stride_h, &ptmp.stride_w, &pt) != 8) {
         fclose(file);
         nn_free(nn);
         return NULL;
@@ -4709,7 +4716,7 @@ nn_t *nn_load_model_ascii(const char *path)
       if (nn->layer_type[layer] == LAYER_TYPE_CNN) {
         cnn_t *c = nn->config[layer];
         int kernels = c->out_channels * c->in_channels;
-        int k_elems = c->kernel_size * c->kernel_size;
+        int k_elems = c->kernel_h * c->kernel_w;
         // Extra dummy line that the saver emits before the kernels
         if (fscanf(file, "%f\n", &dummy_scale) != 1)
           goto cleanup_float;
@@ -4945,10 +4952,10 @@ static bool nn_reader_obtain(nn_reader_t *r, void **out, size_t n, bool copy)
 // enum one byte, and cnn_t 16 bytes rather than x86's 24 -- so a file that
 // stored the struct raw could only be read by a build with the same enum
 // size, and its gaps held whatever the caller's stack did. These offsets
-// are x86's layout, so files written there before still load everywhere.
-// Both sizes are multiples of 4, as the inplace format needs.
+// are x86's layout. Both sizes are multiples of 4, as the inplace format
+// needs.
 #define NN_CNN_FILE_SIZE 24
-#define NN_POOL_FILE_SIZE 16
+#define NN_POOL_FILE_SIZE 20
 
 static void nn_put_u16(uint8_t *at, uint16_t v) { memcpy(at, &v, sizeof(v)); }
 static void nn_put_u32(uint8_t *at, uint32_t v) { memcpy(at, &v, sizeof(v)); }
@@ -4962,10 +4969,12 @@ static void nn_cnn_to_file(const cnn_t *c, uint8_t out[NN_CNN_FILE_SIZE])
   nn_put_u16(out + 2, c->in_w);
   out[4] = c->in_channels;
   out[5] = c->out_channels;
-  out[6] = c->kernel_size;
-  out[7] = c->stride;
-  out[8] = c->padding;
-  out[9] = c->dilation;
+  out[6] = c->kernel_h;
+  out[7] = c->kernel_w;
+  out[8] = c->stride_h;
+  out[9] = c->stride_w;
+  out[10] = c->padding_h;
+  out[11] = c->padding_w;
   nn_put_u32(out + 12, (uint32_t)c->weight_init);
   nn_put_u32(out + 16, (uint32_t)c->bias_init);
   nn_put_u16(out + 20, c->out_h);
@@ -4984,10 +4993,12 @@ static bool nn_cnn_from_file(const uint8_t in[NN_CNN_FILE_SIZE], cnn_t *c)
   c->in_w = nn_get_u16(in + 2);
   c->in_channels = in[4];
   c->out_channels = in[5];
-  c->kernel_size = in[6];
-  c->stride = in[7];
-  c->padding = in[8];
-  c->dilation = in[9];
+  c->kernel_h = in[6];
+  c->kernel_w = in[7];
+  c->stride_h = in[8];
+  c->stride_w = in[9];
+  c->padding_h = in[10];
+  c->padding_w = in[11];
   c->weight_init = (nn_init_t)weight_init;
   c->bias_init = (nn_init_t)bias_init;
   c->out_h = nn_get_u16(in + 20);
@@ -5001,27 +5012,31 @@ static void nn_pool_to_file(const pool_t *p, uint8_t out[NN_POOL_FILE_SIZE])
   nn_put_u16(out + 0, p->in_h);
   nn_put_u16(out + 2, p->in_w);
   out[4] = p->channels;
-  out[5] = p->pool_size;
-  out[6] = p->stride;
-  nn_put_u32(out + 8, (uint32_t)p->pooling_type);
-  nn_put_u16(out + 12, p->out_h);
-  nn_put_u16(out + 14, p->out_w);
+  out[5] = p->pool_h;
+  out[6] = p->pool_w;
+  out[7] = p->stride_h;
+  out[8] = p->stride_w;
+  nn_put_u32(out + 12, (uint32_t)p->pooling_type);
+  nn_put_u16(out + 16, p->out_h);
+  nn_put_u16(out + 18, p->out_w);
 }
 
 static bool nn_pool_from_file(const uint8_t in[NN_POOL_FILE_SIZE], pool_t *p)
 {
-  const uint32_t pooling_type = nn_get_u32(in + 8);
+  const uint32_t pooling_type = nn_get_u32(in + 12);
   if (pooling_type > UINT8_MAX)
     return false;
   memset(p, 0, sizeof(*p));
   p->in_h = nn_get_u16(in + 0);
   p->in_w = nn_get_u16(in + 2);
   p->channels = in[4];
-  p->pool_size = in[5];
-  p->stride = in[6];
+  p->pool_h = in[5];
+  p->pool_w = in[6];
+  p->stride_h = in[7];
+  p->stride_w = in[8];
   p->pooling_type = (pooling_type_t)pooling_type;
-  p->out_h = nn_get_u16(in + 12);
-  p->out_w = nn_get_u16(in + 14);
+  p->out_h = nn_get_u16(in + 16);
+  p->out_w = nn_get_u16(in + 18);
   return true;
 }
 
@@ -5112,7 +5127,7 @@ static nn_t *nn_load_model_binary_impl(nn_reader_t *r)
       if (nn->layer_type[L] == LAYER_TYPE_CNN) {
         cnn_t *c = nn->config[L];
         int kernels = c->out_channels * c->in_channels;
-        int k_elems = c->kernel_size * c->kernel_size;
+        int k_elems = c->kernel_h * c->kernel_w;
         for (int k = 0; k < kernels; ++k) {
           // per-kernel weight-scale placeholder
           if (!nn_reader_read(r, &dummy, sizeof(dummy)))
@@ -5861,10 +5876,12 @@ nn_error_t nn_save_model_ascii(nn_t *nn, const char *path)
     fprintf(file, "%d %" PRId32 " %d", nn->layer_type[i], nn->width[i], nn->activation[i]);
     if (nn->layer_type[i] == LAYER_TYPE_CNN) {
       cnn_t *c = nn->config[i];
-      fprintf(file, " %d %d %d %d %d %d %d %d", c->in_h, c->in_w, c->in_channels, c->out_channels, c->kernel_size, c->stride, c->padding, c->dilation);
+      fprintf(file, " %d %d %d %d %d %d %d %d %d %d", c->in_h, c->in_w, c->in_channels, c->out_channels, c->kernel_h,
+              c->kernel_w, c->stride_h, c->stride_w, c->padding_h, c->padding_w);
     } else if (nn->layer_type[i] == LAYER_TYPE_POOL) {
       pool_t *p = nn->config[i];
-      fprintf(file, " %d %d %d %d %d %d", p->in_h, p->in_w, p->channels, p->pool_size, p->stride, (int)p->pooling_type);
+      fprintf(file, " %d %d %d %d %d %d %d %d", p->in_h, p->in_w, p->channels, p->pool_h, p->pool_w, p->stride_h,
+              p->stride_w, (int)p->pooling_type);
     } else if (nn->layer_type[i] == LAYER_TYPE_DROPOUT) {
       dropout_t *d = nn->config[i];
       fprintf(file, " %.9g", (double)d->rate);
@@ -5880,7 +5897,7 @@ nn_error_t nn_save_model_ascii(nn_t *nn, const char *path)
       if (nn->layer_type[layer] == LAYER_TYPE_CNN) {
         cnn_t *c = nn->config[layer];
         int kernels = c->out_channels * c->in_channels;
-        int k_elems = c->kernel_size * c->kernel_size;
+        int k_elems = c->kernel_h * c->kernel_w;
         // A second placeholder, then each kernel's placeholder and its k²
         // weights
         fprintf(file, "0\n");
@@ -5989,7 +6006,7 @@ nn_error_t nn_save_model_binary(nn_t *nn, const char *path)
       if (nn->layer_type[L] == LAYER_TYPE_CNN) {
         cnn_t *c = nn->config[L];
         int kernels = c->out_channels * c->in_channels;
-        int k_elems = c->kernel_size * c->kernel_size;
+        int k_elems = c->kernel_h * c->kernel_w;
         for (int k = 0; k < kernels; ++k) {
           float weight_scale = 0.0f;
           fwrite(&weight_scale, sizeof(weight_scale), 1, file);
@@ -6452,15 +6469,15 @@ bool nn_prune_lightest_neuron(nn_t *nn)
 
 // nn_quantize_inputs() for a CNN layer with padding: its inputs x
 // (in_channels planes of in_h x in_w) quantized the same way, into qp,
-// each plane with a border of `padding` bytes of the zero point, which
-// stands for 0, around it: (in_h + 2 padding) x (in_w + 2 padding) bytes
-// a channel. Then every receptive field lies wholly inside qp, and
+// each plane with a border of the zero point, which stands for 0, around
+// it, padding_h bytes above and below and padding_w left and right:
+// (in_h + 2 padding_h) x (in_w + 2 padding_w) bytes a channel. Then every receptive field lies wholly inside qp, and
 // nn_conv_field() copies it without checking each byte for the border,
 // which on a Cortex-M33 made a field touching it over 4 times slower
 // than one inside. Returns the scale, and the zero point in *zero_point.
 static float nn_quantize_padded(const cnn_t *cnn, const float *x, uint8_t *qp, int32_t *zero_point)
 {
-    const int p = cnn->padding, in_w = cnn->in_w, pw = in_w + 2 * p;
+    const int ph = cnn->padding_h, p = cnn->padding_w, in_w = cnn->in_w, pw = in_w + 2 * p;
     float scale, inv;
     if (!nn_quantize_range(x, cnn->in_channels * cnn->in_h * in_w, &scale, &inv, zero_point)) {
         memset(qp, 0, nn_conv_padded_len(cnn)); // every q 0, and the zero point too
@@ -6469,7 +6486,7 @@ static float nn_quantize_padded(const cnn_t *cnn, const float *x, uint8_t *qp, i
     const int32_t z = *zero_point;
     const uint8_t pad = (uint8_t)z;
     for (int ic = 0; ic < cnn->in_channels; ++ic) {
-        for (int t = 0; t < p * pw; ++t)
+        for (int t = 0; t < ph * pw; ++t)
             *qp++ = pad; // the top border
         for (int y = 0; y < cnn->in_h; ++y, x += in_w) {
             for (int t = 0; t < p; ++t)
@@ -6479,7 +6496,7 @@ static float nn_quantize_padded(const cnn_t *cnn, const float *x, uint8_t *qp, i
             for (int t = 0; t < p; ++t)
                 *qp++ = pad;
         }
-        for (int t = 0; t < p * pw; ++t)
+        for (int t = 0; t < ph * pw; ++t)
             *qp++ = pad; // the bottom border
     }
     return scale;
@@ -6488,20 +6505,20 @@ static float nn_quantize_padded(const cnn_t *cnn, const float *x, uint8_t *qp, i
 // Copies output pixel (oy, ox)'s receptive field from a CNN layer's
 // padded quantized inputs qp (see nn_quantize_padded(); with no padding, the
 // inputs themselves) into `field`, contiguous, in the weights' own order:
-// every input channel's kernel_size^2 window. The rows are a few bytes
-// each (5, for a 5x5 kernel), too short for memcpy(): on a Cortex-M33 its
-// calls took 66 cycles a row. So each row copies 4 bytes at a time, then
-// the rest. k is the kernel size, a constant where nn_conv_field() below
-// can make it one, so that a row's copy is a load and store or two rather
-// than a loop.
+// every input channel's kernel_h x kernel_w window. The rows are a few
+// bytes each (5, for a 5x5 kernel), too short for memcpy(): on a
+// Cortex-M33 its calls took 66 cycles a row. So each row copies 4 bytes at
+// a time, then the rest. kh and k are the kernel's height and width,
+// constants where nn_conv_field() below can make them so, so that a row's
+// copy is a load and store or two rather than a loop.
 static NN_ALWAYS_INLINE void nn_conv_field_k(const cnn_t *cnn, const uint8_t *qp, uint8_t *field, int oy, int ox,
-                                             const int k)
+                                             const int kh, const int k)
 {
-    const int pw = cnn->in_w + 2 * cnn->padding, pplane = (cnn->in_h + 2 * cnn->padding) * pw;
-    const uint8_t *src = qp + oy * cnn->stride * pw + ox * cnn->stride;
+    const int pw = cnn->in_w + 2 * cnn->padding_w, pplane = (cnn->in_h + 2 * cnn->padding_h) * pw;
+    const uint8_t *src = qp + oy * cnn->stride_h * pw + ox * cnn->stride_w;
     for (int ic = 0; ic < cnn->in_channels; ++ic, src += pplane) {
         const uint8_t *row = src;
-        for (int ky = 0; ky < k; ++ky, row += pw, field += k) {
+        for (int ky = 0; ky < kh; ++ky, row += pw, field += k) {
             int kx = 0;
             for (; kx + 4 <= k; kx += 4) {
                 uint32_t v;
@@ -6515,13 +6532,24 @@ static NN_ALWAYS_INLINE void nn_conv_field_k(const cnn_t *cnn, const uint8_t *qp
 }
 
 // nn_conv_field_k() with a constant kernel size for the common ones: 2
-// to 3 times faster on a Cortex-M33 than with a variable one.
+// to 3 times faster on a Cortex-M33 than with a variable one. A square
+// 3x3 or 5x5 kernel gets both constant, another 3 or 5 wide (a 1x5 kernel
+// of a 1-D convolution, say) its width.
 static NN_ALWAYS_INLINE void nn_conv_field(const cnn_t *cnn, const uint8_t *qp, uint8_t *field, int oy, int ox)
 {
-    switch (cnn->kernel_size) {
-        case 3: nn_conv_field_k(cnn, qp, field, oy, ox, 3); break;
-        case 5: nn_conv_field_k(cnn, qp, field, oy, ox, 5); break;
-        default: nn_conv_field_k(cnn, qp, field, oy, ox, cnn->kernel_size); break;
+    const int kh = cnn->kernel_h, kw = cnn->kernel_w;
+    if (kw == 3) {
+        if (kh == 3)
+            nn_conv_field_k(cnn, qp, field, oy, ox, 3, 3);
+        else
+            nn_conv_field_k(cnn, qp, field, oy, ox, kh, 3);
+    } else if (kw == 5) {
+        if (kh == 5)
+            nn_conv_field_k(cnn, qp, field, oy, ox, 5, 5);
+        else
+            nn_conv_field_k(cnn, qp, field, oy, ox, kh, 5);
+    } else {
+        nn_conv_field_k(cnn, qp, field, oy, ox, kh, kw);
     }
 }
 
@@ -6668,7 +6696,9 @@ void nn_conv2d(nn_t *nn, int layer)
     const int y_out = cnn->out_h;
     const int plane_out = y_out * x_out;
     const int out_c = cnn->out_channels;
-    const int row_len = cnn->kernel_size * cnn->kernel_size; // flat weight buffer stride per kernel
+    const int kh = cnn->kernel_h, kw = cnn->kernel_w;
+    const int stride_h = cnn->stride_h, stride_w = cnn->stride_w, pad_h = cnn->padding_h, pad_w = cnn->padding_w;
+    const int row_len = kh * kw; // flat weight buffer stride per kernel
     // Sanity‑check shapes
     if ((in_c <= 0) || (out_c <= 0) ||
         ((uint32_t)out_c * plane_out != nn->width[layer])) {
@@ -6687,15 +6717,15 @@ void nn_conv2d(nn_t *nn, int layer)
     // loop to just the sub-range that lands on a real input pixel -- taps
     // outside that range multiply an implicit zero (the padding) and are
     // simply skipped rather than read. With padding == 0 this range is
-    // always the full [0, kernel_size), so the loop bodies below are
+    // always the full [0, kernel_h) (and [0, kernel_w)), so the loop bodies below are
     // identical to the pre-padding behavior in that case.
     if (nn->quantized) {
         // 8-bit inputs by 8-bit weights (see nn_quantize() in nn.h): the
         // layer's inputs are quantized once, with one scale and zero point.
         // Then, for each output pixel, its receptive field -- every input
-        // channel's kernel_size^2 window, in the weights' own order -- is
+        // channel's kernel_h x kernel_w window, in the weights' own order -- is
         // copied into `field`, contiguous, so that each output channel is
-        // one integer dot product over in_c * kernel_size^2 bytes. A
+        // one integer dot product over in_c * kernel_h * kernel_w bytes. A
         // padding tap gets the zero point, which stands for 0, so the zero
         // point correction below, by the full weight sum, holds there too.
         // With padding, the inputs are quantized into a plane with a
@@ -6706,7 +6736,7 @@ void nn_conv2d(nn_t *nn, int layer)
         int32_t zero_point;
         float in_scale;
         uint8_t *field;
-        if (cnn->padding) {
+        if (pad_h || pad_w) {
             in_scale = nn_quantize_padded(cnn, nn->neuron[layer - 1], nn->input_quantized, &zero_point);
             field = nn->input_quantized + nn_conv_padded_len(cnn);
         } else {
@@ -6761,7 +6791,6 @@ void nn_conv2d(nn_t *nn, int layer)
         // (see NN_CONV_ROWS). The sums build up in preact. Output channels
         // go 4 at a time (the last few 1 at a time), so each input read
         // serves 4 of them: see nn_conv_fwd4().
-        const int k = cnn->kernel_size, stride = cnn->stride;
         for (int oc = 0; oc < out_c;) {
             const int nb = out_c - oc >= 4 ? 4 : 1;
             float *pre = nn->preact[layer] + oc * plane_out;
@@ -6772,26 +6801,26 @@ void nn_conv2d(nn_t *nn, int layer)
             }
             for (int ic = 0; ic < in_c; ++ic) {
                 const float *base = nn->neuron[layer - 1] + ic * cnn->in_h * cnn->in_w;
-                for (int ky = 0; ky < k; ++ky) {
+                for (int ky = 0; ky < kh; ++ky) {
                     int oy_lo, oy_hi;
-                    nn_conv_tap_range(ky, stride, cnn->padding, cnn->in_h, y_out, &oy_lo, &oy_hi);
-                    for (int kx = 0; kx < k; ++kx) {
+                    nn_conv_tap_range(ky, stride_h, pad_h, cnn->in_h, y_out, &oy_lo, &oy_hi);
+                    for (int kx = 0; kx < kw; ++kx) {
                         int ox_lo, ox_hi;
-                        nn_conv_tap_range(kx, stride, cnn->padding, cnn->in_w, x_out, &ox_lo, &ox_hi);
+                        nn_conv_tap_range(kx, stride_w, pad_w, cnn->in_w, x_out, &ox_lo, &ox_hi);
                         float w[4];
                         for (int b = 0; b < nb; ++b)
-                            w[b] = nn->weight[layer][((oc + b) * in_c + ic) * row_len + ky * k + kx];
-                        const int n = ox_hi - ox_lo, in_x = ox_lo * stride - cnn->padding + kx;
+                            w[b] = nn->weight[layer][((oc + b) * in_c + ic) * row_len + ky * kw + kx];
+                        const int n = ox_hi - ox_lo, in_x = ox_lo * stride_w - pad_w + kx;
                         for (int oy = oy_lo; oy < oy_hi; ++oy) {
                             // Where this tap's input is for output row oy,
                             // from column ox_lo on.
-                            const float *src = base + (oy * stride - cnn->padding + ky) * cnn->in_w + in_x;
+                            const float *src = base + (oy * stride_h - pad_h + ky) * cnn->in_w + in_x;
                             float *out = pre + oy * x_out + ox_lo;
                             if (nb == 4)
                                 nn_conv_fwd4(out, out + plane_out, out + 2 * plane_out, out + 3 * plane_out, src, w,
-                                             n, stride);
+                                             n, stride_w);
                             else
-                                nn_conv_fwd1(out, src, w[0], n, stride);
+                                nn_conv_fwd1(out, src, w[0], n, stride_w);
                         }
                     }
                 }
@@ -6804,20 +6833,20 @@ void nn_conv2d(nn_t *nn, int layer)
             const float bias = nn->bias[layer][oc];
             float *pre = nn->preact[layer] + oc * plane_out;
             for (int oy = 0; oy < y_out; ++oy) {
-                const int in_y0 = oy * cnn->stride - cnn->padding;
+                const int in_y0 = oy * stride_h - pad_h;
                 const int ky_start = in_y0 < 0 ? -in_y0 : 0;
-                const int ky_end = (in_y0 + cnn->kernel_size > cnn->in_h) ? (cnn->in_h - in_y0) : cnn->kernel_size;
+                const int ky_end = (in_y0 + kh > cnn->in_h) ? (cnn->in_h - in_y0) : kh;
                 for (int ox = 0; ox < x_out; ++ox) {
-                    const int in_x0 = ox * cnn->stride - cnn->padding;
+                    const int in_x0 = ox * stride_w - pad_w;
                     const int kx_start = in_x0 < 0 ? -in_x0 : 0;
-                    const int kx_end = (in_x0 + cnn->kernel_size > cnn->in_w) ? (cnn->in_w - in_x0) : cnn->kernel_size;
+                    const int kx_end = (in_x0 + kw > cnn->in_w) ? (cnn->in_w - in_x0) : kw;
                     float sum = 0.0f;
                     for (int ic = 0; ic < in_c; ++ic) {
                         const float *base = nn->neuron[layer - 1] + ic * cnn->in_h * cnn->in_w;
                         const float *kptr = nn->weight[layer] + (oc * in_c + ic) * row_len;
                         for (int ky = ky_start; ky < ky_end; ++ky) {
                             const float *sptr = base + (in_y0 + ky) * cnn->in_w + in_x0;
-                            const float *wrow = kptr + ky * cnn->kernel_size;
+                            const float *wrow = kptr + ky * kw;
                             for (int kx = kx_start; kx < kx_end; ++kx)
                                 sum += sptr[kx] * wrow[kx];
                         }

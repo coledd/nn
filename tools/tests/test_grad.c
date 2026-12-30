@@ -60,7 +60,7 @@ static void shape(const nn_t *nn, int L, size_t *weights, size_t *biases)
   switch (nn->layer_type[L]) {
     case LAYER_TYPE_CNN: {
       const cnn_t *c = nn->config[L];
-      *weights = (size_t)c->out_channels * c->in_channels * c->kernel_size * c->kernel_size;
+      *weights = (size_t)c->out_channels * c->in_channels * c->kernel_h * c->kernel_w;
       *biases = c->out_channels;
       break;
     }
@@ -306,14 +306,13 @@ static void check_cnn(void)
     srand(1);
     nn_t *nn = nn_init();
     add(nn, LAYER_TYPE_INPUT, 2 * 7 * 7, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
-    // Padding with stride 2, then neither. (Dilation isn't implemented:
-    // nn_add_layer() takes only 1.) 5 output channels each: nn.c's row
-    // loops take them 4 at a time, then 1 (see NN_CONV_ROWS).
-    cnn_t c1 = {7, 7, 2, 5, 3, 2, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+    // Padding with stride 2, then neither. 5 output channels each: nn.c's
+    // row loops take them 4 at a time, then 1 (see NN_CONV_ROWS).
+    cnn_t c1 = {7, 7, 2, 5, 3, 3, 2, 2, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
     add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &c1);
-    cnn_t c2 = {4, 4, 5, 5, 2, 1, 0, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+    cnn_t c2 = {4, 4, 5, 5, 2, 2, 1, 1, 0, 0, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
     add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_SIGMOID, &c2);
-    pool_t p = {3, 3, 5, 2, 1, pt == 2 ? POOLING_TYPE_MIN : pt ? POOLING_TYPE_AVG : POOLING_TYPE_MAX, 0, 0};
+    pool_t p = {3, 3, 5, 2, 2, 1, 1, pt == 2 ? POOLING_TYPE_MIN : pt ? POOLING_TYPE_AVG : POOLING_TYPE_MAX, 0, 0};
     add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &p);
     add(nn, LAYER_TYPE_OUTPUT, 3, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
     sequence_t s = make_sequence(nn, 1, 1, false);
@@ -321,24 +320,27 @@ static void check_cnn(void)
     nn_free(nn);
   }
   // Each pooling type over a CNN's 7x7 output, 2x2 with stride 2 (nn.c's
-  // own loop for that) and 1, and 3x3 with stride 2.
-  static const int pool_shapes[3][2] = {{2, 2}, {2, 1}, {3, 2}};
+  // own loop for that) and 1, 3x3 with stride 2, and rectangular: 1x3
+  // with stride 1x2 and 3x2 with stride 2x1. Window height and width, then
+  // stride down and along.
+  static const int pool_shapes[][4] = {{2, 2, 2, 2}, {2, 2, 1, 1}, {3, 3, 2, 2}, {1, 3, 1, 2}, {3, 2, 2, 1}};
   static const pooling_type_t pool_types[3] = {POOLING_TYPE_MIN, POOLING_TYPE_MAX, POOLING_TYPE_AVG};
   static const char *pool_names[3] = {"MIN", "MAX", "AVG"};
-  for (int si = 0; si < 3; si++)
+  for (int si = 0; si < (int)(sizeof(pool_shapes) / sizeof(pool_shapes[0])); si++)
     for (int ti = 0; ti < 3; ti++) {
       srand(1);
       nn_t *nn = nn_init();
       add(nn, LAYER_TYPE_INPUT, 2 * 7 * 7, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
-      cnn_t c = {7, 7, 2, 3, 3, 1, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+      cnn_t c = {7, 7, 2, 3, 3, 3, 1, 1, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
       add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &c);
-      pool_t p = {7, 7, 3, (uint8_t)pool_shapes[si][0], (uint8_t)pool_shapes[si][1], pool_types[ti], 0, 0};
+      pool_t p = {7,      7, 3, (uint8_t)pool_shapes[si][0], (uint8_t)pool_shapes[si][1], (uint8_t)pool_shapes[si][2],
+                  (uint8_t)pool_shapes[si][3], pool_types[ti], 0, 0};
       add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &p);
       add(nn, LAYER_TYPE_OUTPUT, 3, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
       sequence_t s = make_sequence(nn, 1, 1, false);
       char what[64];
-      snprintf(what, sizeof(what), "CNN, %s POOL %dx%d, stride %d", pool_names[ti], pool_shapes[si][0],
-               pool_shapes[si][0], pool_shapes[si][1]);
+      snprintf(what, sizeof(what), "CNN, %s POOL %dx%d, stride %dx%d", pool_names[ti], pool_shapes[si][0],
+               pool_shapes[si][1], pool_shapes[si][2], pool_shapes[si][3]);
       check_gradients(what, nn, &s);
       nn_free(nn);
     }
@@ -349,15 +351,55 @@ static void check_cnn(void)
     srand(1);
     nn_t *nn = nn_init();
     add(nn, LAYER_TYPE_INPUT, 2 * 7 * 7, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
-    cnn_t c1 = {7, 7, 2, 5, 3, 1, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+    cnn_t c1 = {7, 7, 2, 5, 3, 3, 1, 1, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
     add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &c1);
-    cnn_t c2 = {7, 7, 5, 5, 3, 2, (uint8_t)pad, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+    cnn_t c2 = {7, 7, 5, 5, 3, 3, 2, 2, (uint8_t)pad, (uint8_t)pad, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
     add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_SIGMOID, &c2);
     add(nn, LAYER_TYPE_OUTPUT, 3, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
     sequence_t s = make_sequence(nn, 1, 1, false);
     check_gradients(pad ? "CNN, stride 2 over another, padded" : "CNN, stride 2 over another", nn, &s);
     nn_free(nn);
   }
+}
+
+// Rectangular CNN layers. A 1-D stack over a row of 20 samples: 1x3 and
+// 1x5 kernels with stride 1 and padding to keep the width (on a desktop,
+// on the padded plane, a kernel row at a time; see check_cnn_padded()),
+// then 1x7 with stride 2 (the row loops), and a 1x2 MAX pool. Then a 2-D
+// one: a 3x5 kernel with stride 1, padded 1 and 2, a 2x3 kernel with
+// stride 2 down and 1 along, padded only above and below, and a 2x3 AVG
+// pool with stride 2x1.
+static void check_cnn_rect(void)
+{
+  srand(1);
+  nn_t *nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 2 * 20, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  cnn_t c1 = {1, 20, 2, 5, 1, 3, 1, 1, 0, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &c1);
+  cnn_t c2 = {1, 20, 5, 5, 1, 5, 1, 1, 0, 2, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &c2);
+  cnn_t c3 = {1, 20, 5, 3, 1, 7, 1, 2, 0, 3, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_SIGMOID, &c3);
+  pool_t p = {1, 10, 3, 1, 2, 1, 2, POOLING_TYPE_MAX, 0, 0};
+  add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &p);
+  add(nn, LAYER_TYPE_OUTPUT, 3, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  sequence_t s = make_sequence(nn, 1, 1, false);
+  check_gradients("CNN 1-D: 1x3, 1x5, 1x7 stride 2, 1x2 MAX POOL", nn, &s);
+  nn_free(nn);
+
+  srand(1);
+  nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 2 * 6 * 7, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  cnn_t r1 = {6, 7, 2, 5, 3, 5, 1, 1, 1, 2, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &r1);
+  cnn_t r2 = {6, 7, 5, 3, 2, 3, 2, 1, 1, 0, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_SIGMOID, &r2);
+  pool_t ap = {4, 5, 3, 2, 3, 2, 1, POOLING_TYPE_AVG, 0, 0};
+  add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &ap);
+  add(nn, LAYER_TYPE_OUTPUT, 3, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  s = make_sequence(nn, 1, 1, false);
+  check_gradients("CNN rectangular: 3x5, 2x3 stride 2x1, 2x3 AVG POOL", nn, &s);
+  nn_free(nn);
 }
 
 // Stride-1 CNN layers with padding and 3x3 and 5x5 kernels, the
@@ -374,11 +416,11 @@ static void check_cnn_padded(void)
   srand(1);
   nn_t *nn = nn_init();
   add(nn, LAYER_TYPE_INPUT, 2 * 6 * 5, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
-  cnn_t c1 = {6, 5, 2, 5, 3, 1, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+  cnn_t c1 = {6, 5, 2, 5, 3, 3, 1, 1, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
   add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &c1);
-  cnn_t c2 = {6, 5, 5, 3, 5, 1, 2, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+  cnn_t c2 = {6, 5, 5, 3, 5, 5, 1, 1, 2, 2, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
   add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_SIGMOID, &c2);
-  cnn_t c3 = {6, 5, 3, 5, 3, 1, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+  cnn_t c3 = {6, 5, 3, 5, 3, 3, 1, 1, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
   add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &c3);
   add(nn, LAYER_TYPE_OUTPUT, 3, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
   sequence_t s = make_sequence(nn, 1, 1, false);
@@ -388,9 +430,9 @@ static void check_cnn_padded(void)
   srand(2);
   nn = nn_init();
   add(nn, LAYER_TYPE_INPUT, 1 * 7 * 6, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
-  cnn_t d1 = {7, 6, 1, 4, 5, 1, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+  cnn_t d1 = {7, 6, 1, 4, 5, 5, 1, 1, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
   add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_SILU, &d1);
-  cnn_t d2 = {5, 4, 4, 5, 3, 1, 2, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+  cnn_t d2 = {5, 4, 4, 5, 3, 3, 1, 1, 2, 2, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
   add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &d2);
   add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
   s = make_sequence(nn, 1, 1, false);
@@ -712,9 +754,9 @@ static nn_t *opt_cnn(void)
 {
   nn_t *nn = nn_init();
   add(nn, LAYER_TYPE_INPUT, 2 * 7 * 7, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
-  cnn_t c = {7, 7, 2, 3, 3, 2, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+  cnn_t c = {7, 7, 2, 3, 3, 3, 2, 2, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
   add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &c);
-  pool_t p = {4, 4, 3, 2, 2, POOLING_TYPE_MAX, 0, 0};
+  pool_t p = {4, 4, 3, 2, 2, 2, 2, POOLING_TYPE_MAX, 0, 0};
   add(nn, LAYER_TYPE_POOL, 0, ACTIVATION_FUNCTION_TYPE_LINEAR, &p);
   add(nn, LAYER_TYPE_OUTPUT, 3, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
   return nn;
@@ -1015,7 +1057,7 @@ static void check_clipping(void)
 {
   // CNN, then FC, then the three recurrent layers stacked.
   srand(1);
-  cnn_t conv = {4, 4, 1, 5, 3, 1, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
+  cnn_t conv = {4, 4, 1, 5, 3, 3, 1, 1, 1, 1, NN_INIT_HE, NN_INIT_ZEROS, 0, 0};
   nn_t *nn = nn_init();
   add(nn, LAYER_TYPE_INPUT, 16, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
   add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_TANH, &conv);
@@ -1046,6 +1088,7 @@ int main(int argc, char *argv[])
   check_activations();
   check_cnn();
   check_cnn_padded();
+  check_cnn_rect();
   check_recurrent();
   check_dropout();
   check_batches();

@@ -60,14 +60,37 @@ static nn_t *cnn_model(void)
 {
   nn_t *nn = nn_init();
   add(nn, LAYER_TYPE_INPUT, 9 * 7, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
-  cnn_t c1 = {9, 7, 1, 5, 3, 1, 1, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  cnn_t c1 = {9, 7, 1, 5, 3, 3, 1, 1, 1, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
   add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_RELU, &c1);
-  cnn_t c2 = {9, 7, 5, 3, 5, 1, 2, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  cnn_t c2 = {9, 7, 5, 3, 5, 5, 1, 1, 2, 2, NN_INIT_HE, NN_INIT_HE, 0, 0};
   add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_GELU, &c2);
-  cnn_t c3 = {9, 7, 3, 6, 3, 2, 0, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  cnn_t c3 = {9, 7, 3, 6, 3, 3, 2, 2, 0, 0, NN_INIT_HE, NN_INIT_HE, 0, 0};
   add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_SILU, &c3);
-  cnn_t c4 = {4, 3, 6, 4, 2, 1, 0, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  cnn_t c4 = {4, 3, 6, 4, 2, 2, 1, 1, 0, 0, NN_INIT_HE, NN_INIT_HE, 0, 0};
   add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_RELU, &c4);
+  add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
+  return nn;
+}
+
+// Rectangular CNN layers: a 1-D stack over a row of 30 samples of 2
+// channels (1x5 and 1x3 kernels, whose width nn.c makes a constant, and
+// 1x7, which it doesn't; stride 2 along the row), then 2-D kernels 3x5
+// and 5x3, the second with stride 2 down and 1 along and padding only
+// above and below.
+static nn_t *cnn_rect_model(void)
+{
+  nn_t *nn = nn_init();
+  add(nn, LAYER_TYPE_INPUT, 2 * 30, ACTIVATION_FUNCTION_TYPE_NONE, NULL);
+  cnn_t c1 = {1, 30, 2, 5, 1, 5, 1, 1, 0, 2, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_RELU, &c1);
+  cnn_t c2 = {1, 30, 5, 4, 1, 3, 1, 2, 0, 1, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_GELU, &c2);
+  cnn_t c3 = {1, 15, 4, 3, 1, 7, 1, 1, 0, 3, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_SILU, &c3);
+  cnn_t c4 = {3, 15, 1, 4, 3, 5, 1, 1, 1, 2, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_RELU, &c4);
+  cnn_t c5 = {3, 15, 4, 3, 5, 3, 2, 1, 2, 0, NN_INIT_HE, NN_INIT_HE, 0, 0};
+  add(nn, LAYER_TYPE_CNN, 0, ACTIVATION_FUNCTION_TYPE_GELU, &c5);
   add(nn, LAYER_TYPE_OUTPUT, 2, ACTIVATION_FUNCTION_TYPE_SIGMOID, NULL);
   return nn;
 }
@@ -91,7 +114,7 @@ static nn_t *recurrent_model(void)
 static const struct {
   const char *name;
   nn_t *(*build)(void);
-} models[] = {{"fc", fc_model}, {"cnn", cnn_model}, {"recurrent", recurrent_model}};
+} models[] = {{"fc", fc_model}, {"cnn", cnn_model}, {"cnn rect", cnn_rect_model}, {"recurrent", recurrent_model}};
 
 // FNV-1a over n floats' bits.
 static uint32_t hash_floats(uint32_t h, const float *v, uint32_t n)
