@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="figures/banner.svg" alt="Embedded Neural Networks: ten complete applications, from handwritten digits to battery gauges, each built to run on a microcontroller." width="100%">
+  <img src="figures/banner.svg" alt="Embedded Neural Networks: eleven complete applications, from handwritten digits to heart monitors, each built to run on a microcontroller." width="100%">
 </p>
 
-Ten self-contained examples of building, training and evaluating a network with this library, each written up as a short technical paper: the application, the device it would run on, the data, the method, measured results, how it fits on a microcontroller, and its limitations. Each has its own Makefile (`cd examples/<name> && make`, which builds the shared library from the top-level Makefile as needed) and generates, simulates or downloads its own training data.
+Eleven self-contained examples of building, training and evaluating a network with this library, each written up as a short technical paper: the application, the device it would run on, the data, the method, measured results, how it fits on a microcontroller, and its limitations. Each has its own Makefile (`cd examples/<name> && make`, which builds the shared library from the top-level Makefile as needed) and generates, simulates or downloads its own training data.
 
 Training starts from a random seed, which each training and test program prints when it starts. Results vary from seed to seed, which is why the papers report several runs. To repeat a run exactly, set `NN_SEED` to its seed, as in `NN_SEED=12345 ./train model.txt`: with the same data and build, the model comes out the same to the bit.
 
-Read in order, they also tell a story. Each example needs a little more memory, or a little more realism, than the last, and the layer type tracks that escalation. The last two turn it around: their networks are among the simplest in the set, because the work has moved into a signal-processing front end and into what each input is compared against — the same machine's own past, or the same wearer's own calibration. Anomaly detection drops the labels altogether: it learns only what normal looks like, on the device, and flags anything else. The last one goes back to a recurrent network, and finds the recurrence doing the real work: a battery's state of charge can't be read from any one moment, only from how the cell has been behaving, and the network has to be trained to remember it.
+Read in order, they also tell a story. Each example needs a little more memory, or a little more realism, than the last, and the layer type tracks that escalation. The last two turn it around: their networks are among the simplest in the set, because the work has moved into a signal-processing front end and into what each input is compared against — the same machine's own past, or the same wearer's own calibration. Anomaly detection drops the labels altogether: it learns only what normal looks like, on the device, and flags anything else. The battery gauge goes back to a recurrent network, and finds the recurrence doing the real work: a battery's state of charge can't be read from any one moment, only from how the cell has been behaving, and the network has to be trained to remember it. The last one brings the threads together: a convolutional network on a 1-D signal, a classic front end that finds each heartbeat, each beat compared with the wearer's own usual beat, and fine-tuning on the device that does more for it than anything else.
 
 | # | Example | Layer type | Task | Parameters |
 |---|---|---|---|---|
@@ -20,6 +20,7 @@ Read in order, they also tell a story. Each example needs a little more memory, 
 | 8 | [Prosthetic hand](prosthetic_hand/README.md) | FC, behind an EMG front end, fine-tuned on the device | Decode hand and wrist movements from forearm muscle signals | 4,423 |
 | 9 | [Anomaly detection](anomaly_detection/README.md) | FC autoencoder, fine-tuned and refreshed on the device | Flag any change from one machine's own normal vibration, with no fault data | 4,744 |
 | 10 | [Battery state of charge](battery_state_of_charge/README.md) | GRU, trained through 64 seconds; real cell recordings | Estimate how much charge is left in a lithium-ion cell, once a second, from its voltage, current and temperature | 4,001 |
+| 11 | [Heart rhythm monitor](heart_rhythm/README.md) | 1-D CNN, behind a QRS detector, fine-tuned on the device; real patient recordings | Find every heartbeat in an ECG and say whether it's normal or ectopic | 10,140 |
 
 ---
 
@@ -62,6 +63,10 @@ Predictive maintenance's machine and fingerprint, with no fault data at all: an 
 <a href="battery_state_of_charge/README.md"><img src="battery_state_of_charge/figures/banner.svg" alt="Example 10, Battery State of Charge" width="100%"></a>
 
 Estimates how much charge is left in a lithium-ion cell, once a second, from the three things a battery-management chip measures: its voltage, current and temperature. A 4,001-parameter GRU, trained on real drive-cycle recordings of an LG 18650HG2 cell from −20 to 40 °C, is compared with what such chips run today. With a realistic current sensor it's off by **1.0% RMSE on drive cycles it never trained on**, half the extended Kalman filter's 2.0%, and after a reset it's back within 3% a median **11 seconds** later, where the Kalman filter takes 13 minutes when it gets there at all. Backpropagating 64 seconds through time is what makes it work: at the library's default of one, its error is 6.5%. **196 µs a second** on the STM32U585.
+
+<a href="heart_rhythm/README.md"><img src="heart_rhythm/figures/banner.svg" alt="Example 11, Heart Rhythm Monitor" width="100%"></a>
+
+Watches a single-lead ECG, finds every heartbeat with a classic Pan-Tompkins detector, and labels each one normal, supraventricular ectopic, ventricular ectopic or fusion, the job of a Holter monitor or ECG patch. A 10,140-parameter 1-D CNN reads the beat, its difference from the wearer's usual beat, and its timing. On 22 MIT-BIH patients it never saw, it catches 90.5% of ventricular ectopic beats but only 42% of supraventricular ones, the classic problem of classifiers that meet new hearts. Fine-tuned on the device to each patient's first 5 minutes of labelled beats, in 16.5 seconds on the STM32U585, it catches **95.5% and 91.4%** over the next 25, on every training seed. Half its supraventricular calls are still wrong, nearly all in two patients whose atrial fibrillation started later. **10.3 ms a beat** on the device.
 
 ---
 

@@ -20,7 +20,7 @@ trap 'rm -rf "${OUT:?}"' EXIT
 
 # Only the programs the runs use: a plain make would also prepare the
 # data, downloading the dataset if it's missing.
-for t in "anomaly_detection train test" "battery_state_of_charge train test" "character_recognition train_cnn train_fc" "fall_detection train_rnn test" "gesture_recognition train" \
+for t in "anomaly_detection train test" "battery_state_of_charge train test" "character_recognition train_cnn train_fc" "fall_detection train_rnn test" "gesture_recognition train" "heart_rhythm train test" \
          "image_classification train test" "object_detection train test" "predictive_maintenance train" \
          "prosthetic_hand train test" "wake_word_detection train_cnn test"; do
   set -- $t
@@ -44,6 +44,7 @@ RUNS=(
   "character_recognition_fc|character_recognition|train.csv validation.csv|NN_SEED=5 ./train_fc \$OUT/character_recognition_fc.txt"
   "fall_detection|fall_detection||NN_SEED=2 ./train_rnn \$OUT/fall_detection.txt && NN_SEED=2 ./test \$OUT/fall_detection.txt > \$OUT/fall_detection_test"
   "gesture_recognition|gesture_recognition||NN_SEED=1 ./train \$OUT/gesture_recognition.txt"
+  "heart_rhythm|heart_rhythm|dataset/100.dat|NN_SEED=1 ./train dataset \$OUT/heart_rhythm.txt && NN_SEED=1 ./test --adapt \$OUT/heart_rhythm.txt dataset > \$OUT/heart_rhythm_test"
   "image_classification|image_classification|train.csv validation.csv test.csv test_oxford.csv test_oxford_labels.txt|NN_SEED=3 ./train \$OUT/image_classification.txt && ./test \$OUT/image_classification.txt > \$OUT/image_classification_test"
   "object_detection|object_detection|train.csv validation.csv test.csv validation_boxes.txt test_boxes.txt|NN_SEED=2 ./train \$OUT/object_detection.txt && ./test \$OUT/object_detection.txt > \$OUT/object_detection_test"
   "predictive_maintenance|predictive_maintenance||NN_SEED=1 ./train \$OUT/predictive_maintenance.txt"

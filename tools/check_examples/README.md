@@ -10,6 +10,7 @@
 | `character_recognition_fc` | `NN_SEED=5 ./train_fc` | the same |
 | `fall_detection` | `NN_SEED=2 ./train_rnn`, then `NN_SEED=2 ./test` on the model (its output is checked too) | nothing |
 | `gesture_recognition` | `NN_SEED=1 ./train` | nothing |
+| `heart_rhythm` | `NN_SEED=1 ./train dataset`, then `NN_SEED=1 ./test --adapt` on the model (its output is checked too) | the MIT-BIH Arrhythmia Database, in `dataset` (`make`) |
 | `image_classification` | `NN_SEED=3 ./train`, then `./test` on the model (its output is checked too) | `train.csv`, `validation.csv`, `test.csv`, `test_oxford.csv`, `test_oxford_labels.txt` (`make`) |
 | `object_detection` | `NN_SEED=2 ./train`, then `./test` on the model (its output is checked too) | `train.csv`, `validation.csv`, `test.csv`, `validation_boxes.txt`, `test_boxes.txt` (`make`) |
 | `predictive_maintenance` | `NN_SEED=1 ./train` | nothing |

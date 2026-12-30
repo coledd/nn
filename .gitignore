@@ -7,6 +7,7 @@ annotations.tar.gz
 crossval
 data
 dataset
+dataset.part
 dequantize
 export
 features.csv
@@ -14,6 +15,8 @@ images.tar.gz
 import
 ims
 kagglecatsanddogs_5340.zip
+mit-bih-arrhythmia-database-*.zip
+mit-bih-arrhythmia-database-*.zip.part
 monitor
 predict
 prepare_data
