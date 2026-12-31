@@ -96,8 +96,8 @@ Measured on an STM32U585, a Cortex-M33 at 160 MHz, with the seed-1 model running
 | Flash | 1,604 bytes | 580 bytes |
 | RAM: heap after `nn_load_model_inplace()` | 888 bytes | 1,032 bytes |
 | Stack, at most | under 1 KB | under 1 KB |
-| One sample | 5,467 cycles: 34 µs | 6,765 cycles: 42 µs |
-| Processor time at 100 samples a second | 0.34% | 0.42% |
+| One sample | 4,675 cycles: 29 µs | 6,640 cycles: 41.5 µs |
+| Processor time at 100 samples a second | 0.29% | 0.42% |
 
 At this size, 8 bits save a kilobyte of flash and cost both RAM and time: the int8 layers add buffers for their inputs in 8 (and, on a CPU with the DSP extension, 16) bits, and with only 3 inputs and 16 units, quantizing those inputs and rescaling the results is most likely a large share of the work. On a part with a floating-point unit, the float model is the better choice unless flash is what's short.
 
