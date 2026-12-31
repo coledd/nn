@@ -191,6 +191,18 @@ static bool nn_isnan(float f)
 // is exactly 0 below about -87.7 (where it would be a denormal) and
 // infinity above about 88.4 (where expf() overflows from 88.7). NaN stays
 // NaN, as with expf().
+// -ffast-math lets the compiler reassociate: where nn_exp() is inlined,
+// gcc folded the two halves of ln2 back into one, and fused the result
+// into the caller's next add, so tanh rounded differently in one place
+// than in another, as inlining went. NN_FP_BARRIER() makes a value opaque
+// to the compiler, with no instruction: on a Cortex-M's FPU, the one
+// target with NN_FAST_EXP by default. (Elsewhere it would keep loops from
+// vectorizing, and is nothing.)
+#if NN_FAST_EXP && defined(__arm__) && defined(__ARM_FP) && defined(__GNUC__)
+#define NN_FP_BARRIER(v) __asm__("" : "+t"(v))
+#else
+#define NN_FP_BARRIER(v) ((void)0)
+#endif
 static float nn_exp(float x)
 {
 #if !NN_FAST_EXP
@@ -198,7 +210,9 @@ static float nn_exp(float x)
 #else
   const float c = fminf(fmaxf(x, -88.0f), 89.0f);
   const float n = rintf(c * 1.44269504088896341f);
-  const float r = (c - n * 0.693145752f) - n * 1.42860677e-6f;
+  float hi = c - n * 0.693145752f;
+  NN_FP_BARRIER(hi);
+  const float r = hi - n * 1.42860677e-6f;
   float p = 1.0f / 720.0f;
   p = p * r + 1.0f / 120.0f;
   p = p * r + 1.0f / 24.0f;
@@ -209,7 +223,9 @@ static float nn_exp(float x)
   const uint32_t bits = (uint32_t)((int32_t)n + 127) << 23;
   float scale;
   memcpy(&scale, &bits, sizeof(scale));
-  return nn_isnan(x) ? x : p * scale;
+  float e = p * scale;
+  NN_FP_BARRIER(e);
+  return nn_isnan(x) ? x : e;
 #endif
 }
 
