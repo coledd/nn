@@ -2266,9 +2266,9 @@ static int nn_div_ceil(int a, int b) { return -nn_div_floor(-a, b); }
 // With NX 4, every tap of all four outputs must land on the input; with
 // NX 1, only the taps that do are added.
 static NN_ALWAYS_INLINE void nn_conv_block(const nn_conv_block_t *c, int oc, int oy, int ox, int in_y0, int ky_start,
-                                           int ky_end, const int NB, const int NX)
+                                           int ky_end, const int NB, const int NX, const bool STRIDE1)
 {
-  const int kw = c->kw, stride = c->stride_w, in_x0 = ox * stride - c->pad_w;
+  const int kw = c->kw, stride = STRIDE1 ? 1 : c->stride_w, in_x0 = ox * stride - c->pad_w;
   const int kx_start = NX == 1 && in_x0 < 0 ? -in_x0 : 0;
   const int kx_end = NX == 1 && in_x0 + kw > c->in_w ? c->in_w - in_x0 : kw;
   float s[4][4];
@@ -2283,6 +2283,13 @@ static NN_ALWAYS_INLINE void nn_conv_block(const nn_conv_block_t *c, int oc, int
     for (int ky = ky_start; ky < ky_end; ++ky) {
       const float *src = base + (in_y0 + ky) * c->in_w + in_x0;
       const float *wrow = kptr + ky * kw;
+      // With STRIDE1 (-Os only; see nn_conv_block_main()), each channel's
+      // row of weights is set once a kernel row, so the loop just indexes
+      // it: gcc -Os recomputed them.
+      const float *wr[4];
+      NN_UNROLL
+      for (int b = 0; b < NB; ++b)
+        wr[b] = wrow + b * c->oc_len;
       for (int kx = kx_start; kx < kx_end; ++kx) {
         float x[4], w[4];
         NN_UNROLL
@@ -2290,7 +2297,7 @@ static NN_ALWAYS_INLINE void nn_conv_block(const nn_conv_block_t *c, int oc, int
           x[j] = src[kx + j * stride];
         NN_UNROLL
         for (int b = 0; b < NB; ++b)
-          w[b] = wrow[b * c->oc_len + kx];
+          w[b] = STRIDE1 ? wr[b][kx] : wrow[b * c->oc_len + kx];
         NN_UNROLL
         for (int b = 0; b < NB; ++b)
           NN_UNROLL
@@ -2307,12 +2314,34 @@ static NN_ALWAYS_INLINE void nn_conv_block(const nn_conv_block_t *c, int oc, int
       pre[b * c->plane_out + j] = s[b][j] + c->bias[oc + b];
 }
 
+// nn_conv_block() for 4 output channels by 4 outputs, the most of a
+// layer. Built for size, out of line, with a copy for stride 1: inlined
+// in nn_conv2d(), gcc -Os kept the loop's pointers on the stack, and the
+// heart rhythm model's convolutions took 1.33x as long as at -Ofast, where
+// now 1.07x. Built for speed, inline as before, where the registers suffice
+// and the stride-1 copy only made it slower.
+#if defined(__OPTIMIZE_SIZE__)
+__attribute__((noinline))
+#else
+NN_ALWAYS_INLINE
+#endif
+static void nn_conv_block_main(const nn_conv_block_t *c, int oc, int oy, int ox, int in_y0, int ky_start, int ky_end)
+{
+#if defined(__OPTIMIZE_SIZE__)
+  if (c->stride_w == 1) {
+    nn_conv_block(c, oc, oy, ox, in_y0, ky_start, ky_end, 4, 4, true);
+    return;
+  }
+#endif
+  nn_conv_block(c, oc, oy, ox, in_y0, ky_start, ky_end, 4, 4, false);
+}
+
 // nn_conv_block() for 4 output channels by 1 output, where its taps land
 // on padding: one copy of it.
 __attribute__((noinline)) static void nn_conv_block_edge(const nn_conv_block_t *c, int oc, int oy, int ox, int in_y0,
                                                          int ky_start, int ky_end)
 {
-  nn_conv_block(c, oc, oy, ox, in_y0, ky_start, ky_end, 4, 1);
+  nn_conv_block(c, oc, oy, ox, in_y0, ky_start, ky_end, 4, 1, false);
 }
 
 // nn_conv_block() for one of the last few output channels, by 4 outputs
@@ -2321,9 +2350,9 @@ __attribute__((noinline)) static void nn_conv_block_one(const nn_conv_block_t *c
                                                         int ky_start, int ky_end, int nx)
 {
   if (nx == 4)
-    nn_conv_block(c, oc, oy, ox, in_y0, ky_start, ky_end, 1, 4);
+    nn_conv_block(c, oc, oy, ox, in_y0, ky_start, ky_end, 1, 4, false);
   else
-    nn_conv_block(c, oc, oy, ox, in_y0, ky_start, ky_end, 1, 1);
+    nn_conv_block(c, oc, oy, ox, in_y0, ky_start, ky_end, 1, 1, false);
 }
 
 // Weight gradients, nn_train()'s for a float CNN layer: those of NB
@@ -7343,7 +7372,7 @@ void nn_conv2d(nn_t *nn, int layer)
                 for (; ox < ox_lo; ++ox)
                     nn_conv_block_edge(&c, oc, oy, ox, in_y0, ky_start, ky_end);
                 for (; ox + 4 <= ox_hi; ox += 4)
-                    nn_conv_block(&c, oc, oy, ox, in_y0, ky_start, ky_end, 4, 4);
+                    nn_conv_block_main(&c, oc, oy, ox, in_y0, ky_start, ky_end);
                 for (; ox < x_out; ++ox)
                     nn_conv_block_edge(&c, oc, oy, ox, in_y0, ky_start, ky_end);
             }

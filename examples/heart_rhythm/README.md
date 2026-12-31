@@ -184,8 +184,8 @@ Each part of the method, removed in turn, seeds 1–3 (`./train --without`, `./t
 ```
    text	   data	    bss	    dec	    hex	filename
    4710	      0	      0	   4710	   1266	stm32/ecg_monitor.o
-  49472	      0	      0	  49472	   c140	stm32/nn.o
-  54182	      0	      0	  54182	   d3a6	(TOTALS)
+  49852	      0	      0	  49852	   c2bc	stm32/nn.o
+  54562	      0	      0	  54562	   d522	(TOTALS)
 ```
 
 **Measured on the board.** On an STM32U585 at 160 MHz (the STEVAL-STWINBX1), `-Ofast`, with the seed-1 model loaded from flash into RAM (`nn_load_model_inplace_copy()`, since fine-tuning changes the weights), replaying the first 10 minutes of test record 233 from flash. The monitor found the same 512 beats in the first 5 minutes as the desktop, at the same R peaks, and every probability agreed with the desktop's to within 10⁻⁶.
@@ -203,7 +203,7 @@ Each part of the method, removed in turn, seeds 1–3 (`./train --without`, `./t
 | Heap, at its peak during fine-tuning | 223 KB |
 | The first 5 minutes' beats (512 here; room for 640) | 263 KB |
 
-Built `-Os`, as `make stm32` builds it, a beat takes 6.3 ms, the whole monitor 1.5% of the processor, and fine-tuning 52 s, with the same beats and scores.
+Built `-Os`, as `make stm32` builds it, a beat takes 5.2 ms, the whole monitor 1.3% of the processor, and fine-tuning 49 s, with the same beats and scores.
 
 After fine-tuning, the board classified minutes 5–10 of the record: 368 of 369 normal beats, 129 of 131 V beats, and called both F beats V, as the desktop did.
 
