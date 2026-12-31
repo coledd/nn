@@ -28,6 +28,35 @@ Each line is one model, with its weights in flash or in RAM: the fastest of 5 ti
 
 The device is deterministic, so a second run gives the same figures, give or take a few cycles. To compare a change to `nn.c`, run before and after, and compare its effect with the models it didn't touch: where code lands in flash moves a model's time by up to about 10% from one build to the next, even when its own code didn't change, so a speedup ratio is only meaningful between two models from the same run. `OPT=-Os` (or `-O2`) builds `nn.c` with that optimization instead of `-Ofast`, the desktop's: `make clean && make OPT=-Os flash`. To take placement out of a before-and-after comparison, build both with every function and loop aligned: `make clean && make OPT="-Ofast -falign-functions=64 -falign-loops=32" flash`. That moves the figures themselves (the float FC model ran 11% faster that way, and the float CNN 9% slower), but the two builds then differ only where their code does.
 
+## Results
+
+One run of each build, with GCC 16.2.0 (`make flash`, then `make clean && make OPT=-Os flash`), in microseconds a call (a timestep, for the recurrent models). All 20 models predicted what the desktop did in both.
+
+| Model | Weights in | `-Ofast` (µs) | `-Os` (µs) | `-Os` / `-Ofast` |
+|---|---|---:|---:|---:|
+| fc | flash | 5,133.0 | 5,412.5 | 1.05× |
+| fc | RAM | 3,332.3 | 4,032.8 | 1.21× |
+| fc quantized | flash | 2,291.3 | 2,518.0 | 1.10× |
+| fc quantized | RAM | 1,940.9 | 2,019.9 | 1.04× |
+| cnn | flash | 31,157.5 | 37,098.6 | 1.19× |
+| cnn | RAM | 27,258.3 | 33,015.5 | 1.21× |
+| cnn quantized | flash | 19,208.4 | 22,867.4 | 1.19× |
+| cnn quantized | RAM | 18,171.7 | 21,495.8 | 1.18× |
+| rnn | flash | 94.0 | 114.2 | 1.22× |
+| rnn | RAM | 81.6 | 105.3 | 1.29× |
+| rnn quantized | flash | 90.5 | 101.7 | 1.12× |
+| rnn quantized | RAM | 86.9 | 96.5 | 1.11× |
+| lstm | flash | 409.7 | 437.8 | 1.07× |
+| lstm | RAM | 285.9 | 350.2 | 1.22× |
+| lstm quantized | flash | 303.5 | 350.9 | 1.16× |
+| lstm quantized | RAM | 282.0 | 320.3 | 1.14× |
+| gru | flash | 306.8 | 328.7 | 1.07× |
+| gru | RAM | 209.8 | 268.1 | 1.28× |
+| gru quantized | flash | 216.6 | 246.1 | 1.14× |
+| gru quantized | RAM | 202.3 | 227.1 | 1.12× |
+
+`-Ofast` is what the desktop builds with. `-Os` gives up a little speed for code a third smaller: `nn.o` is 50.3 KB at `-Os` and 79.4 KB at `-Ofast`. The float models lose most there, up to 1.3× slower, and the quantized ones under 1.2×. Placement moves any of these figures by up to about 10% from one build to the next (see above), so compare small differences between models in the same run rather than between runs.
+
 ## Inner loops
 
 `make flash-loops` flashes a second program, `loops.c`, which times one dot product's inner loop written several ways, over the same 32 × 784 weight matrix in flash and in RAM, in cycles per weight:
