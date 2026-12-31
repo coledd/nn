@@ -184,8 +184,8 @@ Each part of the method, removed in turn, seeds 1–3 (`./train --without`, `./t
 ```
    text	   data	    bss	    dec	    hex	filename
    4710	      0	      0	   4710	   1266	stm32/ecg_monitor.o
-  45278	      0	      0	  45278	   b0de	stm32/nn.o
-  49988	      0	      0	  49988	   c344	(TOTALS)
+  45246	      0	      0	  45246	   b0be	stm32/nn.o
+  49956	      0	      0	  49956	   c324	(TOTALS)
 ```
 
 **Measured on the board.** On an STM32U585 at 160 MHz (the STEVAL-STWINBX1), `-Ofast`, with the seed-1 model loaded from flash into RAM (`nn_load_model_inplace_copy()`, since fine-tuning changes the weights), replaying the first 10 minutes of test record 233 from flash. The monitor found the same 512 beats in the first 5 minutes as the desktop, at the same R peaks, and every probability agreed with the desktop's to within 10⁻⁶.

@@ -278,8 +278,10 @@ static float nn_nan(void)
 // activation_function_tanh_fast() does for its own approximation).
 static float activation_function_sigmoid_fast(float a, bool derivative)
 {
-  // Sigmoid outputs
-  const float s[] = {0.0f,      0.000045f, 0.000123f, 0.000335f, 0.000911f,
+  // Sigmoid outputs. Static: a local array is built on the stack at every
+  // call, which on a Cortex-M33 with newlib-nano's byte-at-a-time memcpy()
+  // took 610 cycles a value, not 60.
+  static const float s[] = {0.0f,      0.000045f, 0.000123f, 0.000335f, 0.000911f,
                      0.002473f, 0.006693f, 0.017986f, 0.047426f, 0.119203f,
                      0.268941f, 0.500000f, 0.731059f, 0.880797f, 0.952574f,
                      0.982014f, 0.993307f, 0.997527f, 0.999089f, 0.999665f,
