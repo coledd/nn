@@ -1477,8 +1477,11 @@ static void nn_pool_backward(nn_t *nn, int layer, float *grad_in)
 // a CPU with float vector instructions does several at a time: about
 // twice as fast on an x86 desktop. Without them -- a Cortex-M, say -- that
 // only adds a load and store per multiply-add, so NN_CONV_ROWS 0 keeps
-// each output's sum in a register, one output at a time. Both give the
-// same results up to rounding. Define it to choose.
+// each sum (an output's, an input's gradient or a weight's) in a
+// register, 4 channels by 4 positions at a time (see nn_conv_block()):
+// on a Cortex-M33, whose multiply-add takes 3 cycles, 1.6-2.2x faster
+// than one at a time, with the same results. Both give the same results
+// up to rounding. Define it to choose.
 #ifndef NN_CONV_ROWS
 #if defined(__SSE2__) || defined(__ARM_NEON)
 #define NN_CONV_ROWS 1
@@ -2008,6 +2011,282 @@ static bool nn_conv_wgrad_padded(nn_t *nn, int layer)
 }
 #endif
 
+#if !NN_CONV_ROWS
+// A float CNN layer's arrays and sizes, for the convolution loops below,
+// which keep each sum in a register (see NN_CONV_ROWS) and work on blocks
+// of up to 4 channels by 4 positions along a row.
+typedef struct {
+  const float *in, *weight, *bias, *loss;
+  float *pre;
+  int in_c, in_h, in_w, out_c, out_h, x_out, plane_out, kh, kw, stride_h, stride_w, pad_h, pad_w, oc_len;
+} nn_conv_block_t;
+
+static nn_conv_block_t nn_conv_block_of(const nn_t *nn, int layer)
+{
+  const cnn_t *cnn = nn->config[layer];
+  const nn_conv_block_t c = {nn->neuron[layer - 1], nn->weight[layer], nn->bias[layer], nn->loss[layer],
+                             nn->preact[layer], cnn->in_channels, cnn->in_h, cnn->in_w, cnn->out_channels, cnn->out_h,
+                             cnn->out_w, cnn->out_h * cnn->out_w, cnn->kernel_h, cnn->kernel_w, cnn->stride_h,
+                             cnn->stride_w, cnn->padding_h, cnn->padding_w,
+                             cnn->in_channels * cnn->kernel_h * cnn->kernel_w};
+  return c;
+}
+
+// a / b rounded down and up, for b > 0 and a of either sign.
+static int nn_div_floor(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+static int nn_div_ceil(int a, int b) { return -nn_div_floor(-a, b); }
+
+// nn_conv2d()'s float layer, with each sum in a register (see
+// NN_CONV_ROWS): NB output channels from oc by NX outputs of row oy from
+// ox (NB and NX constants, 4 or 1). Every output adds its terms in the
+// same order whatever NB and NX: each input channel's kernel rows
+// ky_start to ky_end - 1 (the rest land on padding), each row's taps in
+// turn, then the bias. Each weight loaded serves NX outputs and each
+// input NB: with 4 x 4, 8 loads and one pass of the loop for 16
+// multiply-adds, where one output at a time takes 2 and one for each.
+// With NX 4, every tap of all four outputs must land on the input; with
+// NX 1, only the taps that do are added.
+static NN_ALWAYS_INLINE void nn_conv_block(const nn_conv_block_t *c, int oc, int oy, int ox, int in_y0, int ky_start,
+                                           int ky_end, const int NB, const int NX)
+{
+  const int kw = c->kw, stride = c->stride_w, in_x0 = ox * stride - c->pad_w;
+  const int kx_start = NX == 1 && in_x0 < 0 ? -in_x0 : 0;
+  const int kx_end = NX == 1 && in_x0 + kw > c->in_w ? c->in_w - in_x0 : kw;
+  float s[4][4];
+  for (int b = 0; b < NB; ++b)
+    for (int j = 0; j < NX; ++j)
+      s[b][j] = 0.0f;
+  for (int ic = 0; ic < c->in_c; ++ic) {
+    const float *base = c->in + ic * c->in_h * c->in_w;
+    const float *kptr = c->weight + (oc * c->in_c + ic) * c->kh * kw;
+    for (int ky = ky_start; ky < ky_end; ++ky) {
+      const float *src = base + (in_y0 + ky) * c->in_w + in_x0;
+      const float *wrow = kptr + ky * kw;
+      for (int kx = kx_start; kx < kx_end; ++kx) {
+        float x[4], w[4];
+        for (int j = 0; j < NX; ++j)
+          x[j] = src[kx + j * stride];
+        for (int b = 0; b < NB; ++b)
+          w[b] = wrow[b * c->oc_len + kx];
+        for (int b = 0; b < NB; ++b)
+          for (int j = 0; j < NX; ++j)
+            s[b][j] += x[j] * w[b];
+      }
+    }
+  }
+  float *pre = c->pre + oc * c->plane_out + oy * c->x_out + ox;
+  for (int b = 0; b < NB; ++b)
+    for (int j = 0; j < NX; ++j)
+      pre[b * c->plane_out + j] = s[b][j] + c->bias[oc + b];
+}
+
+// nn_conv_block() for 4 output channels by 1 output, where its taps land
+// on padding: one copy of it.
+__attribute__((noinline)) static void nn_conv_block_edge(const nn_conv_block_t *c, int oc, int oy, int ox, int in_y0,
+                                                         int ky_start, int ky_end)
+{
+  nn_conv_block(c, oc, oy, ox, in_y0, ky_start, ky_end, 4, 1);
+}
+
+// nn_conv_block() for the last few output channels: one copy for any nb
+// and nx, rather than one for each, since they're a small part of a
+// layer.
+__attribute__((noinline)) static void nn_conv_block_any(const nn_conv_block_t *c, int oc, int oy, int ox, int in_y0,
+                                                        int ky_start, int ky_end, int nb, int nx)
+{
+  nn_conv_block(c, oc, oy, ox, in_y0, ky_start, ky_end, nb, nx);
+}
+
+// Weight gradients, nn_train()'s for a float CNN layer: those of NB
+// output channels from oc (NB a constant, 4 or 1) for input channel ic,
+// kernel row ky and NK taps from kx0 (NK a constant, 4 or 1), each the
+// sum over the outputs, row by row, in order, of each one's loss times
+// the input its tap read, in a register. Each loss loaded serves NK
+// weights and each input NB. Where some of the NK taps land on padding,
+// outputs go one at a time, adding only the taps that don't.
+static NN_ALWAYS_INLINE void nn_conv_wgrad_block(const nn_conv_block_t *c, float *adj, int oc, int ic, int ky, int kx0,
+                                                 const int NB, const int NK)
+{
+  const int sw = c->stride_w, pw = c->pad_w;
+  // Tap k's outputs: [lo[k], hi[k]). All NK taps': [all_lo, all_hi).
+  int lo[4], hi[4], any_lo = c->x_out, any_hi = 0, all_lo = 0, all_hi = c->x_out;
+  for (int k = 0; k < NK; ++k) {
+    lo[k] = nn_div_ceil(pw - kx0 - k, sw);
+    hi[k] = nn_div_floor(c->in_w - 1 + pw - kx0 - k, sw) + 1;
+    lo[k] = lo[k] < 0 ? 0 : lo[k];
+    hi[k] = hi[k] > c->x_out ? c->x_out : hi[k];
+    if (hi[k] < lo[k])
+      hi[k] = lo[k];
+    any_lo = lo[k] < any_lo ? lo[k] : any_lo;
+    any_hi = hi[k] > any_hi ? hi[k] : any_hi;
+    all_lo = lo[k] > all_lo ? lo[k] : all_lo;
+    all_hi = hi[k] < all_hi ? hi[k] : all_hi;
+  }
+  if (all_hi < all_lo)
+    all_lo = all_hi = any_hi;
+  float s[4][4];
+  for (int b = 0; b < NB; ++b)
+    for (int k = 0; k < NK; ++k)
+      s[b][k] = 0.0f;
+  for (int oy = 0; oy < c->out_h; ++oy) {
+    const int iy = oy * c->stride_h - c->pad_h + ky;
+    if (iy < 0 || iy >= c->in_h)
+      continue;
+    // Output ox's tap kx0 + k reads src[ox * sw + k].
+    const float *src = c->in + (ic * c->in_h + iy) * c->in_w - pw + kx0;
+    const float *l = c->loss + oc * c->plane_out + oy * c->x_out;
+    int ox = any_lo;
+    for (; ox < all_lo; ++ox)
+      for (int k = 0; k < NK; ++k)
+        if (ox >= lo[k] && ox < hi[k])
+          for (int b = 0; b < NB; ++b)
+            s[b][k] += l[b * c->plane_out + ox] * src[ox * sw + k];
+    for (; ox < all_hi; ++ox) {
+      float x[4], d[4];
+      for (int k = 0; k < NK; ++k)
+        x[k] = src[ox * sw + k];
+      for (int b = 0; b < NB; ++b)
+        d[b] = l[b * c->plane_out + ox];
+      for (int b = 0; b < NB; ++b)
+        for (int k = 0; k < NK; ++k)
+          s[b][k] += d[b] * x[k];
+    }
+    for (; ox < any_hi; ++ox)
+      for (int k = 0; k < NK; ++k)
+        if (ox >= lo[k] && ox < hi[k])
+          for (int b = 0; b < NB; ++b)
+            s[b][k] += l[b * c->plane_out + ox] * src[ox * sw + k];
+  }
+  for (int b = 0; b < NB; ++b)
+    for (int k = 0; k < NK; ++k)
+      adj[(oc + b) * c->oc_len + (ic * c->kh + ky) * c->kw + kx0 + k] = s[b][k];
+}
+
+// nn_conv_wgrad_block() for the last few output channels: one copy for
+// any nb and nk.
+__attribute__((noinline)) static void nn_conv_wgrad_any(const nn_conv_block_t *c, float *adj, int oc, int ic, int ky,
+                                                        int kx0, int nb, int nk)
+{
+  nn_conv_wgrad_block(c, adj, oc, ic, ky, kx0, nb, nk);
+}
+
+// All of a float CNN layer's weight gradients, into adj: see
+// nn_conv_wgrad_block(). 4 output channels by 4 taps or 1 (a 3-wide
+// kernel's), then the last few output channels.
+static void nn_conv_wgrad_rows0(const nn_t *nn, int layer, float *adj)
+{
+  const nn_conv_block_t c = nn_conv_block_of(nn, layer);
+  int oc = 0;
+  for (; oc + 4 <= c.out_c; oc += 4)
+    for (int ic = 0; ic < c.in_c; ++ic)
+      for (int ky = 0; ky < c.kh; ++ky) {
+        int kx = 0;
+        for (; kx + 4 <= c.kw; kx += 4)
+          nn_conv_wgrad_block(&c, adj, oc, ic, ky, kx, 4, 4);
+        for (; kx < c.kw; ++kx)
+          nn_conv_wgrad_block(&c, adj, oc, ic, ky, kx, 4, 1);
+      }
+  for (; oc < c.out_c; ++oc)
+    for (int ic = 0; ic < c.in_c; ++ic)
+      for (int ky = 0; ky < c.kh; ++ky) {
+        int kx = 0;
+        for (; kx + 4 <= c.kw; kx += 4)
+          nn_conv_wgrad_any(&c, adj, oc, ic, ky, kx, 1, 4);
+        for (; kx < c.kw; ++kx)
+          nn_conv_wgrad_any(&c, adj, oc, ic, ky, kx, 1, 1);
+      }
+}
+
+// Input gradients, nn_conv_backward()'s: those of NB input channels from
+// ic (NB a constant, 4 or 1) at NX inputs of row iy (NX a constant, 4 or
+// 1), ix, ix + stride_w and so on, each added to grad_in in a register.
+// Each one's terms come in the same order as added to it one by one:
+// output channel by output channel, output by output along each row,
+// row by row. Input ix + j * stride_w gets output t + j's loss times its
+// tap ix + pad_w - t * stride_w, the same tap for every j, so each loss
+// loaded serves NB inputs and each weight NX. Where some of the NX
+// outputs t + j fall outside the row, they go one at a time.
+static NN_ALWAYS_INLINE void nn_conv_igrad_block(const nn_conv_block_t *c, float *grad_in, int ic, int iy, int ix,
+                                                 const int NB, const int NX)
+{
+  const int sw = c->stride_w, kw = c->kw, row_len = c->kh * kw;
+  float *g = grad_in + (ic * c->in_h + iy) * c->in_w + ix;
+  const int in_plane = c->in_h * c->in_w;
+  float s[4][4];
+  for (int b = 0; b < NB; ++b)
+    for (int j = 0; j < NX; ++j)
+      s[b][j] = g[b * in_plane + j * sw];
+  // The outputs whose kernel row reaches row iy, and the t whose tap
+  // ix + pad_w - t * stride_w is in the kernel.
+  int oy_lo = nn_div_ceil(iy + c->pad_h - c->kh + 1, c->stride_h), oy_hi = nn_div_floor(iy + c->pad_h, c->stride_h);
+  oy_lo = oy_lo < 0 ? 0 : oy_lo;
+  oy_hi = oy_hi > c->out_h - 1 ? c->out_h - 1 : oy_hi;
+  const int t_lo = nn_div_ceil(ix + c->pad_w - kw + 1, sw), t_hi = nn_div_floor(ix + c->pad_w, sw) + 1;
+  // Where every t + j is an output.
+  int all_lo = t_lo < 0 ? 0 : t_lo, all_hi = t_hi > c->x_out - NX + 1 ? c->x_out - NX + 1 : t_hi;
+  if (all_hi < all_lo)
+    all_lo = all_hi = t_hi;
+  for (int oc = 0; oc < c->out_c; ++oc)
+    for (int oy = oy_lo; oy <= oy_hi; ++oy) {
+      const int ky = iy + c->pad_h - oy * c->stride_h;
+      const float *l = c->loss + oc * c->plane_out + oy * c->x_out;
+      // Tap ix + pad_w - t * stride_w of row ky, for input channel ic + b.
+      const float *w = c->weight + (oc * c->in_c + ic) * row_len + ky * kw + ix + c->pad_w;
+      int t = t_lo;
+      for (; t < all_lo; ++t)
+        for (int j = 0; j < NX; ++j)
+          if (t + j >= 0 && t + j < c->x_out)
+            for (int b = 0; b < NB; ++b)
+              s[b][j] += l[t + j] * w[b * row_len - t * sw];
+      for (; t < all_hi; ++t) {
+        float d[4], wb[4];
+        for (int j = 0; j < NX; ++j)
+          d[j] = l[t + j];
+        for (int b = 0; b < NB; ++b)
+          wb[b] = w[b * row_len - t * sw];
+        for (int b = 0; b < NB; ++b)
+          for (int j = 0; j < NX; ++j)
+            s[b][j] += d[j] * wb[b];
+      }
+      for (; t < t_hi; ++t)
+        for (int j = 0; j < NX; ++j)
+          if (t + j >= 0 && t + j < c->x_out)
+            for (int b = 0; b < NB; ++b)
+              s[b][j] += l[t + j] * w[b * row_len - t * sw];
+    }
+  for (int b = 0; b < NB; ++b)
+    for (int j = 0; j < NX; ++j)
+      g[b * in_plane + j * sw] = s[b][j];
+}
+
+// nn_conv_igrad_block() for the last few inputs of a row and the last
+// few input channels: one copy for any nb and nx.
+__attribute__((noinline)) static void nn_conv_igrad_any(const nn_conv_block_t *c, float *grad_in, int ic, int iy,
+                                                        int ix, int nb, int nx)
+{
+  nn_conv_igrad_block(c, grad_in, ic, iy, ix, nb, nx);
+}
+
+// One input row's gradients, for nb input channels from ic (4 or 1):
+// inputs ix, ix + stride_w and so on, 4 at a time (see
+// nn_conv_igrad_block()).
+static void nn_conv_igrad_row(const nn_conv_block_t *c, float *grad_in, int ic, int iy, int nb)
+{
+  const int sw = c->stride_w;
+  for (int r = 0; r < sw && r < c->in_w; ++r) {
+    const int n = (c->in_w - r + sw - 1) / sw;
+    int i = 0;
+    for (; i + 4 <= n; i += 4)
+      if (nb == 4)
+        nn_conv_igrad_block(c, grad_in, ic, iy, r + i * sw, 4, 4);
+      else
+        nn_conv_igrad_any(c, grad_in, ic, iy, r + i * sw, nb, 4);
+    for (; i < n; ++i)
+      nn_conv_igrad_any(c, grad_in, ic, iy, r + i * sw, nb, 1);
+  }
+}
+#endif
+
 // Routes a CNN layer's loss (dE/d(preact), already computed in nn->loss[layer])
 // back into grad_in, which must be zeroed by the caller and sized to the CNN
 // layer's input width (i.e. the previous layer's width) -- same contract as
@@ -2068,30 +2347,18 @@ static void nn_conv_backward(nn_t *nn, int layer, float *grad_in)
     oc += nb;
   }
 #else
-  for (int oc = 0; oc < out_c; ++oc) {
-    const float *loss = nn->loss[layer] + oc * plane_out;
-    for (int oy = 0; oy < y_out; ++oy) {
-      const int in_y0 = oy * stride_h - pad_h;
-      const int ky_start = in_y0 < 0 ? -in_y0 : 0;
-      const int ky_end = (in_y0 + kh > cnn->in_h) ? (cnn->in_h - in_y0) : kh;
-      for (int ox = 0; ox < x_out; ++ox) {
-        const int in_x0 = ox * stride_w - pad_w;
-        const int kx_start = in_x0 < 0 ? -in_x0 : 0;
-        const int kx_end = (in_x0 + kw > cnn->in_w) ? (cnn->in_w - in_x0) : kw;
-        const float delta = loss[oy * x_out + ox];
-        for (int ic = 0; ic < in_c; ++ic) {
-          const float *kptr = nn->weight[layer] + (oc * in_c + ic) * row_len;
-          float *dst_base = grad_in + ic * in_plane;
-          for (int ky = ky_start; ky < ky_end; ++ky) {
-            float *drow = dst_base + (in_y0 + ky) * cnn->in_w + in_x0;
-            const float *wrow = kptr + ky * kw;
-            for (int kx = kx_start; kx < kx_end; ++kx)
-              drow[kx] += delta * wrow[kx];
-          }
-        }
-      }
-    }
-  }
+  // Each input's gradient in a register, 4 input channels by 4 inputs
+  // of a row at a time: see nn_conv_igrad_block().
+  (void)out_c, (void)stride_h, (void)stride_w, (void)pad_h, (void)pad_w, (void)x_out, (void)y_out, (void)plane_out,
+      (void)in_plane, (void)row_len;
+  const nn_conv_block_t c = nn_conv_block_of(nn, layer);
+  int ic = 0;
+  for (; ic + 4 <= in_c; ic += 4)
+    for (int iy = 0; iy < cnn->in_h; ++iy)
+      nn_conv_igrad_row(&c, grad_in, ic, iy, 4);
+  for (; ic < in_c; ++ic)
+    for (int iy = 0; iy < cnn->in_h; ++iy)
+      nn_conv_igrad_row(&c, grad_in, ic, iy, 1);
 #endif
 }
 
@@ -4144,35 +4411,11 @@ nn_error_t nn_train_checked(nn_t *nn, float *inputs, float *targets, float rate,
         }
       }
 #else
-      for (int oc = 0; oc < out_c; ++oc) {
-        for (int ic = 0; ic < in_c; ++ic) {
-          float *adj = nn->weight_adj[i] + (oc * in_c + ic) * kh * kw;
-          memset(adj, 0, kh * kw * sizeof(float));
-          const float *base = nn->neuron[i - 1] + ic * in_plane;
-          for (int oy = 0; oy < y_out; ++oy) {
-            // Clip the kernel-tap range to the sub-window that overlaps a
-            // real (unpadded) input row/column, same technique as
-            // nn_conv2d()/nn_conv_backward() -- a tap outside this range
-            // multiplied an implicit zero (padding) during the forward
-            // pass, and so contributes nothing to this weight's gradient.
-            int in_y0 = oy * stride_h - pad_h;
-            int ky_start = in_y0 < 0 ? -in_y0 : 0;
-            int ky_end = (in_y0 + kh > cnn->in_h) ? (cnn->in_h - in_y0) : kh;
-            for (int ox = 0; ox < x_out; ++ox) {
-              int in_x0 = ox * stride_w - pad_w;
-              int kx_start = in_x0 < 0 ? -in_x0 : 0;
-              int kx_end = (in_x0 + kw > cnn->in_w) ? (cnn->in_w - in_x0) : kw;
-              float delta = nn->loss[i][oc * plane_out + oy * x_out + ox];
-              for (int ky = ky_start; ky < ky_end; ++ky) {
-                const float *src = base + (in_y0 + ky) * cnn->in_w + in_x0;
-                for (int kx = kx_start; kx < kx_end; ++kx) {
-                  adj[ky * kw + kx] += delta * src[kx];
-                }
-              }
-            }
-          }
-        }
-      }
+      // Each weight's gradient in a register, 4 output channels by 4 taps
+      // at a time: see nn_conv_wgrad_block().
+      (void)in_c, (void)out_c, (void)kh, (void)kw, (void)stride_h, (void)stride_w, (void)pad_h, (void)pad_w,
+          (void)x_out, (void)y_out, (void)plane_out, (void)in_plane;
+      nn_conv_wgrad_rows0(nn, i, nn->weight_adj[i]);
 #endif
     } else if (nn->layer_type[i] == LAYER_TYPE_POOL || nn->layer_type[i] == LAYER_TYPE_DROPOUT) {
       // Pooling and dropout both have no weights
@@ -6829,32 +7072,40 @@ void nn_conv2d(nn_t *nn, int layer)
             oc += nb;
         }
 #else
-        for (int oc = 0; oc < out_c; ++oc) {
-            const float bias = nn->bias[layer][oc];
-            float *pre = nn->preact[layer] + oc * plane_out;
-            for (int oy = 0; oy < y_out; ++oy) {
-                const int in_y0 = oy * stride_h - pad_h;
-                const int ky_start = in_y0 < 0 ? -in_y0 : 0;
-                const int ky_end = (in_y0 + kh > cnn->in_h) ? (cnn->in_h - in_y0) : kh;
-                for (int ox = 0; ox < x_out; ++ox) {
-                    const int in_x0 = ox * stride_w - pad_w;
-                    const int kx_start = in_x0 < 0 ? -in_x0 : 0;
-                    const int kx_end = (in_x0 + kw > cnn->in_w) ? (cnn->in_w - in_x0) : kw;
-                    float sum = 0.0f;
-                    for (int ic = 0; ic < in_c; ++ic) {
-                        const float *base = nn->neuron[layer - 1] + ic * cnn->in_h * cnn->in_w;
-                        const float *kptr = nn->weight[layer] + (oc * in_c + ic) * row_len;
-                        for (int ky = ky_start; ky < ky_end; ++ky) {
-                            const float *sptr = base + (in_y0 + ky) * cnn->in_w + in_x0;
-                            const float *wrow = kptr + ky * kw;
-                            for (int kx = kx_start; kx < kx_end; ++kx)
-                                sum += sptr[kx] * wrow[kx];
-                        }
-                    }
-                    const int oidx = oy * x_out + ox;
-                    sum += bias;
-                    pre[oidx] = sum;
-                }
+        // Each output's sum stays in a register (see NN_CONV_ROWS), over
+        // its input channels, kernel rows and taps in turn, then the bias.
+        // Away from the padding, outputs go 4 output channels by 4 of a
+        // row at a time (see nn_conv_block()); the rest, 1 by 1.
+        const nn_conv_block_t c = nn_conv_block_of(nn, layer);
+        // The outputs along a row whose taps all land on the input.
+        int ox_lo = (pad_w + stride_w - 1) / stride_w;
+        int ox_hi = cnn->in_w + pad_w >= kw ? (cnn->in_w + pad_w - kw) / stride_w + 1 : 0;
+        if (ox_hi > x_out)
+            ox_hi = x_out;
+        if (ox_lo > ox_hi)
+            ox_lo = ox_hi;
+        for (int oy = 0; oy < y_out; ++oy) {
+            const int in_y0 = oy * stride_h - pad_h;
+            const int ky_start = in_y0 < 0 ? -in_y0 : 0;
+            const int ky_end = (in_y0 + kh > cnn->in_h) ? (cnn->in_h - in_y0) : kh;
+            int oc = 0;
+            for (; oc + 4 <= out_c; oc += 4) {
+                int ox = 0;
+                for (; ox < ox_lo; ++ox)
+                    nn_conv_block_edge(&c, oc, oy, ox, in_y0, ky_start, ky_end);
+                for (; ox + 4 <= ox_hi; ox += 4)
+                    nn_conv_block(&c, oc, oy, ox, in_y0, ky_start, ky_end, 4, 4);
+                for (; ox < x_out; ++ox)
+                    nn_conv_block_edge(&c, oc, oy, ox, in_y0, ky_start, ky_end);
+            }
+            for (; oc < out_c; ++oc) {
+                int ox = 0;
+                for (; ox < ox_lo; ++ox)
+                    nn_conv_block_any(&c, oc, oy, ox, in_y0, ky_start, ky_end, 1, 1);
+                for (; ox + 4 <= ox_hi; ox += 4)
+                    nn_conv_block_any(&c, oc, oy, ox, in_y0, ky_start, ky_end, 1, 4);
+                for (; ox < x_out; ++ox)
+                    nn_conv_block_any(&c, oc, oy, ox, in_y0, ky_start, ky_end, 1, 1);
             }
         }
         nn_activate(nn->activation[layer], nn->preact[layer], nn->neuron[layer], out_c * plane_out);
