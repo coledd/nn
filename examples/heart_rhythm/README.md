@@ -2,7 +2,7 @@
   <img src="figures/banner.svg" alt="Heart Rhythm Monitor: labelling every heartbeat of a single-lead ECG, fine-tuned to each wearer on the device." width="100%">
 </p>
 
-> **Abstract.** A wearable ECG monitor has to say, beat by beat, which heartbeats are normal and which are ectopic, starting too early from somewhere other than the heart's own pacemaker. Ectopic beats are rare, and every heart's normal beat looks different, so a classifier trained on some people does badly on others: the usual measure, sensitivity and positive predictivity on 22 patients a model never saw, is where published methods struggle. This example runs the whole monitor on the device: a Pan-Tompkins detector finds each beat in the ECG, and a 10,140-parameter one-dimensional convolutional network classifies it from its shape, its difference from the wearer's usual beat, and its timing, into the four AAMI EC57 classes. Trained on 18 patients of the MIT-BIH Arrhythmia Database and tested on 22 others, it caught 90.5% of ventricular ectopic beats (85.1% of its calls right) but only 42% of supraventricular ones (37–82% over five training seeds). Fine-tuned on the device on each patient's first 5 minutes of labelled beats, it caught 95.5% of ventricular (90.9% right) and 91.4% of supraventricular beats over the remaining 25 minutes, on every seed within 3 points. Half its supraventricular calls were still wrong, and more than 90% of those wrong calls came from two patients whose atrial fibrillation began after the first 5 minutes. On an STM32U585 it takes 5.2 ms a beat, and the whole monitor about 1.3% of the processor; the fine-tuning takes 45 seconds.
+> **Abstract.** A wearable ECG monitor has to say, beat by beat, which heartbeats are normal and which are ectopic, starting too early from somewhere other than the heart's own pacemaker. Ectopic beats are rare, and every heart's normal beat looks different, so a classifier trained on some people does badly on others: the usual measure, sensitivity and positive predictivity on 22 patients a model never saw, is where published methods struggle. This example runs the whole monitor on the device: a Pan-Tompkins detector finds each beat in the ECG, and a 10,140-parameter one-dimensional convolutional network classifies it from its shape, its difference from the wearer's usual beat, and its timing, into the four AAMI EC57 classes. Trained on 18 patients of the MIT-BIH Arrhythmia Database and tested on 22 others, it caught 90.5% of ventricular ectopic beats (85.1% of its calls right) but only 42% of supraventricular ones (37–82% over five training seeds). Fine-tuned on the device on each patient's first 5 minutes of labelled beats, it caught 95.5% of ventricular (90.9% right) and 91.4% of supraventricular beats over the remaining 25 minutes, on every seed within 3 points. Half its supraventricular calls were still wrong, and more than 90% of those wrong calls came from two patients whose atrial fibrillation began after the first 5 minutes. On an STM32U585 it takes 4.8 ms a beat, and the whole monitor about 1.2% of the processor; the fine-tuning takes 43 seconds.
 
 | | |
 |---|---|
@@ -10,7 +10,7 @@
 | **Data** | Real: the MIT-BIH Arrhythmia Database [1, 2, 3], 44 half-hour recordings from 43 people, every beat labelled by cardiologists. Split by patient: 18 to train, 4 to validate, 22 to test (de Chazal's DS1/DS2 [4]) |
 | **Model** | The beat (0.7 s), its difference from the wearer's usual beat, and four timing features → three 1-D convolutions (1×7, 1×5, 1×5) → FC 32 → N/S/V/F; 10,140 parameters |
 | **Hardware** | STM32U585 (Cortex-M33, 160 MHz), standing in for the microcontroller in an ECG patch or Holter monitor |
-| **Result** | On patients it never saw: V caught 90.5%, S 42%. Fine-tuned on the device to each patient's first 5 minutes: V 95.5%, S 91.4%. 5.2 ms per beat on the device; fine-tuning 45 s |
+| **Result** | On patients it never saw: V caught 90.5%, S 42%. Fine-tuned on the device to each patient's first 5 minutes: V 95.5%, S 91.4%. 4.8 ms per beat on the device; fine-tuning 43 s |
 
 ## 1. The problem
 
@@ -184,8 +184,8 @@ Each part of the method, removed in turn, seeds 1–3 (`./train --without`, `./t
 ```
    text	   data	    bss	    dec	    hex	filename
    4710	      0	      0	   4710	   1266	stm32/ecg_monitor.o
-  44066	      0	      0	  44066	   ac22	stm32/nn.o
-  48776	      0	      0	  48776	   be88	(TOTALS)
+  45278	      0	      0	  45278	   b0de	stm32/nn.o
+  49988	      0	      0	  49988	   c344	(TOTALS)
 ```
 
 **Measured on the board.** On an STM32U585 at 160 MHz (the STEVAL-STWINBX1), `-Ofast`, with the seed-1 model loaded from flash into RAM (`nn_load_model_inplace_copy()`, since fine-tuning changes the weights), replaying the first 10 minutes of test record 233 from flash. The monitor found the same 512 beats in the first 5 minutes as the desktop, at the same R peaks, and every probability agreed with the desktop's to within 10⁻⁶.
@@ -193,9 +193,9 @@ Each part of the method, removed in turn, seeds 1–3 (`./train --without`, `./t
 | | |
 |---|---|
 | Front end, per sample (360 a second) | 10.6 µs |
-| One beat's classification (`nn_predict()`) | **5.2 ms** |
-| The whole monitor, on this record (about 100 beats a minute) | 1.3% of the processor |
-| Fine-tuning on 512 beats and the 48 kept, 5 passes | **45 s** (16 ms a step) |
+| One beat's classification (`nn_predict()`) | **4.8 ms** |
+| The whole monitor, on this record (about 100 beats a minute) | 1.2% of the processor |
+| Fine-tuning on 512 beats and the 48 kept, 5 passes | **43 s** (15 ms a step) |
 | The monitor's state (`ecg_monitor_t`) | 12.9 KB |
 | The model, in flash | 40.8 KB |
 | The kept beats, in flash | 24.7 KB |
@@ -205,7 +205,7 @@ Each part of the method, removed in turn, seeds 1–3 (`./train --without`, `./t
 
 After fine-tuning, the board classified minutes 5–10 of the record: 368 of 369 normal beats, 129 of 131 V beats, and called both F beats V, as the desktop did.
 
-The classification is where the time goes: 5.2 ms for about 124,000 multiply-adds, under 7 cycles each with the activations and pooling included. The three convolution layers take 86% of it, their GELUs a fifth of that. This core's floating-point multiply-add takes 3 cycles and can't overlap a load, so the library's convolution keeps 16 sums in registers at a time, 4 output channels by 4 positions, and loads each weight and input once for four of them: just under 5 cycles a multiply-add. Fine-tuning takes 45 s; the firmware has to keep sampling meanwhile (into a buffer, from an interrupt) or run it at a lower priority. Once fine-tuned, the 263 KB of beats can be freed.
+The classification is where the time goes: 4.8 ms for about 124,000 multiply-adds, about 6 cycles each with the activations and pooling included. The three convolution layers take 90% of it, and their 3,472 GELUs 30% of that. This core's floating-point multiply-add takes 3 cycles, 4 if it needs the last one's result, and can't overlap a load, so the library's convolution keeps 16 sums in registers at a time, 4 output channels by 4 positions, and loads each weight and input once for four of them: just under 5 cycles a multiply-add. It computes GELUs two at a time, each one's polynomial interleaved with the other's: 61 cycles a GELU, most of it a 14-cycle divide and the multiply-adds. Fine-tuning takes 43 s; the firmware has to keep sampling meanwhile (into a buffer, from an interrupt) or run it at a lower priority. Once fine-tuned, the 263 KB of beats can be freed.
 
 **Firmware loop.** On the device, the monitor becomes:
 

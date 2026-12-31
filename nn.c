@@ -323,27 +323,51 @@ static float activation_function_tanh_fast(float a, bool derivative)
 // with p(z) = 1 + a1 z + ... + a6 z^6, to within 3e-7. So the CDF is
 // 1 - 0.5 / p^16 above 0 and 0.5 / p^16 below, where it's small, without
 // computing erf and adding 1, which would cancel. Only multiplies, adds,
-// and one divide: 62 cycles a GELU on a Cortex-M33, at any input, where
-// newlib's erff() takes about 100 below 1 and over 300 beyond 3. |z| is
-// clamped to 6, so the 16th power can't overflow, and the tail is 0
-// beyond it: the formula's 1.6e-16 there (against a true 1e-17) would
-// make GELU(-1e30) -1.6e14, not 0.
+// and one divide, where newlib's erff() takes about 100 cycles on a
+// Cortex-M33 below 1 and over 300 beyond 3. |z| is clamped to 6, so the
+// 16th power can't overflow, and the tail is 0 beyond it: the formula's
+// 1.6e-16 there (against a true 1e-17) would make GELU(-1e30) -1.6e14,
+// not 0. 0 / p is that 0, chosen before the divide so there's no branch
+// around it.
+// Two values at a time, x0's and x1's steps in turn: a Cortex-M33's
+// floating-point unit doesn't pipeline a multiply-add, and takes 4 cycles,
+// not 3, for one whose result the next needs, so a layer's GELUs (see
+// nn_gelu_layer()) take 61 cycles each at -Ofast where one at a time took
+// 70, and 64 at -Os where it took 81.
+static NN_ALWAYS_INLINE void nn_normal_cdf2(float x0, float x1, float *c0, float *c1)
+{
+  const float z0 = fminf(fabsf(x0) * 0.70710678118654752440f, 6.0f);
+  const float z1 = fminf(fabsf(x1) * 0.70710678118654752440f, 6.0f);
+  float p0 = 0.0000430638f, p1 = 0.0000430638f;
+#define NN_CDF_STEP(a)                                                    \
+  p0 = p0 * z0 + (a);                                                     \
+  p1 = p1 * z1 + (a);
+  NN_CDF_STEP(0.0002765672f)
+  NN_CDF_STEP(0.0001520143f)
+  NN_CDF_STEP(0.0092705272f)
+  NN_CDF_STEP(0.0422820123f)
+  NN_CDF_STEP(0.0705230784f)
+  NN_CDF_STEP(1.0f)
+#undef NN_CDF_STEP
+  p0 *= p0; // ^2
+  p1 *= p1;
+  p0 *= p0; // ^4
+  p1 *= p1;
+  p0 *= p0; // ^8
+  p1 *= p1;
+  p0 *= p0; // ^16
+  p1 *= p1;
+  const float t0 = (z0 < 6.0f ? 0.5f : 0.0f) / p0, t1 = (z1 < 6.0f ? 0.5f : 0.0f) / p1;
+  *c0 = x0 < 0.0f ? t0 : 1.0f - t0;
+  *c1 = x1 < 0.0f ? t1 : 1.0f - t1;
+}
+
+// The standard normal CDF of one value.
 static float nn_normal_cdf(float x)
 {
-  const float z = fminf(fabsf(x) * 0.70710678118654752440f, 6.0f);
-  float p = 0.0000430638f;
-  p = p * z + 0.0002765672f;
-  p = p * z + 0.0001520143f;
-  p = p * z + 0.0092705272f;
-  p = p * z + 0.0422820123f;
-  p = p * z + 0.0705230784f;
-  p = p * z + 1.0f;
-  p *= p; // ^2
-  p *= p; // ^4
-  p *= p; // ^8
-  p *= p; // ^16
-  const float tail = z < 6.0f ? 0.5f / p : 0.0f;
-  return x < 0.0f ? tail : 1.0f - tail;
+  float c, same;
+  nn_normal_cdf2(x, x, &c, &same);
+  return c;
 }
 
 // Gaussian Error Linear Unit (GELU) activation function
@@ -356,6 +380,41 @@ static float activation_function_gelu(float a, bool derivative)
     return cdf + a * pdf;
   }
   return a * cdf;
+}
+
+// GELU over a layer, out[j] = GELU(pre[j]), two values at a time (see
+// nn_normal_cdf2()). The same operations on each value as
+// activation_function_gelu(), and so the same results.
+__attribute__((noinline)) static void nn_gelu_layer(const float *restrict pre, float *restrict out, int n)
+{
+  int j = 0;
+  for (; j + 1 < n; j += 2) {
+    float c0, c1;
+    nn_normal_cdf2(pre[j], pre[j + 1], &c0, &c1);
+    out[j] = pre[j] * c0;
+    out[j + 1] = pre[j + 1] * c1;
+  }
+  if (j < n)
+    out[j] = activation_function_gelu(pre[j], false);
+}
+
+// grad[j] *= GELU's derivative at pre[j], two values at a time as
+// nn_gelu_layer() does: on a Cortex-M33, 128 cycles a value at -Ofast
+// where one at a time took 143, and 137 at -Os where it took 169.
+__attribute__((noinline)) static void nn_gelu_derivative_layer(const float *restrict pre, float *restrict grad, int n)
+{
+  const float inv_sqrt2pi = 0.39894228040143267794f;
+  int j = 0;
+  for (; j + 1 < n; j += 2) {
+    const float a0 = pre[j], a1 = pre[j + 1];
+    float c0, c1;
+    nn_normal_cdf2(a0, a1, &c0, &c1);
+    const float pdf0 = inv_sqrt2pi * nn_exp(-0.5f * a0 * a0), pdf1 = inv_sqrt2pi * nn_exp(-0.5f * a1 * a1);
+    grad[j] *= c0 + a0 * pdf0;
+    grad[j + 1] *= c1 + a1 * pdf1;
+  }
+  if (j < n)
+    grad[j] *= activation_function_gelu(pre[j], true);
 }
 
 // Sigmoid Linear Unit (SiLU) activation function (aka Swish)
@@ -438,7 +497,6 @@ static float activation_function_silu_layer(float a, bool derivative)
   case ACTIVATION_FUNCTION_TYPE_SIGMOID_FAST: LOOP(activation_function_sigmoid_fast) \
   case ACTIVATION_FUNCTION_TYPE_TANH: LOOP(activation_function_tanh_layer) \
   case ACTIVATION_FUNCTION_TYPE_TANH_FAST: LOOP(activation_function_tanh_fast) \
-  case ACTIVATION_FUNCTION_TYPE_GELU: LOOP(activation_function_gelu)      \
   case ACTIVATION_FUNCTION_TYPE_SILU: LOOP(activation_function_silu_layer)
 
 // out[j] = the activation of pre[j], for j below n. (Never softmax, which
@@ -451,6 +509,9 @@ static void nn_activate(int activation, const float *restrict pre, float *restri
   break;
   switch (activation) {
     NN_ACTIVATION_CASES(NN_ACTIVATE_LOOP)
+  case ACTIVATION_FUNCTION_TYPE_GELU:
+    nn_gelu_layer(pre, out, n);
+    break;
   default:
     for (int j = 0; j < n; j++)
       out[j] = activation_function[activation](pre[j], false);
@@ -468,6 +529,9 @@ static void nn_activate_derivative(int activation, const float *restrict pre, fl
   break;
   switch (activation) {
     NN_ACTIVATION_CASES(NN_DERIVATIVE_LOOP)
+  case ACTIVATION_FUNCTION_TYPE_GELU:
+    nn_gelu_derivative_layer(pre, grad, n);
+    break;
   default:
     for (int j = 0; j < n; j++)
       grad[j] *= activation_function[activation](pre[j], true);
@@ -1325,23 +1389,24 @@ static NN_ALWAYS_INLINE void nn_pool_forward_k(nn_t *nn, int layer, const poolin
   }
 }
 
-// One row of a 2x2, stride-2 MIN/MAX pool's windows: r0 and r1 are the
-// window rows' inputs, first the index of r0[0] in the previous layer. The
-// same comparisons as nn_pool_forward_k()'s, in the same order -- the top
-// row's pair, then the bottom's, each needing to beat the best so far --
-// but with each choosing by a select instead of a branch, and a row of
-// windows at a time, so they vectorize. On a desktop, the examples' max
-// pools took 2.0x to 2.5x less time. The same results, but for the sign
-// of a zero under -ffast-math.
+// One row of a MIN/MAX pool's 2-wide, stride-2 windows, 2 high or 1:
+// r0 and r1 are the window rows' inputs (r1 unused for 1 high), first the
+// index of r0[0] in the previous layer. The same comparisons as
+// nn_pool_forward_k()'s, in the same order -- the top row's pair, then the
+// bottom's, each needing to beat the best so far -- but with each
+// choosing by a select instead of a branch, and a row of windows at a
+// time, so they vectorize. On a desktop, the examples' 2x2 max pools took
+// 2.0x to 2.5x less time; on a Cortex-M33, a 1x2 one takes 2.9x less. The
+// same results, but for the sign of a zero under -ffast-math.
 // out and pre may be the same buffer: a model loaded in place shares its
 // activation buffers (see nn_load_model_inplace_impl()).
 static NN_ALWAYS_INLINE void nn_pool_row2(const float *restrict r0, const float *restrict r1, float *out, float *pre,
                                           int *restrict argmax, int first, int in_w, int x_out,
-                                          const pooling_type_t type, const bool winners)
+                                          const pooling_type_t type, const int ph, const bool winners)
 {
   for (int ox = 0; ox < x_out; ++ox) {
     const int i = 2 * ox;
-    const float a = r0[i], b = r0[i + 1], c = r1[i], d = r1[i + 1];
+    const float a = r0[i], b = r0[i + 1];
     float best = type == POOLING_TYPE_MAX ? -FLT_MAX : FLT_MAX;
     int w = 0; // the winner's offset from the window's first input
     bool t = type == POOLING_TYPE_MAX ? a > best : a < best;
@@ -1349,12 +1414,15 @@ static NN_ALWAYS_INLINE void nn_pool_row2(const float *restrict r0, const float 
     t = type == POOLING_TYPE_MAX ? b > best : b < best;
     best = t ? b : best;
     w = t ? 1 : w;
-    t = type == POOLING_TYPE_MAX ? c > best : c < best;
-    best = t ? c : best;
-    w = t ? in_w : w;
-    t = type == POOLING_TYPE_MAX ? d > best : d < best;
-    best = t ? d : best;
-    w = t ? in_w + 1 : w;
+    if (ph == 2) {
+      const float c = r1[i], d = r1[i + 1];
+      t = type == POOLING_TYPE_MAX ? c > best : c < best;
+      best = t ? c : best;
+      w = t ? in_w : w;
+      t = type == POOLING_TYPE_MAX ? d > best : d < best;
+      best = t ? d : best;
+      w = t ? in_w + 1 : w;
+    }
     out[ox] = best;
     pre[ox] = best;
     // With no input passing (all NaN, or none beyond -FLT_MAX/FLT_MAX), w
@@ -1364,23 +1432,25 @@ static NN_ALWAYS_INLINE void nn_pool_row2(const float *restrict r0, const float 
   }
 }
 
-// nn_pool_forward_k() for a 2x2, stride-2 MIN/MAX pool.
-static NN_ALWAYS_INLINE void nn_pool_forward_2x2(nn_t *nn, int layer, const pooling_type_t type)
+// nn_pool_forward_k() for a MIN/MAX pool of 2-wide, stride-2 windows, ph
+// (1 or 2) high, at any vertical stride.
+static NN_ALWAYS_INLINE void nn_pool_forward_x2(nn_t *nn, int layer, const pooling_type_t type, const int ph)
 {
   const pool_t *pool = nn->config[layer];
   const int in_w = pool->in_w, x_out = pool->out_w, plane_in = in_w * pool->in_h;
+  const int row_step = pool->stride_h * in_w;
   const float *in = nn->neuron[layer - 1];
   float *out = nn->neuron[layer], *pre = nn->preact[layer];
   int *argmax = nn->pool_argmax[layer];
   int oidx = 0;
   for (int c = 0; c < pool->channels; ++c)
     for (int oy = 0; oy < pool->out_h; ++oy, oidx += x_out) {
-      const int first = c * plane_in + 2 * oy * in_w;
+      const int first = c * plane_in + oy * row_step;
+      const float *r0 = in + first, *r1 = ph == 2 ? r0 + in_w : r0;
       if (argmax)
-        nn_pool_row2(in + first, in + first + in_w, out + oidx, pre + oidx, argmax + oidx, first, in_w, x_out, type,
-                     true);
+        nn_pool_row2(r0, r1, out + oidx, pre + oidx, argmax + oidx, first, in_w, x_out, type, ph, true);
       else
-        nn_pool_row2(in + first, in + first + in_w, out + oidx, pre + oidx, NULL, first, in_w, x_out, type, false);
+        nn_pool_row2(r0, r1, out + oidx, pre + oidx, NULL, first, in_w, x_out, type, ph, false);
     }
 }
 
@@ -1396,10 +1466,13 @@ void nn_pool_forward(nn_t *nn, int layer)
   }
   const int ph = pool->pool_h, pw = pool->pool_w;
   const bool square2 = ph == 2 && pw == 2, stride2 = pool->stride_h == 2 && pool->stride_w == 2;
+  const bool row2 = ph == 1 && pw == 2 && pool->stride_w == 2;
   switch (pool->pooling_type) {
     case POOLING_TYPE_MAX:
       if (square2 && stride2)
-        nn_pool_forward_2x2(nn, layer, POOLING_TYPE_MAX);
+        nn_pool_forward_x2(nn, layer, POOLING_TYPE_MAX, 2);
+      else if (row2)
+        nn_pool_forward_x2(nn, layer, POOLING_TYPE_MAX, 1);
       else if (square2)
         nn_pool_forward_k(nn, layer, POOLING_TYPE_MAX, 2, 2);
       else
@@ -1407,7 +1480,9 @@ void nn_pool_forward(nn_t *nn, int layer)
       break;
     case POOLING_TYPE_MIN:
       if (square2 && stride2)
-        nn_pool_forward_2x2(nn, layer, POOLING_TYPE_MIN);
+        nn_pool_forward_x2(nn, layer, POOLING_TYPE_MIN, 2);
+      else if (row2)
+        nn_pool_forward_x2(nn, layer, POOLING_TYPE_MIN, 1);
       else if (square2)
         nn_pool_forward_k(nn, layer, POOLING_TYPE_MIN, 2, 2);
       else

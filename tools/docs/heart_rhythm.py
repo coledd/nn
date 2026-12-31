@@ -47,7 +47,7 @@ def make_banner():
             "fine-tuned to each wearer on the device."],
            [("95%", "of V beats caught,", "fine-tuned on-device"),
             ("91%", "of S beats caught,", "up from 42%"),
-            ("5.2 ms", "per beat on", "the STM32U585")],
+            ("4.8 ms", "per beat on", "the STM32U585")],
            ["1-D CNN", "MIT-BIH Arrhythmia Database", "AAMI EC57", "STM32U585", "On-device fine-tuning"])
 
 
