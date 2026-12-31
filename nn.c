@@ -1593,6 +1593,122 @@ static void nn_pool_backward(nn_t *nn, int layer, float *grad_in)
 #endif
 #endif
 
+// An LSTM unit's four gate sums, before the bias: the dot products of rows
+// w, w + stride, w + 2 * stride and w + 3 * stride (row_len floats each:
+// input weights, then recurrent) with x (nx floats) then h (nh), each in
+// order. Built for size without float vector instructions, out of line,
+// so the loops keep their sums and pointers in registers: inside
+// forward_propagation(), gcc -Os kept some on the stack, and LSTM and GRU
+// steps took 15% longer on a Cortex-M33. Built for speed, out of line
+// costs a call per unit, 3-6% there. With vector instructions, inline,
+// where gcc vectorizes them as it always has, for the same results.
+#if NN_CONV_ROWS || !defined(__OPTIMIZE_SIZE__)
+#define NN_GATE_SUMS NN_ALWAYS_INLINE
+#else
+#define NN_GATE_SUMS __attribute__((noinline))
+#endif
+static NN_GATE_SUMS void nn_lstm_sums(float s[4], const float *restrict x, int nx,
+                                                   const float *restrict h, int nh, const float *restrict w,
+                                                   size_t stride)
+{
+  const float *w0 = w, *w1 = w + stride, *w2 = w1 + stride, *w3 = w2 + stride;
+  float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+  for (int k = 0; k < nx; k++) {
+    const float v = x[k];
+    s0 += v * w0[k];
+    s1 += v * w1[k];
+    s2 += v * w2[k];
+    s3 += v * w3[k];
+  }
+  for (int k = 0; k < nh; k++) {
+    const float v = h[k];
+    s0 += v * w0[nx + k];
+    s1 += v * w1[nx + k];
+    s2 += v * w2[nx + k];
+    s3 += v * w3[nx + k];
+  }
+  s[0] = s0;
+  s[1] = s1;
+  s[2] = s2;
+  s[3] = s3;
+}
+
+// A GRU unit's sums, the same way: s[0] and s[1] the reset and update
+// gates' over x then h, s[2] the candidate's over x only, and s[3] its
+// over h, which the reset gate scales.
+static NN_GATE_SUMS void nn_gru_sums(float s[4], const float *restrict x, int nx,
+                                                  const float *restrict h, int nh, const float *restrict w,
+                                                  size_t stride)
+{
+  const float *w0 = w, *w1 = w + stride, *w2 = w1 + stride;
+  float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+  for (int k = 0; k < nx; k++) {
+    const float v = x[k];
+    s0 += v * w0[k];
+    s1 += v * w1[k];
+    s2 += v * w2[k];
+  }
+  for (int k = 0; k < nh; k++) {
+    const float v = h[k];
+    s0 += v * w0[nx + k];
+    s1 += v * w1[nx + k];
+    s3 += v * w2[nx + k];
+  }
+  s[0] = s0;
+  s[1] = s1;
+  s[2] = s2;
+  s[3] = s3;
+}
+
+// out[j] = bias[j] + the dot product of row j of w (row_len floats a row)
+// with x (nx floats) then h (nh floats, the next nh of the row), for j
+// below rows: a float FC or RNN layer's preactivations. Each row's sum adds
+// its terms in order. On a CPU with float vector instructions
+// (NN_CONV_ROWS 1), one row at a time, which the compiler vectorizes.
+// Without them, 4 rows at a time, so each x[k] loaded serves four rows and
+// the four multiply-adds don't wait on each other: a Cortex-M33's
+// multiply-add takes 4 cycles when it needs the last one's result. gcc
+// does this itself at -O3 and -Ofast, but not at -Os, where the
+// benchmark's FC model took twice as long.
+static void nn_rows_dot(float *restrict out, const float *restrict x, int nx, const float *restrict h, int nh,
+                        const float *restrict w, int row_len, int rows, const float *restrict bias)
+{
+  int j = 0;
+#if !NN_CONV_ROWS
+  for (; j + 4 <= rows; j += 4) {
+    const float *w0 = w + (size_t)j * row_len, *w1 = w0 + row_len, *w2 = w1 + row_len, *w3 = w2 + row_len;
+    float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+    for (int k = 0; k < nx; k++) {
+      const float v = x[k];
+      s0 += v * w0[k];
+      s1 += v * w1[k];
+      s2 += v * w2[k];
+      s3 += v * w3[k];
+    }
+    for (int k = 0; k < nh; k++) {
+      const float v = h[k];
+      s0 += v * w0[nx + k];
+      s1 += v * w1[nx + k];
+      s2 += v * w2[nx + k];
+      s3 += v * w3[nx + k];
+    }
+    out[j] = s0 + bias[j];
+    out[j + 1] = s1 + bias[j + 1];
+    out[j + 2] = s2 + bias[j + 2];
+    out[j + 3] = s3 + bias[j + 3];
+  }
+#endif
+  for (; j < rows; j++) {
+    const float *wrow = w + (size_t)j * row_len;
+    float sum = 0.0f;
+    for (int k = 0; k < nx; k++)
+      sum += x[k] * wrow[k];
+    for (int k = 0; k < nh; k++)
+      sum += h[k] * wrow[nx + k];
+    out[j] = sum + bias[j];
+  }
+}
+
 #if NN_CONV_ROWS
 // For kernel tap `k` along one axis: the outputs o, from *lo up to but not
 // including *hi, whose input o * stride - padding + k lands inside
@@ -3282,8 +3398,7 @@ static void nn_recurrent_int8(nn_t *nn, int i, const float *h, float *pre, int s
 // pure pass-through, as is standard at inference.
 static void forward_propagation(nn_t *nn, bool training)
 {
-  float sum;
-  int i, j, k;
+  int i, j;
 
   // Calculate neuron values in each layer
   for (i = 1; i < (int)nn->depth; i++) {
@@ -3328,7 +3443,7 @@ static void forward_propagation(nn_t *nn, bool training)
                 nn_dot4_q15(wide, w, row_len, n4, s);
                 for (int t = 0; t < 4; t++) {
                   const int8_t *wt = w + (size_t)t * row_len;
-                  for (k = n4; k < row_len; k++)
+                  for (int k = n4; k < row_len; k++)
                     s[t] += (int32_t)q[k] * wt[k];
                   const int32_t acc = s[t] - zero_point * nn->weight_sum[i][j + t];
                   nn->preact[i][j + t] = (float)acc * (in_scale * nn->weight_scale[i][j + t]) + nn->bias[i][j + t];
@@ -3342,14 +3457,8 @@ static void forward_propagation(nn_t *nn, bool training)
               nn->preact[i][j] = (float)acc * (in_scale * nn->weight_scale[i][j]) + nn->bias[i][j];
             }
           } else {
-            for (j = 0; j < width_i; j++) {
-              sum = 0.0f;
-              const float *wrow = nn->weight[i] + j * row_len;
-              for (k = 0; k < row_len; k++) {
-                sum += nn->neuron[i - 1][k] * wrow[k];
-              }
-              nn->preact[i][j] = sum + nn->bias[i][j];
-            }
+            nn_rows_dot(nn->preact[i], nn->neuron[i - 1], row_len, NULL, 0, nn->weight[i], row_len, width_i,
+                        nn->bias[i]);
           }
           // Second pass: apply the activation. Softmax (only ever valid
           // here on LAYER_TYPE_OUTPUT -- enforced by nn_add_layer()) is a
@@ -3418,15 +3527,8 @@ static void forward_propagation(nn_t *nn, bool training)
             // 8-bit inputs and state (see nn_recurrent_int8()).
             nn_recurrent_int8(nn, i, prev, nn->preact[i], hidden, NULL);
           } else {
-            for (j = 0; j < hidden; j++) {
-              sum = 0.0f;
-              const float *wrow = nn->weight[i] + j * row_len;
-              for (k = 0; k < row_len_in; k++)
-                sum += nn->neuron[i - 1][k] * wrow[k];
-              for (k = 0; k < hidden; k++)
-                sum += prev[k] * wrow[row_len_in + k];
-              nn->preact[i][j] = sum + nn->bias[i][j];
-            }
+            nn_rows_dot(nn->preact[i], nn->neuron[i - 1], row_len_in, prev, hidden, nn->weight[i], row_len, hidden,
+                        nn->bias[i]);
           }
           // Softmax is restricted to LAYER_TYPE_OUTPUT by nn_add_layer(), so
           // (unlike the FC/OUTPUT case above) there is no whole-layer
@@ -3494,25 +3596,10 @@ static void forward_propagation(nn_t *nn, bool training)
             }
           } else {
             for (j = 0; j < hidden; j++) {
-              float pre_i = 0.0f, pre_f = 0.0f, pre_g = 0.0f, pre_o = 0.0f;
-              const float *w_i = nn->weight[i] + (0 * hidden + j) * row_len;
-              const float *w_f = nn->weight[i] + (1 * hidden + j) * row_len;
-              const float *w_g = nn->weight[i] + (2 * hidden + j) * row_len;
-              const float *w_o = nn->weight[i] + (3 * hidden + j) * row_len;
-              for (k = 0; k < row_len_in; k++) {
-                float x = nn->neuron[i - 1][k];
-                pre_i += x * w_i[k];
-                pre_f += x * w_f[k];
-                pre_g += x * w_g[k];
-                pre_o += x * w_o[k];
-              }
-              for (k = 0; k < hidden; k++) {
-                float hp = h_prev[k];
-                pre_i += hp * w_i[row_len_in + k];
-                pre_f += hp * w_f[row_len_in + k];
-                pre_g += hp * w_g[row_len_in + k];
-                pre_o += hp * w_o[row_len_in + k];
-              }
+              float sums[4];
+              nn_lstm_sums(sums, nn->neuron[i - 1], row_len_in, h_prev, hidden, nn->weight[i] + (size_t)j * row_len,
+                           (size_t)hidden * row_len);
+              float pre_i = sums[0], pre_f = sums[1], pre_g = sums[2], pre_o = sums[3];
               pre_i += nn->bias[i][0 * hidden + j];
               pre_f += nn->bias[i][1 * hidden + j];
               pre_g += nn->bias[i][2 * hidden + j];
@@ -3590,22 +3677,11 @@ static void forward_propagation(nn_t *nn, bool training)
             }
           } else {
             for (j = 0; j < hidden; j++) {
-              float pre_r = 0.0f, pre_z = 0.0f, pre_n = 0.0f, n_recur = 0.0f;
-              const float *w_r = nn->weight[i] + (0 * hidden + j) * row_len;
-              const float *w_z = nn->weight[i] + (1 * hidden + j) * row_len;
-              const float *w_n = nn->weight[i] + (2 * hidden + j) * row_len;
-              for (k = 0; k < row_len_in; k++) {
-                float x = nn->neuron[i - 1][k];
-                pre_r += x * w_r[k];
-                pre_z += x * w_z[k];
-                pre_n += x * w_n[k];
-              }
-              for (k = 0; k < hidden; k++) {
-                float hp = h_prev[k];
-                pre_r += hp * w_r[row_len_in + k];
-                pre_z += hp * w_z[row_len_in + k];
-                n_recur += hp * w_n[row_len_in + k];
-              }
+              float sums[4];
+              nn_gru_sums(sums, nn->neuron[i - 1], row_len_in, h_prev, hidden, nn->weight[i] + (size_t)j * row_len,
+                          (size_t)hidden * row_len);
+              float pre_r = sums[0], pre_z = sums[1], pre_n = sums[2];
+              const float n_recur = sums[3];
               pre_r += nn->bias[i][0 * hidden + j];
               pre_z += nn->bias[i][1 * hidden + j];
               gate_r[j] = activation_function_sigmoid(pre_r, false);
