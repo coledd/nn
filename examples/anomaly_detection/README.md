@@ -2,7 +2,7 @@
   <img src="figures/banner.svg" alt="Anomaly Detection: learning one machine's normal vibration on the sensor itself, and flagging any change, with no fault data." width="100%">
 </p>
 
-> **Abstract.** [Predictive maintenance](../predictive_maintenance/README.md) names a developing fault, but only one it was trained on, and training takes examples of every fault on the kind of machine being monitored, which almost nobody has. This example needs none. The sensor node learns what its own machine's vibration looks like during its first days of running, then flags anything that doesn't look like that. It reuses predictive maintenance's 64-band fingerprint. An autoencoder, a 4,744-parameter network trained to reproduce its input through an 8-number bottleneck, is pretrained on 300 simulated healthy machines and fine-tuned to its own machine on the device, in 2.7 seconds on an STM32U585. On simulated machines run to failure, at the device's real rate of one snapshot every 40 minutes, it caught every one of 140 developing faults while they were 2–26% of the way to failure, with no false alarm in 5,777 healthy machine-days. A classifier trained on these exact faults warns earlier, at 2–5%. Trained without the fault it then met, the same classifier never warned on any of the imbalance or misalignment machines, and warned 1.2 to 10 times later on the rest. On the real IMS run-to-failure bearings, the monitor caught all three failures 49–70 hours ahead, where overall-vibration alarms gave hours or nothing. Getting there took two detectors rather than one. Real machines drift, so a monitor that only remembers its first days ends up alarming on the drift. A monitor that keeps relearning normal absorbs any fault that grows slowly enough. So one detector relearns daily and catches changes over hours to days, and a second, much simpler one never relearns and catches slow wear.
+> **Abstract.** [Predictive maintenance](../predictive_maintenance/README.md) names a developing fault, but only one it was trained on, and training takes examples of every fault on the kind of machine being monitored, which almost nobody has. This example needs none. The sensor node learns what its own machine's vibration looks like during its first days of running, then flags anything that doesn't look like that. It reuses predictive maintenance's 64-band fingerprint. An autoencoder, a 4,744-parameter network trained to reproduce its input through an 8-number bottleneck, is pretrained on 300 simulated healthy machines and fine-tuned to its own machine on the device, in 2.5 seconds on an STM32U585. On simulated machines run to failure, at the device's real rate of one snapshot every 40 minutes, it caught every one of 140 developing faults while they were 2–26% of the way to failure, with no false alarm in 5,777 healthy machine-days. A classifier trained on these exact faults warns earlier, at 2–5%. Trained without the fault it then met, the same classifier never warned on any of the imbalance or misalignment machines, and warned 1.2 to 10 times later on the rest. On the real IMS run-to-failure bearings, the monitor caught all three failures 49–70 hours ahead, where overall-vibration alarms gave hours or nothing. Getting there took two detectors rather than one. Real machines drift, so a monitor that only remembers its first days ends up alarming on the drift. A monitor that keeps relearning normal absorbs any fault that grows slowly enough. So one detector relearns daily and catches changes over hours to days, and a second, much simpler one never relearns and catches slow wear.
 
 | | |
 |---|---|
@@ -10,7 +10,7 @@
 | **Data** | Healthy running only: 300 simulated machines to pretrain, and each machine's own first 200 snapshots on the device. Tested on simulated faults (`../predictive_maintenance/machine_sim.c`) and the real IMS run-to-failure bearings |
 | **Model** | 64-band fingerprint, standardized per machine → FC 32 → FC 8 → FC 32 → 64 (autoencoder); 4,744 parameters; fine-tuned and refreshed on the device. Plus a z-score against the commissioning statistics, never refreshed |
 | **Hardware** | STM32U585 (Cortex-M33, 160 MHz) with an IIS3DWB wideband vibration sensor — ST's STWIN.box kit |
-| **Result** | 140 of 140 simulated faults caught at 2–26% of failure severity, no false alarms in 5,777 healthy machine-days; all three IMS failures caught 49–70 hours ahead; commissioning 2.7 s and a daily refresh 0.7 s on the device |
+| **Result** | 140 of 140 simulated faults caught at 2–26% of failure severity, no false alarms in 5,777 healthy machine-days; all three IMS failures caught 49–70 hours ahead; commissioning 2.5 s and a daily refresh 0.6 s on the device |
 
 ## 1. The problem
 
@@ -198,10 +198,10 @@ Like the prosthetic hand's, this firmware trains, so linking with `--gc-sections
 
 | | Time | With `-Os` |
 |---|---|---|
-| Commissioning: 20 passes of fine-tuning over 150 snapshots, plus statistics and thresholds | **2.68 s** | 4.06 s |
-| A daily refresh: 5 passes, plus statistics and thresholds | **0.68 s** | 1.03 s |
+| Commissioning: 20 passes of fine-tuning over 150 snapshots, plus statistics and thresholds | **2.52 s** | 3.34 s |
+| A daily refresh: 5 passes, plus statistics and thresholds | **0.64 s** | 0.85 s |
 | One snapshot's fingerprint (8 frames, 24 FFTs of 4,096 points) | 183 ms | 172 ms |
-| Scoring it with all three detectors | **0.25 ms** | 0.47 ms |
+| Scoring it with all three detectors | **0.20 ms** | 0.25 ms |
 
 The board computed the same thresholds as QEMU's Cortex-M33. Its pseudo-random order of training snapshots comes from newlib's `rand()`, not glibc's, so they aren't the desktop's to the bit, as no fine-tuned network on a different C library would be.
 

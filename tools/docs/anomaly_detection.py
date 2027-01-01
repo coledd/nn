@@ -67,7 +67,7 @@ def make_banner():
             "itself, and flagging any change, with no fault data."],
            [("20/20", "machines warned,", "every fault"),
             ("0", "false alarms in", "5,777 healthy days"),
-            ("2.7 s", "on-device", "commissioning")],
+            ("2.5 s", "on-device", "commissioning")],
            ["Autoencoder", "Fine-tuned on the device", "No fault data", "STM32U585 + IIS3DWB", "IMS real bearings"])
 
 

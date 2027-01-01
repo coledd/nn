@@ -2,7 +2,7 @@
   <img src="figures/banner.svg" alt="Battery State of Charge: estimating a lithium-ion cell's remaining charge from its voltage, current and temperature, once a second." width="100%">
 </p>
 
-> **Abstract.** Every battery-powered product has to say how much charge is left, and the chip that says it measures only the cell's voltage, current and temperature. Counting the current in and out is exact with a perfect sensor and a known start, and drifts with a real one; the voltage says little while the cell is under load. This example trains a 4,001-parameter recurrent network (a GRU) to estimate the state of charge once a second from those three measurements, on real drive-cycle recordings of an LG 18650HG2 cell at six temperatures from −20 to 40 °C. On drive cycles it never trained on, with a current sensor up to 1% and 50 mA off, its error was 1.0% RMSE (0.99–1.21% over five training seeds), against 2.0% for an extended Kalman filter, the industry's standard method, and 1.8% for counting the current. Joining a discharge partway through, as after a reset, it was within 3% of the truth a median 11 seconds later, on every run. The Kalman filter never got there on two runs in five, and took a median 13 minutes on the rest; counting, on nine in ten, never did. What makes it work is training the network to remember on purpose: backpropagating 64 seconds back through time rather than 1 cut its error from 6.5% to 1.0%. It takes 196 µs a second on an STM32U585.
+> **Abstract.** Every battery-powered product has to say how much charge is left, and the chip that says it measures only the cell's voltage, current and temperature. Counting the current in and out is exact with a perfect sensor and a known start, and drifts with a real one; the voltage says little while the cell is under load. This example trains a 4,001-parameter recurrent network (a GRU) to estimate the state of charge once a second from those three measurements, on real drive-cycle recordings of an LG 18650HG2 cell at six temperatures from −20 to 40 °C. On drive cycles it never trained on, with a current sensor up to 1% and 50 mA off, its error was 1.0% RMSE (0.99–1.21% over five training seeds), against 2.0% for an extended Kalman filter, the industry's standard method, and 1.8% for counting the current. Joining a discharge partway through, as after a reset, it was within 3% of the truth a median 11 seconds later, on every run. The Kalman filter never got there on two runs in five, and took a median 13 minutes on the rest; counting, on nine in ten, never did. What makes it work is training the network to remember on purpose: backpropagating 64 seconds back through time rather than 1 cut its error from 6.5% to 1.0%. It takes 181 µs a second on an STM32U585.
 
 | | |
 |---|---|
@@ -10,7 +10,7 @@
 | **Data** | Real: an LG 18650HG2 cell (3 Ah) on 12 drive cycles at each of six temperatures, −20 to 40 °C, from McMaster University (Kollmeyer et al., 2020, CC BY 4.0). 63 hours to train, 12 to validate, 49 to test, on cycles never trained on |
 | **Model** | Voltage, current, temperature → GRU 32 → FC 16 → state of charge; 4,001 parameters; trained with backpropagation through 64 seconds |
 | **Hardware** | STM32U585 (Cortex-M33, 160 MHz), standing in for a battery-management microcontroller |
-| **Result** | 1.0% RMSE with a realistic current sensor, against 2.0% (Kalman filter) and 1.8% (coulomb counting); back within 3% a median 11 s after a reset, on every run; 196 µs per second on the device |
+| **Result** | 1.0% RMSE with a realistic current sensor, against 2.0% (Kalman filter) and 1.8% (coulomb counting); back within 3% a median 11 s after a reset, on every run; 181 µs per second on the device |
 
 ## 1. The problem
 
@@ -181,11 +181,11 @@ Between temperatures it has seen, the network carries over: at 10 °C it lost a 
 
 | | One second's estimate | Heap |
 |---|---|---|
-| Weights copied to RAM (`nn_load_model_inplace_copy()`), `-Ofast` | **196 µs** | 32 KB |
-| Weights read from flash (`nn_load_model_inplace()`), `-Ofast` | 258 µs | **1.7 KB** |
-| Weights copied to RAM, `-Os` | 259 µs | 32 KB |
+| Weights copied to RAM (`nn_load_model_inplace_copy()`), `-Ofast` | **181 µs** | 32 KB |
+| Weights read from flash (`nn_load_model_inplace()`), `-Ofast` | 255 µs | **1.7 KB** |
+| Weights copied to RAM, `-Os` | 226 µs | 32 KB |
 
-Either way, about 0.02% of each second. Every estimate was within 5·10⁻⁷ of the desktop's, and the RMSE over the cycle the same, 0.906%. A battery-management chip short of RAM can leave the weights in flash and give up a third of a millisecond, a second, that it has plenty of.
+Either way, about 0.02% of each second. Every estimate was within 5·10⁻⁷ of the desktop's, and the RMSE over the cycle the same, 0.906%. A battery-management chip short of RAM can leave the weights in flash and give up a quarter of a millisecond, a second, that it has plenty of.
 
 **Firmware loop.** On the device, the estimator becomes:
 

@@ -50,7 +50,7 @@ def make_banner():
             "its voltage, current and temperature, once a second."],
            [("1.0%", "RMSE with a cheap", "current sensor"),
             ("11 s", "to recover", "after a reset"),
-            ("196 µs", "per second", "on the STM32U585")],
+            ("181 µs", "per second", "on the STM32U585")],
            ["GRU", "Backpropagation through time", "Regression", "STM32U585", "LG 18650HG2 drive cycles"])
 
 
