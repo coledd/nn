@@ -346,56 +346,43 @@ static float activation_function_tanh_fast(float a, bool derivative)
   return a / (1.0f + fabsf(a));
 }
 
-// The standard normal CDF, (1 + erf(x / sqrt(2))) / 2, for GELU, from
-// Abramowitz and Stegun's 7.1.28: erf(z) = 1 - 1 / p(z)^16 for z >= 0,
-// with p(z) = 1 + a1 z + ... + a6 z^6, to within 3e-7. So the CDF is
-// 1 - 0.5 / p^16 above 0 and 0.5 / p^16 below, where it's small, without
-// computing erf and adding 1, which would cancel. Only multiplies, adds,
-// and one divide, where newlib's erff() takes about 100 cycles on a
-// Cortex-M33 below 1 and over 300 beyond 3. |z| is clamped to 6, so the
-// 16th power can't overflow, and the tail is 0 beyond it: the formula's
-// 1.6e-16 there (against a true 1e-17) would make GELU(-1e30) -1.6e14,
-// not 0. 0 / p is that 0, chosen before the divide so there's no branch
-// around it.
-// Two values at a time, x0's and x1's steps in turn: a Cortex-M33's
-// floating-point unit doesn't pipeline a multiply-add, and takes 4 cycles,
-// not 3, for one whose result the next needs, so a layer's GELUs (see
-// nn_gelu_layer()) take 61 cycles each at -Ofast where one at a time took
-// 70, and 64 at -Os where it took 81.
-static NN_ALWAYS_INLINE void nn_normal_cdf2(float x0, float x1, float *c0, float *c1)
+// The standard normal CDF, (1 + erf(x / sqrt(2))) / 2, for GELU, to
+// within 1.4e-7 in float. Its tail, q(t) = CDF(-t) = 1 - CDF(t), is a polynomial of
+// degree 4 on each of 16 intervals of t = |x| from 0 to 5.5, each
+// interpolating q at 5 Chebyshev nodes (c[i][k] multiplies f^k, with f
+// the fraction of interval i that t is into it). Below 0 the CDF is q,
+// above, 1 - q, so small values in the tail keep their precision. Beyond
+// 5.5, a row of zeros: q is 1.9e-8 there, and 0 makes GELU(-1e30) 0. NaN
+// gets that row too (fminf() ignores a NaN), so GELU stays NaN. A table
+// lookup and 4 multiply-adds, where Abramowitz and Stegun's 7.1.28,
+// which this replaces, needed 10 and a divide and was good to 9e-7: on a
+// Cortex-M33, GELU over a layer takes 43 cycles a value at -Ofast, not
+// 61, and 46 at -Os, not 64; its derivative 95, not 118, and 117, not 138.
+static NN_ALWAYS_INLINE float nn_normal_cdf(float x)
 {
-  const float z0 = fminf(fabsf(x0) * 0.70710678118654752440f, 6.0f);
-  const float z1 = fminf(fabsf(x1) * 0.70710678118654752440f, 6.0f);
-  float p0 = 0.0000430638f, p1 = 0.0000430638f;
-#define NN_CDF_STEP(a)                                                    \
-  p0 = p0 * z0 + (a);                                                     \
-  p1 = p1 * z1 + (a);
-  NN_CDF_STEP(0.0002765672f)
-  NN_CDF_STEP(0.0001520143f)
-  NN_CDF_STEP(0.0092705272f)
-  NN_CDF_STEP(0.0422820123f)
-  NN_CDF_STEP(0.0705230784f)
-  NN_CDF_STEP(1.0f)
-#undef NN_CDF_STEP
-  p0 *= p0; // ^2
-  p1 *= p1;
-  p0 *= p0; // ^4
-  p1 *= p1;
-  p0 *= p0; // ^8
-  p1 *= p1;
-  p0 *= p0; // ^16
-  p1 *= p1;
-  const float t0 = (z0 < 6.0f ? 0.5f : 0.0f) / p0, t1 = (z1 < 6.0f ? 0.5f : 0.0f) / p1;
-  *c0 = x0 < 0.0f ? t0 : 1.0f - t0;
-  *c1 = x1 < 0.0f ? t1 : 1.0f - t1;
-}
-
-// The standard normal CDF of one value.
-static float nn_normal_cdf(float x)
-{
-  float c, same;
-  nn_normal_cdf2(x, x, &c, &same);
-  return c;
+  static const float c[17][5] = {
+      {0.499999911f, -0.137131989f, -3.54599397e-05f, 0.00280082808f, -0.000116050331f},
+      {0.36551711f, -0.12926656f, 0.00761896744f, 0.00229924638f, -0.000284881826f},
+      {0.245883867f, -0.108272865f, 0.0127991866f, 0.00111200754f, -0.000310418051f},
+      {0.151211858f, -0.080581598f, 0.0143030724f, -0.000157872157f, -0.000209788806f},
+      {0.0845657736f, -0.0532881729f, 0.0126145817f, -0.000995967304f, -6.63190294e-05f},
+      {0.0428299829f, -0.031311214f, 0.00926212966f, -0.00124233367f, 4.14856222e-05f},
+      {0.0195800867f, -0.0163470041f, 0.00579774333f, -0.00105682411f, 8.46112307e-05f},
+      {0.00805860851f, -0.00758299138f, 0.00313338288f, -0.000707658473f, 7.84305812e-05f},
+      {0.00297975237f, -0.00312537327f, 0.00147316931f, -0.000391920767f, 5.26026161e-05f},
+      {0.000988211483f, -0.00114450348f, 0.000605467241f, -0.000183790718f, 2.81783632e-05f},
+      {0.000293550722f, -0.000372375624f, 0.000218258661f, -7.39477764e-05f, 1.25395927e-05f},
+      {7.80193368e-05f, -0.000107643951f, 6.91713649e-05f, -2.57381489e-05f, 4.72993725e-06f},
+      {1.85359513e-05f, -2.76463506e-05f, 1.9307141e-05f, -7.79256516e-06f, 1.53037865e-06f},
+      {3.9336519e-06f, -6.30843442e-06f, 4.75255547e-06f, -2.06031996e-06f, 4.28018609e-07f},
+      {7.4520176e-07f, -1.27890155e-06f, 1.0327783e-06f, -4.7708329e-07f, 1.04030612e-07f},
+      {1.25956419e-07f, -2.30346117e-07f, 1.98298068e-07f, -9.69648468e-08f, 2.20582983e-08f},
+      {0.0f, 0.0f, 0.0f, 0.0f, 0.0f}};
+  const float u = fminf(fabsf(x) * (16.0f / 5.5f), 16.0f);
+  const int i = (int)u;
+  const float f = u - (float)i;
+  const float t = (((c[i][4] * f + c[i][3]) * f + c[i][2]) * f + c[i][1]) * f + c[i][0];
+  return x < 0.0f ? t : 1.0f - t;
 }
 
 // Gaussian Error Linear Unit (GELU) activation function
@@ -410,33 +397,23 @@ static float activation_function_gelu(float a, bool derivative)
   return a * cdf;
 }
 
-// GELU over a layer, out[j] = GELU(pre[j]), two values at a time (see
-// nn_normal_cdf2()). The same operations on each value as
-// activation_function_gelu(), and so the same results.
+// GELU over a layer, out[j] = GELU(pre[j]). The same operations on each
+// value as activation_function_gelu(), and so the same results.
 __attribute__((noinline)) static void nn_gelu_layer(const float *restrict pre, float *restrict out, int n)
 {
-  int j = 0;
-  for (; j + 1 < n; j += 2) {
-    float c0, c1;
-    nn_normal_cdf2(pre[j], pre[j + 1], &c0, &c1);
-    out[j] = pre[j] * c0;
-    out[j + 1] = pre[j + 1] * c1;
-  }
-  if (j < n)
-    out[j] = activation_function_gelu(pre[j], false);
+  for (int j = 0; j < n; ++j)
+    out[j] = pre[j] * nn_normal_cdf(pre[j]);
 }
 
-// grad[j] *= GELU's derivative at pre[j], two values at a time as
-// nn_gelu_layer() does: on a Cortex-M33, 128 cycles a value at -Ofast
-// where one at a time took 143, and 137 at -Os where it took 169.
+// grad[j] *= GELU's derivative at pre[j], two values at a time: on a
+// Cortex-M33, their exponentials interleave.
 __attribute__((noinline)) static void nn_gelu_derivative_layer(const float *restrict pre, float *restrict grad, int n)
 {
   const float inv_sqrt2pi = 0.39894228040143267794f;
   int j = 0;
   for (; j + 1 < n; j += 2) {
     const float a0 = pre[j], a1 = pre[j + 1];
-    float c0, c1;
-    nn_normal_cdf2(a0, a1, &c0, &c1);
+    const float c0 = nn_normal_cdf(a0), c1 = nn_normal_cdf(a1);
     const float pdf0 = inv_sqrt2pi * nn_exp(-0.5f * a0 * a0), pdf1 = inv_sqrt2pi * nn_exp(-0.5f * a1 * a1);
     grad[j] *= c0 + a0 * pdf0;
     grad[j + 1] *= c1 + a1 * pdf1;

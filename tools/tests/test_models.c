@@ -1790,7 +1790,7 @@ static void check_activations(void)
       }
     }
     // 2e-6: float rounding, sigmoid_fast's table (6 decimals), and GELU's
-    // normal CDF, an approximation good to about 1e-6 (see nn_normal_cdf()).
+    // normal CDF, an approximation good to about 1e-7 (see nn_normal_cdf()).
     CHECK(worst <= 2e-6f, "activation %d: at %g, %g away from its formula", act, (double)values[at], (double)worst);
     nn_free(nn);
   }

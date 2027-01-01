@@ -135,7 +135,7 @@ What those numbers mean depends heavily on the labels, so class by class:
 |---|---|
 | **Flash** | **16,636 bytes**, quantized to int8 and exported with `export --inplace`. Quantization cost little accuracy. Over the five models, int8 found the same white cells and moved red-cell F1 by at most 0.2 points; platelet F1 was unchanged for three of them and 0.5 and 1.5 points lower for the other two (one more platelet detected, one fewer found); the reference model's was unchanged at 72.5%. |
 | **RAM** | About **84 KiB** on a Cortex-M33: a model loaded with `nn_load_model_inplace()` keeps its weights in flash, and its activations in two buffers that every layer shares, each as wide as the widest layer it holds. Plus the caller's 36 KiB input buffer. That fits a 256 KiB-RAM microcontroller. |
-| **Compute** | About **4.0 million** multiply-adds per photo: 68 ms on an STM32U585, a Cortex-M33 at 160 MHz, with the int8 model's weights in flash (measured). |
+| **Compute** | About **4.0 million** multiply-adds per photo: 63 ms on an STM32U585, a Cortex-M33 at 160 MHz, with the int8 model's weights in flash (measured). |
 
 To build the flash-resident int8 model:
 
