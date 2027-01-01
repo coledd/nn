@@ -34,28 +34,28 @@ One run of each build, with GCC 16.2.0 (`make flash`, then `make clean && make O
 
 | Model | Weights in | `-Ofast` (µs) | `-Os` (µs) | `-Os` / `-Ofast` |
 |---|---|---:|---:|---:|
-| fc | flash | 5,135.8 | 5,412.3 | 1.05× |
+| fc | flash | 5,133.5 | 5,412.3 | 1.05× |
 | fc | RAM | 3,332.3 | 4,032.8 | 1.21× |
-| fc quantized | flash | 1,929.9 | 1,986.5 | 1.03× |
-| fc quantized | RAM | 1,536.6 | 1,594.8 | 1.04× |
-| cnn | flash | 31,157.2 | 37,126.7 | 1.19× |
-| cnn | RAM | 27,258.2 | 33,015.2 | 1.21× |
-| cnn quantized | flash | 18,890.2 | 22,440.8 | 1.19× |
-| cnn quantized | RAM | 17,813.5 | 21,118.8 | 1.19× |
-| rnn | flash | 94.7 | 114.2 | 1.21× |
-| rnn | RAM | 81.6 | 105.4 | 1.29× |
-| rnn quantized | flash | 85.2 | 94.3 | 1.11× |
-| rnn quantized | RAM | 80.7 | 90.3 | 1.12× |
-| lstm | flash | 409.6 | 438.9 | 1.07× |
-| lstm | RAM | 285.9 | 351.4 | 1.23× |
-| lstm quantized | flash | 283.6 | 321.3 | 1.13× |
-| lstm quantized | RAM | 257.4 | 296.7 | 1.15× |
-| gru | flash | 306.8 | 329.4 | 1.07× |
-| gru | RAM | 209.8 | 269.0 | 1.28× |
-| gru quantized | flash | 201.4 | 223.7 | 1.11× |
-| gru quantized | RAM | 183.7 | 209.1 | 1.14× |
+| fc quantized | flash | 1,930.0 | 1,986.4 | 1.03× |
+| fc quantized | RAM | 1,536.5 | 1,594.8 | 1.04× |
+| cnn | flash | 31,152.1 | 37,150.1 | 1.19× |
+| cnn | RAM | 27,258.3 | 33,015.2 | 1.21× |
+| cnn quantized | flash | 16,695.6 | 17,534.8 | 1.05× |
+| cnn quantized | RAM | 15,572.7 | 16,460.2 | 1.06× |
+| rnn | flash | 94.1 | 114.3 | 1.21× |
+| rnn | RAM | 81.6 | 105.6 | 1.29× |
+| rnn quantized | flash | 85.7 | 96.2 | 1.12× |
+| rnn quantized | RAM | 81.0 | 90.7 | 1.12× |
+| lstm | flash | 409.7 | 439.1 | 1.07× |
+| lstm | RAM | 285.9 | 351.5 | 1.23× |
+| lstm quantized | flash | 282.5 | 321.3 | 1.14× |
+| lstm quantized | RAM | 257.5 | 296.7 | 1.15× |
+| gru | flash | 306.9 | 330.3 | 1.08× |
+| gru | RAM | 209.8 | 269.1 | 1.28× |
+| gru quantized | flash | 201.7 | 224.9 | 1.12× |
+| gru quantized | RAM | 183.8 | 209.4 | 1.14× |
 
-`-Ofast` is what the desktop builds with. `-Os` gives up a little speed for code a third smaller: `nn.o` is 50.4 KB at `-Os` and 79.6 KB at `-Ofast`. The float models lose most there, up to 1.3× slower, and the quantized ones under 1.2×. Placement moves any of these figures by up to about 10% from one build to the next (see above), so compare small differences between models in the same run rather than between runs.
+`-Ofast` is what the desktop builds with. `-Os` gives up a little speed for code a third smaller: `nn.o` is 51.0 KB at `-Os` and 80.5 KB at `-Ofast`. The float models lose most there, up to 1.3× slower, and the quantized ones under 1.2×. Placement moves any of these figures by up to about 10% from one build to the next (see above), so compare small differences between models in the same run rather than between runs.
 
 ## Inner loops
 

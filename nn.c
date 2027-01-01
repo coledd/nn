@@ -7265,15 +7265,105 @@ static __attribute__((noinline)) void nn_widen_pair_u8(const uint8_t *b, const u
     }
 }
 
+#if NN_DOT4_ASM
+// One group of nn_dot2x2_q15()'s assembly loop: 4 bytes of each weight
+// row against 4 widened inputs of each field. Optimizing with gcc, the
+// fields' words two at a time, in 13 registers. Clang with a frame
+// pointer, and gcc at -O0, have only 12 for it, so there one word at a
+// time, with the two rows split while the first loads.
+#if defined(__clang__) || !defined(__OPTIMIZE__)
+#define NN_DOT2X2_REGS12 1
+#define NN_DOT2X2_GROUP                              \
+  "ldr    %[t], [%[pr]], #4\n\t"                     \
+  "ldr    %[b13], [%[w0], %[rl]]\n\t"                \
+  "ldr    %[a13], [%[w0]], #4\n\t"                   \
+  "sxtb16 %[a02], %[a13]\n\t"                        \
+  "sxtb16 %[b02], %[b13]\n\t"                        \
+  "smlad  %[s00], %[a02], %[t], %[s00]\n\t"          \
+  "smlad  %[s10], %[b02], %[t], %[s10]\n\t"          \
+  "ldr    %[t], [%[pr]], #4\n\t"                     \
+  "sxtb16 %[a13], %[a13], ror #8\n\t"                \
+  "sxtb16 %[b13], %[b13], ror #8\n\t"                \
+  "smlad  %[s00], %[a13], %[t], %[s00]\n\t"          \
+  "smlad  %[s10], %[b13], %[t], %[s10]\n\t"          \
+  "ldr    %[t], [%[pr]], #4\n\t"                     \
+  "smlad  %[s01], %[a02], %[t], %[s01]\n\t"          \
+  "smlad  %[s11], %[b02], %[t], %[s11]\n\t"          \
+  "ldr    %[t], [%[pr]], #4\n\t"                     \
+  "smlad  %[s01], %[a13], %[t], %[s01]\n\t"          \
+  "smlad  %[s11], %[b13], %[t], %[s11]\n\t"
+#else
+#define NN_DOT2X2_REGS12 0
+#define NN_DOT2X2_GROUP                              \
+  "ldr    %[b13], [%[w0], %[rl]]\n\t"                \
+  "ldr    %[a13], [%[w0]], #4\n\t"                   \
+  "ldrd   %[t], %[u], [%[pr]], #8\n\t"               \
+  "sxtb16 %[a02], %[a13]\n\t"                        \
+  "sxtb16 %[b02], %[b13]\n\t"                        \
+  "smlad  %[s00], %[a02], %[t], %[s00]\n\t"          \
+  "smlad  %[s10], %[b02], %[t], %[s10]\n\t"          \
+  "sxtb16 %[a13], %[a13], ror #8\n\t"                \
+  "sxtb16 %[b13], %[b13], ror #8\n\t"                \
+  "smlad  %[s00], %[a13], %[u], %[s00]\n\t"          \
+  "smlad  %[s10], %[b13], %[u], %[s10]\n\t"          \
+  "ldrd   %[t], %[u], [%[pr]], #8\n\t"               \
+  "smlad  %[s01], %[a02], %[t], %[s01]\n\t"          \
+  "smlad  %[s11], %[b02], %[t], %[s11]\n\t"          \
+  "smlad  %[s01], %[a13], %[u], %[s01]\n\t"          \
+  "smlad  %[s11], %[b13], %[u], %[s11]\n\t"
+#endif
+#endif
+
 // The integer dot products of two weight rows w0 and w1 with two fields p
 // and r, widened together by nn_widen_pair_u8(), over their first n bytes
 // (a multiple of 4): s = {w0.p, w0.r, w1.p, w1.r}. Each word of weights is
 // loaded and split once and feeds two SMLADs, and each widened word feeds
-// two: 1.9 cycles per multiply-add on a Cortex-M33.
+// two. With gcc or clang in Thumb-2, the loop is assembly (see
+// nn_dot4_q15()), two groups of 4 bytes a pass (an odd one first, in C):
+// in C, gcc reloaded the rows' distance from the stack, and the core
+// waited for each word it loaded. The same sums, on a Cortex-M33 1.36
+// cycles a multiply-add optimized with gcc (1.54 in 12 registers) against
+// C's 1.71.
 static NN_ALWAYS_INLINE void nn_dot2x2_q15(const uint32_t *pr, const int8_t *w0, const int8_t *w1, int n, int32_t s[4])
 {
     int32_t s00 = 0, s01 = 0, s10 = 0, s11 = 0;
-    for (int k = 0; k < n; k += 4, pr += 4) {
+    int k = 0;
+#if NN_DOT4_ASM
+    if (n & 4) {
+        uint32_t a, b;
+        memcpy(&a, w0, 4);
+        memcpy(&b, w1, 4);
+        const uint32_t a02 = __sxtb16(a), a13 = nn_sxtb16_ror8(a);
+        const uint32_t b02 = __sxtb16(b), b13 = nn_sxtb16_ror8(b);
+        s00 = __smlad(a13, pr[1], __smlad(a02, pr[0], s00));
+        s01 = __smlad(a13, pr[3], __smlad(a02, pr[2], s01));
+        s10 = __smlad(b13, pr[1], __smlad(b02, pr[0], s10));
+        s11 = __smlad(b13, pr[3], __smlad(b02, pr[2], s11));
+        k = 4;
+        pr += 4;
+    }
+    if (k < n) {
+        const int8_t *a = w0 + k, *const end = w0 + n;
+        const int rl = (int)(w1 - w0);
+        uint32_t t, a02, a13, b02, b13;
+#if !NN_DOT2X2_REGS12
+        uint32_t u;
+#endif
+        __asm__("1:\n\t" NN_DOT2X2_GROUP NN_DOT2X2_GROUP
+                "ldr    %[t], %[end]\n\t"
+                "cmp    %[w0], %[t]\n\t"
+                "bne    1b"
+                : [pr] "+r"(pr), [w0] "+r"(a), [s00] "+r"(s00), [s01] "+r"(s01), [s10] "+r"(s10),
+                  [s11] "+r"(s11), [t] "=&r"(t),
+#if !NN_DOT2X2_REGS12
+                  [u] "=&r"(u),
+#endif
+                  [a02] "=&r"(a02), [a13] "=&r"(a13), [b02] "=&r"(b02), [b13] "=&r"(b13)
+                : [rl] "r"(rl), [end] "m"(end)
+                : "cc", "memory");
+    }
+#else
+    for (; k < n; k += 4, pr += 4) {
         uint32_t a, b;
         memcpy(&a, w0 + k, 4);
         memcpy(&b, w1 + k, 4);
@@ -7285,6 +7375,7 @@ static NN_ALWAYS_INLINE void nn_dot2x2_q15(const uint32_t *pr, const int8_t *w0,
         s10 = __smlad(b13, p13, __smlad(b02, p02, s10));
         s11 = __smlad(b13, r13, __smlad(b02, r02, s11));
     }
+#endif
     s[0] = s00;
     s[1] = s01;
     s[2] = s10;
@@ -7307,43 +7398,56 @@ typedef struct {
     int field_len, n4, n4up, out_c, plane_out;
 } nn_conv_pairs_t;
 
+// Channels oc and oc1's outputs for pixels o0 and o1, from their integer
+// sums s = {oc.o0, oc.o1, oc1.o0, oc1.o1}. Channel oc1 last, so a repeated
+// channel or pixel writes the same value twice.
+static NN_ALWAYS_INLINE void nn_conv_pair_store(const nn_conv_pairs_t *c, int oc, int oc1, int o0, int o1,
+                                                const int32_t s[4])
+{
+    const int32_t z0 = c->zero_point * c->weight_sum[oc], z1 = c->zero_point * c->weight_sum[oc1];
+    const float k0 = c->in_scale * c->weight_scale[oc], b0 = c->bias[oc];
+    const float k1 = c->in_scale * c->weight_scale[oc1], b1 = c->bias[oc1];
+    float *p0 = c->preact + oc * c->plane_out, *p1 = c->preact + oc1 * c->plane_out;
+    p0[o0] = (float)(s[0] - z0) * k0 + b0;
+    p0[o1] = (float)(s[1] - z0) * k0 + b0;
+    p1[o0] = (float)(s[2] - z1) * k1 + b1;
+    p1[o1] = (float)(s[3] - z1) * k1 + b1;
+}
+
 // Every output channel of two output pixels, o0 and o1, two channels at a
 // time (the last one twice, if their number is odd). A function of its
 // own, not inlined: inside nn_conv2d()'s loops, with their variables
-// live too, the compiler kept more of this one's on the stack.
+// live too, the compiler kept more of this one's on the stack. The pairs
+// before the last run in a loop of their own, with nothing to decide:
+// with a short field (25 bytes, a 5x5 kernel on one input channel), 4%
+// faster on a Cortex-M33.
 static __attribute__((noinline)) void nn_conv_pair_channels(const nn_conv_pairs_t *c, int o0, int o1)
 {
-    const int field_len = c->field_len;
-    for (int oc = 0; oc < c->out_c; oc += 2) {
-        const int oc1 = oc + 1 < c->out_c ? oc + 1 : oc;
-        const int8_t *w0 = c->wq + (size_t)oc * field_len, *w1 = c->wq + (size_t)oc1 * field_len;
+    const int field_len = c->field_len, out_c = c->out_c;
+    const uint32_t *const wide = c->wide;
+    const int8_t *w = c->wq;
+    int oc = 0;
+    // Up to the next multiple of 4: the weights past each row are the
+    // next row's, and meet the field's zero padding.
+    for (const int n4up = c->n4up; oc + 2 < out_c; oc += 2, w += 2 * (size_t)field_len) {
         int32_t s[4];
-        if (oc1 + 1 < c->out_c) {
-            // Up to the next multiple of 4: the weights past this row are
-            // the next row's, and meet the field's zero padding.
-            nn_dot2x2_q15(c->wide, w0, w1, c->n4up, s);
-        } else {
-            // The last row: not past the end of the weights.
-            const int n4 = c->n4;
-            nn_dot2x2_q15(c->wide, w0, w1, n4, s);
-            for (int t = n4; t < field_len; ++t) {
-                s[0] += (int32_t)c->field0[t] * w0[t];
-                s[1] += (int32_t)c->field1[t] * w0[t];
-                s[2] += (int32_t)c->field0[t] * w1[t];
-                s[3] += (int32_t)c->field1[t] * w1[t];
-            }
-        }
-        // Channel oc1 last, so a repeated channel or pixel writes the same
-        // value twice.
-        const int32_t z0 = c->zero_point * c->weight_sum[oc], z1 = c->zero_point * c->weight_sum[oc1];
-        const float k0 = c->in_scale * c->weight_scale[oc], b0 = c->bias[oc];
-        const float k1 = c->in_scale * c->weight_scale[oc1], b1 = c->bias[oc1];
-        float *p0 = c->preact + oc * c->plane_out, *p1 = c->preact + oc1 * c->plane_out;
-        p0[o0] = (float)(s[0] - z0) * k0 + b0;
-        p0[o1] = (float)(s[1] - z0) * k0 + b0;
-        p1[o0] = (float)(s[2] - z1) * k1 + b1;
-        p1[o1] = (float)(s[3] - z1) * k1 + b1;
+        nn_dot2x2_q15(wide, w, w + field_len, n4up, s);
+        nn_conv_pair_store(c, oc, oc + 1, o0, o1, s);
     }
+    // The last pair, or the last channel twice: not past the end of the
+    // weights.
+    const int oc1 = oc + 1 < out_c ? oc + 1 : oc;
+    const int8_t *w1 = c->wq + (size_t)oc1 * field_len;
+    const int n4 = c->n4;
+    int32_t s[4];
+    nn_dot2x2_q15(wide, w, w1, n4, s);
+    for (int t = n4; t < field_len; ++t) {
+        s[0] += (int32_t)c->field0[t] * w[t];
+        s[1] += (int32_t)c->field1[t] * w[t];
+        s[2] += (int32_t)c->field0[t] * w1[t];
+        s[3] += (int32_t)c->field1[t] * w1[t];
+    }
+    nn_conv_pair_store(c, oc, oc1, o0, o1, s);
 }
 #endif
 
